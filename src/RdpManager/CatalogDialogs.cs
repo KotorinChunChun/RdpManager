@@ -1,0 +1,258 @@
+using RdpManager.Core;
+
+namespace RdpManager;
+
+internal sealed class StorageInfoDialog : Form
+{
+    internal StorageInfoDialog(bool isTest, string path, int count, string result, Action? editGlobal = null)
+    {
+        Text = WindowTitle.Create("接続先データの設定");
+        Font = Ui.Body;
+        ForeColor = Ui.Ink;
+        BackColor = Ui.Canvas;
+        StartPosition = FormStartPosition.CenterParent;
+        ClientSize = new Size(610, 244);
+        MinimumSize = new Size(480, 265);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ShowInTaskbar = false;
+        var layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize,
+            SizeType.Percent, SizeType.AutoSize);
+        layout.Padding = new Padding(16);
+        var edition = Ui.Label(isTest ? $"検証版　登録 {count:N0} 件" : $"通常版　登録 {count:N0} 件");
+        edition.Font = Ui.Bold;
+        edition.Margin = new Padding(0, 0, 0, 10);
+        var folder = new TextBox { Text = path, ReadOnly = true, Dock = DockStyle.Fill,
+            AccessibleName = "接続先の保存先", Margin = new Padding(0, 3, 0, 9) };
+        var status = new Label { Text = result, Dock = DockStyle.Fill, AccessibleName = "保存結果の詳細" };
+        var close = Ui.Button("閉じる", primary: true);
+        close.DialogResult = DialogResult.OK;
+        var restore = Ui.Button("バックアップから復元");
+        restore.DialogResult = DialogResult.Retry;
+        var actions = Ui.Row(close, restore);
+        if (editGlobal is not null)
+            actions.Controls.Add(Ui.Button("アプリ共通設定", (_, _) => editGlobal()));
+        layout.Controls.Add(edition, 0, 0);
+        layout.Controls.Add(Ui.Label("接続先の保存先"), 0, 1);
+        layout.Controls.Add(folder, 0, 2);
+        layout.Controls.Add(Ui.Label("保存結果"), 0, 3);
+        layout.Controls.Add(status, 0, 4);
+        layout.Controls.Add(actions, 0, 5);
+        Controls.Add(layout);
+        AcceptButton = close;
+        CancelButton = close;
+    }
+}
+
+internal sealed class GlobalSettingsEditor : EditorForm
+{
+    private readonly ComboBox _clipboard = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly CheckBox _fullScreen = new() { AutoSize = true, Text = "独立ウィンドウを最大化したら全画面にする" };
+    private readonly CheckBox _reconnect = new() { AutoSize = true, Text = "一時的な通信断から自動で再接続する" };
+    private readonly CheckBox _confirmReconnect = new() { AutoSize = true, Text = "接続中の設定変更などで再接続する前に確認する" };
+    private SessionOptions? _newConnectionOptions;
+    private readonly GlobalPreferenceStore _store;
+    internal GlobalPreferences Settings { get; private set; }
+
+    internal GlobalSettingsEditor(GlobalPreferenceStore store, GlobalPreferences settings) : base("アプリ共通設定")
+    {
+        _store = store;
+        Settings = settings;
+        _newConnectionOptions = settings.NewConnectionOptions;
+        _clipboard.Items.AddRange(["ボタンで同期", "常時双方向・テキストのみ", "常時双方向・テキスト、画像、ファイル", "同期しない"]);
+        _clipboard.SelectedIndex = (int)settings.Clipboard;
+        _fullScreen.Checked = settings.FullScreenOnMaximize;
+        _reconnect.Checked = settings.AutoReconnect;
+        _confirmReconnect.Checked = settings.ConfirmReconnect;
+        AddField("新規接続先", Ui.Button("初期値を編集", (_, _) =>
+        {
+            using var editor = new NewConnectionDefaultsEditor(_newConnectionOptions ?? SessionOptions.Default);
+            if (editor.ShowDialog(this) == DialogResult.OK)
+                _newConnectionOptions = editor.Options;
+        }));
+        AddField("クリップボード", _clipboard);
+        AddField("", new Label
+        {
+            AutoSize = true, MaximumSize = new Size(400, 0),
+            Text = "次回接続から適用。テキスト限定モードや標準の手動同期が使えないときは、接続先で音声補助プログラムを --clipboard-text 付きで起動してください。"
+        });
+        AddField("最大化時の動作", _fullScreen);
+        AddField("通信断", _reconnect);
+        AddField("再接続の確認", _confirmReconnect);
+    }
+
+    protected override void ReadValues()
+    {
+        var settings = new GlobalPreferences((ClipboardMode)_clipboard.SelectedIndex, _fullScreen.Checked, _reconnect.Checked,
+            _confirmReconnect.Checked, _newConnectionOptions);
+        _store.Save(settings);
+        Settings = settings;
+    }
+}
+
+internal sealed class NewConnectionDefaultsEditor : EditorForm
+{
+    private readonly OptionsFields _fields;
+    private readonly CheckBox _shrink = new() { Text = "縮小表示", AutoSize = true };
+    private readonly CheckBox _enlarge = new() { Text = "拡大表示", AutoSize = true };
+    internal SessionOptions Options { get; private set; }
+
+    internal NewConnectionDefaultsEditor(SessionOptions options) : base("新規接続先の初期値")
+    {
+        Options = options;
+        _fields = new OptionsFields(options);
+        _shrink.Checked = options.ShrinkToFit;
+        _enlarge.Checked = options.EnlargeToFit;
+        AddField("解像度", _fields.SizeInput);
+        AddField("マイク", _fields.Input);
+        AddField("スピーカー", _fields.Output);
+        AddField("表示", Ui.Row(_shrink, _enlarge));
+    }
+
+    protected override void ReadValues()
+    {
+        _fields.CheckAvailable();
+        Options = _fields.Read() with { ShrinkToFit = _shrink.Checked, EnlargeToFit = _enlarge.Checked, RemoteSpeaker = null };
+    }
+}
+
+internal sealed class DataPathEditor : EditorForm
+{
+    private readonly TextBox _path = new();
+    internal string SelectedPath { get; private set; } = "";
+
+    internal DataPathEditor(string title, string action, string initialPath, string? columns = null) : base(title, action)
+    {
+        _path.Text = initialPath;
+        AddField("ファイルパス", _path);
+        if (columns is not null)
+            AddField("CSVの列", new Label { Text = columns, AutoSize = true, MaximumSize = new Size(400, 0) });
+    }
+
+    protected override void ReadValues()
+    {
+        string raw = _path.Text.Trim().Trim('"');
+        if (raw.Length == 0)
+            throw new InvalidDataException("ファイルパスを入力してください。");
+        SelectedPath = Path.GetFullPath(raw);
+    }
+}
+
+internal sealed class ConnectionDiagnosticsDialog : Form
+{
+    private readonly CancellationTokenSource _cancel = new();
+    private readonly Label _resolution = ResultLabel();
+    private readonly Label _ping = ResultLabel();
+    private readonly Label _tcp = ResultLabel();
+
+    internal ConnectionDiagnosticsDialog(Profile target, Action<Form>? history = null, Action<string>? log = null)
+    {
+        Text = WindowTitle.Create("接続診断");
+        Font = Ui.Body;
+        BackColor = Ui.Canvas;
+        ForeColor = Ui.Ink;
+        StartPosition = FormStartPosition.CenterParent;
+        ClientSize = new Size(580, 250);
+        MinimumSize = new Size(480, 225);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ShowInTaskbar = false;
+        var layout = Ui.Vertical(SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize);
+        layout.Padding = new Padding(16);
+        var heading = Ui.Label(target.GatewayHost.Length == 0 ? $"{target.Name}　{target.Address}"
+            : $"{target.Name}　RD Gateway {target.GatewayHost}（TCP 443）");
+        heading.Font = Ui.Bold;
+        var results = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, Padding = new Padding(0, 10, 0, 6) };
+        results.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 115));
+        results.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        AddResult("名前解決", _resolution, 0);
+        AddResult("Ping", _ping, 1);
+        AddResult(target.GatewayHost.Length == 0 ? "RDPポート" : "Gatewayポート", _tcp, 2);
+        var close = Ui.Button("閉じる", (_, _) => Close(), primary: true);
+        close.DialogResult = DialogResult.Cancel;
+        layout.Controls.Add(heading, 0, 0);
+        layout.Controls.Add(results, 0, 1);
+        var actions = Ui.Row(close);
+        if (history is not null) actions.Controls.Add(Ui.Button("接続履歴", (_, _) => history(this)));
+        layout.Controls.Add(actions, 0, 2);
+        Controls.Add(layout);
+        CancelButton = close;
+        Shown += async (_, _) => await RunAsync(target, log);
+
+        void AddResult(string title, Label label, int row)
+        {
+            results.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 3));
+            results.Controls.Add(Ui.Label(title), 0, row);
+            results.Controls.Add(label, 1, row);
+        }
+    }
+
+    private static Label ResultLabel() => new() { Text = "確認中", Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+
+    private async Task RunAsync(Profile target, Action<string>? log)
+    {
+        CancellationToken token = _cancel.Token;
+        try
+        {
+            var result = await ConnectionDiagnostics.CheckAsync(target, token);
+            if (token.IsCancellationRequested || IsDisposed)
+                return;
+            _resolution.Text = result.NameResolution;
+            _ping.Text = result.Ping;
+            _tcp.Text = result.Tcp;
+            log?.Invoke($"{result.NameResolution}　{result.Tcp}");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !IsDisposed)
+        {
+            _cancel.Cancel();
+            _cancel.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}
+
+internal sealed class ConnectionHistoryDialog : Form
+{
+    internal ConnectionHistoryDialog(Profile profile, IReadOnlyList<ConnectionHistoryEntry> entries)
+    {
+        Text = WindowTitle.Create("接続履歴");
+        Font = Ui.Body;
+        BackColor = Ui.Canvas;
+        ClientSize = new Size(880, 450);
+        MinimumSize = new Size(620, 300);
+        StartPosition = FormStartPosition.CenterParent;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ShowInTaskbar = false;
+        var root = Ui.Vertical(SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize);
+        root.Padding = new Padding(12);
+        var title = Ui.Label($"{profile.Name}　{profile.Address}");
+        title.Font = Ui.Bold;
+        root.Controls.Add(title, 0, 0);
+        var list = new DataGridView
+        {
+            Dock = DockStyle.Fill, ReadOnly = true, RowHeadersVisible = false, AllowUserToAddRows = false,
+            AllowUserToDeleteRows = false, BackgroundColor = Color.White,
+            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+            AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCellsExceptHeaders
+        };
+        list.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+        list.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "時刻", Width = 160 });
+        list.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "結果", Width = 155 });
+        list.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "詳細", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
+        foreach (var entry in entries)
+            list.Rows.Add(entry.When.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss"), entry.Action, entry.Detail);
+        if (entries.Count == 0)
+            list.Rows.Add("", "履歴はありません", "");
+        root.Controls.Add(list, 0, 1);
+        var close = Ui.Button("閉じる", (_, _) => Close(), primary: true);
+        close.DialogResult = DialogResult.Cancel;
+        root.Controls.Add(Ui.Row(close), 0, 2);
+        Controls.Add(root);
+        CancelButton = close;
+    }
+}

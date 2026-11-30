@@ -1,0 +1,410 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using RdpManager.Core;
+using RdpManager.RemoteDesktop;
+
+namespace RdpManager;
+
+internal abstract class EditorForm : Form
+{
+    private readonly TableLayoutPanel _fields = new() { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill };
+    private readonly Label _error = new() { AutoSize = true, ForeColor = Color.Firebrick, MaximumSize = new Size(590, 0) };
+
+    protected EditorForm(string title, string apply = "保存", int width = 620)
+    {
+        Text = WindowTitle.Create(title);
+        StartPosition = FormStartPosition.CenterParent;
+        Font = Ui.Body;
+        ForeColor = Ui.Ink;
+        BackColor = Ui.Canvas;
+        ShowInTaskbar = false;
+        MinimizeBox = false;
+        MaximizeBox = false;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        Width = width;
+        MinimumSize = new Size(width, 0);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+
+        _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
+        _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, width - 184));
+        var layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize);
+        layout.Dock = DockStyle.Top;
+        layout.AutoSize = true;
+        layout.Padding = new Padding(15);
+        var save = Ui.Button(apply, Apply, primary: true);
+        var cancel = Ui.Button("キャンセル");
+        cancel.DialogResult = DialogResult.Cancel;
+        layout.Controls.Add(_fields, 0, 0);
+        layout.Controls.Add(_error, 0, 1);
+        layout.Controls.Add(Ui.Row(save, cancel), 0, 2);
+        Controls.Add(layout);
+        AcceptButton = save;
+        CancelButton = cancel;
+    }
+
+    protected void AddField(string caption, Control input)
+    {
+        int row = _fields.RowCount++;
+        _fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _fields.Controls.Add(Ui.Label(caption), 0, row);
+        input.AccessibleName ??= caption;
+        input.Margin = new Padding(0, 3, 0, 5);
+        input.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        _fields.Controls.Add(input, 1, row);
+    }
+
+    protected static NumericUpDown Number(int value, int min, int max) => new()
+    {
+        Minimum = min, Maximum = max, Value = Math.Clamp(value, min, max), Width = 105
+    };
+
+    protected abstract void ReadValues();
+
+    private void Apply(object? sender, EventArgs e)
+    {
+        try
+        {
+            ReadValues();
+            DialogResult = DialogResult.OK;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or ArgumentException or UnauthorizedAccessException)
+        {
+            _error.Text = ex.Message;
+        }
+    }
+}
+
+internal sealed class ProfileEditor : EditorForm
+{
+    private readonly TextBox _name;
+    private readonly TextBox _host;
+    private readonly TextBox _user;
+    private readonly TextBox _group;
+    private readonly TextBox _tags;
+    private readonly CheckBox _favorite;
+    private readonly NumericUpDown _port;
+    private readonly OptionsFields _options;
+    private readonly CheckBox _shrink = new() { Text = "縮小表示", AutoSize = true };
+    private readonly CheckBox _enlarge = new() { Text = "拡大表示", AutoSize = true };
+    private readonly Func<Profile, string?>? _save;
+    private readonly bool _isNew;
+    private readonly CheckBox? _reconnect;
+    internal bool ReconnectAfterImport => _reconnect?.Checked == true;
+    internal Profile Result { get; private set; }
+
+    internal ProfileEditor(Profile profile, bool lockTarget = false, Func<Profile, string?>? save = null, bool isNew = false,
+        string? importSource = null)
+        : base(importSource is null ? "接続先の設定" : "RDP取込：接続設定の確認")
+    {
+        Result = profile;
+        _save = save;
+        _isNew = isNew;
+        _name = new TextBox { Text = profile.Name };
+        if (isNew)
+            _name.PlaceholderText = "空欄ならPC名またはIPv4の末尾";
+        _host = new TextBox { Text = profile.Host };
+        _user = new TextBox { Text = profile.UserName };
+        _group = new TextBox { Text = profile.Group, PlaceholderText = "例　管理部/検証用" };
+        _tags = new TextBox { Text = profile.Tags };
+        _favorite = new CheckBox { Text = "お気に入り", Checked = profile.Favorite, AutoSize = true };
+        _port = Number(profile.Port, 1, 65535);
+        _host.ReadOnly = lockTarget;
+        _user.ReadOnly = lockTarget;
+        _port.Enabled = !lockTarget;
+        _options = new OptionsFields(profile.Options);
+        _shrink.Checked = profile.Options.ShrinkToFit;
+        _enlarge.Checked = profile.Options.EnlargeToFit;
+        if (importSource is not null)
+            AddField("取込元", new Label { Text = importSource, AutoSize = true, MaximumSize = new Size(430, 0) });
+        AddField("表示名", _name);
+        AddField("PC名・IPアドレス", _host);
+        AddField("ポート", _port);
+        var route = Ui.Button("RD Gateway・Wake-on-LAN", (_, _) =>
+        {
+            using var editor = new ConnectionRouteEditor(Result, lockTarget);
+            if (editor.ShowDialog(this) == DialogResult.OK)
+                Result = editor.Result;
+        });
+        AddField("接続経路・起動", route);
+        AddField("利用アカウント", _user);
+        AddField("グループ", _group);
+        AddField("タグ", _tags);
+        AddField("解像度", _options.SizeInput);
+        AddField("表示", Ui.Row(_shrink, _enlarge));
+        AddField("マイク", _options.Input);
+        AddField("スピーカー", _options.Output);
+        AddField("接続先の再生機器", _options.RemoteOutput.Control);
+        AddField("", _favorite);
+        if (importSource is not null)
+        {
+            _reconnect = new CheckBox { Text = "元の標準RDPを閉じ、保存した設定で再接続する", Checked = true, AutoSize = true };
+            AddField("保存後の操作", _reconnect);
+        }
+    }
+
+    protected override void ReadValues()
+    {
+        if (string.IsNullOrWhiteSpace(_host.Text))
+            throw new InvalidDataException("PC名またはIPアドレスを入力してください。");
+        string host = _host.Text.Trim();
+        string name = _name.Text.Trim();
+        if (name.Length == 0)
+        {
+            name = _isNew && host.Count(ch => ch == '.') == 3 &&
+                IPAddress.TryParse(host, out var address) && address.AddressFamily == AddressFamily.InterNetwork
+                    ? host[(host.LastIndexOf('.') + 1)..] : host;
+        }
+        var edited = Result with
+        {
+            Name = name, Host = host, UserName = _user.Text.Trim(),
+            Group = _group.Text.Trim(), Tags = _tags.Text.Trim(),
+            Favorite = _favorite.Checked, Port = (int)_port.Value,
+            Options = _options.Read() with { ShrinkToFit = _shrink.Checked, EnlargeToFit = _enlarge.Checked }
+        };
+        edited.Validate();
+        if (_save?.Invoke(edited) is string error)
+            throw new IOException(error);
+        Result = edited;
+    }
+}
+
+internal sealed class ConnectionRouteEditor : EditorForm
+{
+    private readonly TextBox _gateway;
+    private readonly TextBox _mac;
+    private readonly TextBox _broadcast;
+    internal Profile Result { get; private set; }
+
+    internal ConnectionRouteEditor(Profile profile, bool lockTarget) : base("接続経路・起動")
+    {
+        Result = profile;
+        _gateway = new TextBox { Text = profile.GatewayHost, ReadOnly = lockTarget, PlaceholderText = "空欄なら直接接続" };
+        _mac = new TextBox { Text = profile.WakeMac, PlaceholderText = "例　00-11-22-33-44-55" };
+        _broadcast = new TextBox { Text = profile.WakeBroadcast, PlaceholderText = "空欄なら 255.255.255.255" };
+        AddField("RD Gateway", _gateway);
+        AddField("起動先のMAC", _mac);
+        AddField("起動パケット送信先", _broadcast);
+    }
+
+    protected override void ReadValues()
+    {
+        string mac = _mac.Text.Trim();
+        var updated = Result with { GatewayHost = _gateway.Text.Trim(), WakeMac = mac, WakeBroadcast = _broadcast.Text.Trim() };
+        updated.ValidateRoute();
+        Result = updated;
+    }
+}
+
+internal sealed class NameEditor : EditorForm
+{
+    private readonly TextBox _name = new();
+    internal string Value => _name.Text.Trim();
+
+    internal NameEditor(string title, string label, string initial) : base(title)
+    {
+        _name.Text = initial;
+        AddField(label, _name);
+    }
+
+    protected override void ReadValues()
+    {
+        if (Value.Length == 0)
+            throw new InvalidDataException("名前を入力してください。");
+    }
+}
+
+internal sealed record SessionDisplaySettings(bool Shrink, bool Enlarge, bool ShortcutsToRemote, bool ReleaseFocusWithAltCtrl);
+
+internal sealed class SessionOptionsEditor : EditorForm
+{
+    private readonly OptionsFields _fields;
+    private readonly CheckBox _save = new() { Text = "有効にすると次回もこの設定で接続します", AutoSize = true };
+    private readonly CheckBox _shrink = new() { Text = "縮小表示", AutoSize = true };
+    private readonly CheckBox _enlarge = new() { Text = "拡大表示", AutoSize = true };
+    private readonly CheckBox _shortcuts = new() { Text = "キーを接続先へ", AutoSize = true };
+    private readonly CheckBox _releaseFocus = new()
+    {
+        Text = "Alt+Ctrlで手元に戻る", AccessibleName = "Alt+Ctrlで手元に戻る", AutoSize = true,
+        AccessibleDescription = "AltとCtrlだけを押して離すと接続先から手元にフォーカスが戻ります。"
+    };
+    internal SessionOptions Result { get; private set; }
+    internal bool SaveDefault => _save.Checked;
+    internal SessionDisplaySettings Display => new(_shrink.Checked, _enlarge.Checked, _shortcuts.Checked, _releaseFocus.Checked);
+
+    internal SessionOptionsEditor(string target, SessionOptions options, Func<Task<RemoteAudioSnapshot>>? loadRemoteOutput = null,
+        SessionDisplaySettings? display = null, ScreenshotPreferences? screenshots = null)
+        : base("現在の接続設定", "適用")
+    {
+        Result = options;
+        _fields = new OptionsFields(options, loadRemoteOutput);
+        AddField("変更する接続", new Label { Text = target, AutoSize = true, MaximumSize = new Size(430, 0) });
+        AddField("解像度", _fields.SizeInput);
+        AddField("マイク", _fields.Input);
+        AddField("スピーカー", _fields.Output);
+        AddField("接続先の再生機器", _fields.RemoteOutput.Control);
+        if (display is not null)
+        {
+            _shrink.Checked = display.Shrink;
+            _enlarge.Checked = display.Enlarge;
+            _shortcuts.Checked = display.ShortcutsToRemote;
+            _releaseFocus.Checked = display.ReleaseFocusWithAltCtrl;
+            _shortcuts.AccessibleDescription = "変更するとこの接続を再接続します。";
+            AddField("画面と入力", Ui.Row(_shrink, _enlarge, _shortcuts));
+            AddField("", _releaseFocus);
+        }
+        if (screenshots is not null)
+        {
+            var configure = Ui.Button("保存先を設定", (_, _) =>
+            {
+                using var editor = new ScreenshotFolderEditor(screenshots);
+                editor.ShowDialog(this);
+            });
+            AddField("スクリーンショット", configure);
+        }
+        AddField("次回からも使う", _save);
+        Shown += async (_, _) => await _fields.RemoteOutput.RefreshAsync();
+    }
+
+    protected override void ReadValues()
+    {
+        Result = _fields.Read();
+        _fields.CheckAvailable();
+    }
+}
+
+internal sealed class ScreenshotFolderEditor : EditorForm
+{
+    private readonly ScreenshotPreferences _preferences;
+    private readonly TextBox _folder = new() { PlaceholderText = @"例　C:\Screenshots" };
+
+    internal ScreenshotFolderEditor(ScreenshotPreferences preferences) : base("スクリーンショットの設定")
+    {
+        _preferences = preferences;
+        try
+        {
+            _folder.Text = preferences.Folder();
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or ArgumentException or UnauthorizedAccessException)
+        {
+            AddField("設定の読み込み", new Label { Text = ex.Message, AutoSize = true, MaximumSize = new Size(420, 0) });
+        }
+        AddField("PNG保存先", _folder);
+        AddField("", Ui.Label("空欄の場合はクリップボードのみ。"));
+    }
+
+    protected override void ReadValues() => _preferences.Save(_folder.Text);
+}
+
+internal sealed class AccountEditor : EditorForm
+{
+    private readonly TextBox _user = new();
+    internal string UserName { get; private set; } = "";
+
+    internal AccountEditor(Profile profile) : base("RDPに使うアカウント", "接続")
+    {
+        AddField("接続先", new Label { Text = profile.Host, AutoSize = true });
+        AddField("利用アカウント", _user);
+    }
+
+    protected override void ReadValues()
+    {
+        UserName = _user.Text.Trim();
+        if (UserName.Length == 0)
+            throw new InvalidDataException("接続先のWindowsアカウントを入力してください。");
+    }
+}
+
+internal sealed class OptionsFields
+{
+    private readonly SessionOptions _original;
+    private readonly NumericUpDown _width;
+    private readonly NumericUpDown _height;
+    internal Control SizeInput { get; }
+    internal ComboBox Input { get; }
+    internal ComboBox Output { get; }
+    internal RemoteOutputField RemoteOutput { get; }
+
+    internal OptionsFields(SessionOptions options, Func<Task<RemoteAudioSnapshot>>? loadRemoteOutput = null)
+    {
+        _original = options;
+        _width = Dimension(options.Width, "横幅");
+        _height = Dimension(options.Height, "高さ");
+        SizeInput = Ui.Row(_width, Ui.Label("×"), _height);
+        Input = DeviceList(capture: true, options.Microphone);
+        Output = DeviceList(capture: false, options.Speaker);
+        RemoteOutput = new RemoteOutputField(options.RemoteSpeaker, loadRemoteOutput);
+        RemoteOutput.Control.Enabled = IsRemotePlayback;
+        Output.SelectedIndexChanged += (_, _) => RemoteOutput.Control.Enabled = IsRemotePlayback;
+    }
+
+    private bool IsRemotePlayback => ((DeviceItem)Output.SelectedItem!).Choice.Id == AudioChoice.RemotePlayback.Id;
+
+    internal SessionOptions Read() => _original with
+    {
+        Width = (int)_width.Value,
+        Height = (int)_height.Value,
+        Microphone = ((DeviceItem)Input.SelectedItem!).Choice,
+        Speaker = ((DeviceItem)Output.SelectedItem!).Choice,
+        RemoteSpeaker = IsRemotePlayback ? RemoteOutput.Selected : null
+    };
+
+    internal void CheckAvailable()
+    {
+        if (Input.SelectedItem is DeviceItem { Available: false } microphone)
+            throw new InvalidDataException($"マイク「{microphone.Choice.Name}」を利用できません。機器を選び直してください。");
+        if (Output.SelectedItem is DeviceItem { Available: false } speaker)
+            throw new InvalidDataException($"スピーカー「{speaker.Choice.Name}」を利用できません。機器を選び直してください。");
+        if (IsRemotePlayback)
+            RemoteOutput.CheckAvailable();
+    }
+
+    internal static IEnumerable<(AudioChoice Choice, string Label)> AvailableDevices(bool capture)
+    {
+        yield return (AudioChoice.Disabled, capture ? "録音しない" : "再生しない");
+        yield return (AudioChoice.Default, "Windowsの既定");
+        if (!capture)
+            yield return (AudioChoice.RemotePlayback, AudioChoice.RemotePlayback.Name);
+        foreach (var device in ListDevices(capture).Where(device => device.Id != AudioChoice.Default.Id &&
+                     device.Id != AudioChoice.Disabled.Id && device.Id != AudioChoice.RemotePlayback.Id))
+            yield return (device, device.Name);
+    }
+
+    private static IReadOnlyList<AudioChoice> ListDevices(bool capture)
+    {
+        try
+        {
+            return AudioDevices.List(capture);
+        }
+        catch (COMException)
+        {
+            return [];
+        }
+    }
+
+    private static NumericUpDown Dimension(int value, string label) => new()
+    {
+        Minimum = SessionOptions.MinDimension, Maximum = SessionOptions.MaxDimension,
+        Value = Math.Clamp(value, SessionOptions.MinDimension, SessionOptions.MaxDimension),
+        Width = 99, AccessibleName = label
+    };
+
+    private static ComboBox DeviceList(bool capture, AudioChoice current)
+    {
+        var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        foreach (var (choice, label) in AvailableDevices(capture))
+            box.Items.Add(new DeviceItem(choice, label));
+        int index = box.Items.Cast<DeviceItem>().ToList().FindIndex(item => item.Choice.Id == current.Id);
+        if (index < 0)
+            index = box.Items.Add(new DeviceItem(current, $"{current.Name}（利用不可）", false));
+        box.SelectedIndex = index;
+        return box;
+    }
+
+    private sealed record DeviceItem(AudioChoice Choice, string Text, bool Available = true)
+    {
+        public override string ToString() => Text;
+    }
+}

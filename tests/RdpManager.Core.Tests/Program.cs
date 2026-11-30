@@ -1,0 +1,432 @@
+using System.Text;
+using System.Net;
+using System.Net.Sockets;
+using RdpManager.Core;
+
+var testDirectory = Directory.CreateTempSubdirectory("RdpManager-core-");
+try
+{
+    (string Name, Action Test)[] tests =
+    [
+        ("New store is empty", () =>
+        {
+            var store = new ProfileStore(Path.Combine(testDirectory.FullName, "new", "profiles.json"));
+            Equal(0, store.Load().Count);
+        }),
+        ("Wake-on-LAN packet and route settings use the recorded endpoint", () =>
+        {
+            byte[] packet = WakeOnLan.CreatePacket("02-11-22-33-44-55");
+            byte[] mac = [2, 0x11, 0x22, 0x33, 0x44, 0x55];
+            True(packet.Take(6).All(value => value == 255) && packet.AsSpan(6).ToArray().Chunk(6).Count() == 16 &&
+                packet.Skip(6).Chunk(6).All(block => block.SequenceEqual(mac)), "Malformed magic packet.");
+            Throws<InvalidDataException>(() => WakeOnLan.CreatePacket("FF-FF-FF-FF-FF-FF"));
+            Throws<InvalidDataException>(() => WakeOnLan.GetDestination("::1"));
+            var path = Path.Combine(testDirectory.FullName, "route.rdp");
+            File.WriteAllText(path, "full address:s:internal.example:3391\ngatewayhostname:s:gateway.example\ngatewayusagemethod:i:1\n");
+            var profile = RdpImport.Read(path) with { WakeMac = "02-11-22-33-44-55", WakeBroadcast = "192.0.2.255" };
+            var store = new ProfileStore(Path.Combine(testDirectory.FullName, "route.json"));
+            store.Save([profile]);
+            Equal(profile, store.Load().Single());
+            Equal(("gateway.example", 443), profile.ProbeEndpoint);
+            Equal(("internal.example", 3391), (profile with { GatewayHost = "" }).ProbeEndpoint);
+            Throws<InvalidDataException>(() => (profile with { GatewayHost = "https://gateway.example" }).Validate());
+        }),
+        ("Connection history persists in reverse order and keeps histories separate", () =>
+        {
+            string historyPath = Path.Combine(testDirectory.FullName, "connection-history.json");
+            Guid id = Guid.NewGuid();
+            var history = new ConnectionHistoryStore(historyPath);
+            var first = new ConnectionHistoryEntry(id, DateTimeOffset.UtcNow, "接続を開始", "");
+            var last = first with { When = first.When.AddSeconds(4), Action = "接続失敗", Detail = "証明書" };
+            history.Add(first);
+            history.Add(first with { ProfileId = Guid.NewGuid() });
+            history.Add(last);
+            True(new ConnectionHistoryStore(historyPath).ForProfile(id).SequenceEqual([last, first]),
+                "History included another profile or reordered its entries.");
+        }),
+        ("Settings templates round trip and reject duplicate or damaged data", () =>
+        {
+            string path = Path.Combine(testDirectory.FullName, "templates.json");
+            var templates = new SettingsTemplateStore(path);
+            Equal(0, templates.Load().Count);
+            var item = new SettingsTemplate("Desk", SessionOptions.Default with { Width = 800, Height = 600 });
+            templates.Save([item]);
+            Equal(item, templates.Load().Single());
+            Throws<InvalidDataException>(() => templates.Save([item, item with { Name = "desk" }]));
+            Equal(item, templates.Load().Single());
+            File.WriteAllText(path, "[null]");
+            Throws<InvalidDataException>(() => templates.Load());
+        }),
+        ("CSV imports quoted names and IPv6, reports invalid rows, and ignores passwords", () =>
+        {
+            string path = Path.Combine(testDirectory.FullName, "catalog.csv");
+            File.WriteAllText(path, "host,name,port,username,group,password\n[::1],\"LAN, A\",3390,lsv,Lab/Test,ignored\nbad host,,3389,,Lab,unused\n");
+            var import = CsvProfileImport.Read(path);
+            var profile = import.Profiles.Single();
+            Equal("LAN, A", profile.Name);
+            Equal("::1", profile.Host);
+            Equal(3390, profile.Port);
+            Equal("Lab/Test", profile.Group);
+            Equal(1, import.Problems.Count);
+            File.WriteAllText(path, "host,name\na,\"unterminated\n");
+            Throws<InvalidDataException>(() => CsvProfileImport.Read(path));
+        }),
+        ("Backups preserve IDs, protect existing files and restore after damaged data", () =>
+        {
+            string catalog = Path.Combine(testDirectory.FullName, "restoring.json");
+            string backup = Path.Combine(testDirectory.FullName, "saved.json");
+            var store = new ProfileStore(catalog);
+            var profile = Entry("Desk", 1);
+            ProfileStore.SaveBackup(backup, [profile]);
+            Throws<IOException>(() => ProfileStore.SaveBackup(backup, [Entry("Other", 2)]));
+            Equal(profile, ProfileStore.ReadBackup(backup).Single());
+            File.WriteAllText(catalog, "{damaged");
+            string? preserved = store.Restore(ProfileStore.ReadBackup(backup));
+            True(preserved is not null, "Previous file was not retained.");
+            Equal("{damaged", File.ReadAllText(preserved!));
+            Equal(profile, store.Load().Single());
+        }),
+        ("Diagnostics reports the selected TCP endpoint independently of Ping", () =>
+        {
+            var server = new TcpListener(IPAddress.Loopback, 0);
+            server.Start();
+            try
+            {
+                int port = ((IPEndPoint)server.LocalEndpoint).Port;
+                var result = ConnectionDiagnostics.CheckAsync(new Profile { Name = "loopback", Host = "127.0.0.1", Port = port },
+                    CancellationToken.None).GetAwaiter().GetResult();
+                True(result.NameResolution.Contains("127.0.0.1"), "The endpoint address was not reported.");
+                Equal($"到達可能　TCP {port}", result.Tcp);
+            }
+            finally
+            {
+                server.Stop();
+            }
+        }),
+        ("Resolution presets parse common input and validate both dimensions", () =>
+        {
+            foreach (string text in new[] { "1438×900", "1438 x 900", " １４３８　Ｘ　９００ " })
+            {
+                True(ResolutionPreset.TryParse(text, out var preset), $"Could not parse '{text}'.");
+                Equal(new ResolutionPreset(1438, 900), preset);
+                Equal("1438 × 900", preset.ToString());
+            }
+            True(ResolutionPreset.TryParse("200×8192", out _), "A supported boundary was rejected.");
+            foreach (string? invalid in new[] { null, "", "1440", "199×900", "1920×8193", "0x0", "1440×900×32", "+1440x900", "999999999999×768" })
+                True(!ResolutionPreset.TryParse(invalid, out _), $"Accepted invalid preset '{invalid}'.");
+        }),
+        ("Resolution presets are saved once and available in a new store", () =>
+        {
+            string path = Path.Combine(testDirectory.FullName, "resolutions", "resolution-presets.json");
+            var store = new ResolutionPresetStore(path);
+            var builtIn = new ResolutionPreset(1440, 900);
+            var custom = new ResolutionPreset(1438, 900);
+            True(store.List().Contains(builtIn), "Missing a built-in resolution for a new store.");
+            store.Add(builtIn);
+            True(!File.Exists(path), "Adding a built-in preset wrote a configuration file.");
+            store.Add(custom);
+            var restored = new ResolutionPresetStore(path);
+            restored.Add(custom);
+            Equal(1, restored.List().Count(preset => preset == custom));
+            Equal(1, Directory.GetFiles(Path.GetDirectoryName(path)!).Length);
+            Throws<InvalidDataException>(() => restored.Add(new ResolutionPreset(100, 900)));
+
+            var memory = new ResolutionPresetStore();
+            memory.Add(custom);
+            memory.Add(custom);
+            Equal(1, memory.List().Count(preset => preset == custom));
+            True(!new ResolutionPresetStore().List().Contains(custom), "An in-memory preset leaked into a new store.");
+        }),
+        ("Invalid resolution preset data is preserved", () =>
+        {
+            string path = Path.Combine(testDirectory.FullName, "invalid-resolutions.json");
+            var store = new ResolutionPresetStore(path);
+            foreach (string content in new[] { "[", "null", "[null]", """[{"width":1440,"height":20}]""" })
+            {
+                File.WriteAllText(path, content);
+                Throws<InvalidDataException>(() => store.List());
+                Throws<InvalidDataException>(() => store.Add(new ResolutionPreset(1280, 800)));
+                Equal(content, File.ReadAllText(path));
+            }
+        }),
+        ("Round trip preserves two accounts on the same host and distinct device settings", () =>
+        {
+            var entries = new[]
+            {
+                Entry("事務PC", 1) with
+                {
+                    UserName = @"LAB\operator",
+                    Options = new SessionOptions(1280, 720, new AudioChoice("mic-1", "マイク"), AudioChoice.Default)
+                },
+                Entry("検証PC", 1) with
+                {
+                    UserName = "tester",
+                    Favorite = true,
+                    LastConnectedAt = DateTimeOffset.UtcNow,
+                    Options = new SessionOptions(1920, 1080, AudioChoice.Disabled, new AudioChoice("out-2", "スピーカー"))
+                }
+            };
+            var path = Path.Combine(testDirectory.FullName, "roundtrip", "profiles.json");
+            new ProfileStore(path).Save(entries);
+            var loaded = new ProfileStore(path).Load();
+            Equal(2, loaded.Count);
+            Equal(entries[0], loaded[0]);
+            Equal(entries[1], loaded[1]);
+
+            new ProfileStore(path).Save([entries[1]]);
+            Equal(entries[1], new ProfileStore(path).Load().Single());
+            Equal(1, Directory.GetFiles(Path.GetDirectoryName(path)!).Length);
+        }),
+        ("Catalog handles 1,000 registrations and multi-field search", () =>
+        {
+            var entries = Enumerable.Range(0, 1000)
+                .Select(index => Entry($"PC-{index:D4}", index) with
+                {
+                    Group = index % 2 == 0 ? "事務" : "試験",
+                    Tags = index == 500 ? "プリンター, 夜間" : "リモート"
+                }).ToArray();
+            var store = new ProfileStore(Path.Combine(testDirectory.FullName, "catalog", "profiles.json"));
+            store.Save(entries);
+            var catalog = store.Load();
+            Equal(1000, ProfileSearch.Filter(catalog, "", null, false, false, null).Count);
+            Equal(500, ProfileSearch.Filter(catalog, "", "事務", false, false, null).Count);
+            Equal(entries[500], ProfileSearch.Filter(catalog, "pc-0500 夜間", "事務", false, false, null).Single());
+            Equal(entries[500], ProfileSearch.Filter(catalog, "lab-500.example", null, false, false, null).Single());
+            Equal(0, ProfileSearch.Filter(catalog, "夜間 リモート", null, false, false, null).Count);
+        }),
+        ("Favorites, recent and connected can be combined", () =>
+        {
+            var timestamp = DateTimeOffset.UtcNow;
+            var older = Entry("A", 1) with { Favorite = true, LastConnectedAt = timestamp.AddDays(-3) };
+            var newest = Entry("B", 2) with { Favorite = true, LastConnectedAt = timestamp };
+            var unopened = Entry("C", 3) with { Favorite = true };
+            var ordinary = Entry("D", 4) with { LastConnectedAt = timestamp.AddDays(-1) };
+            Profile[] entries = [older, unopened, newest, ordinary];
+            Equal(3, ProfileSearch.Filter(entries, "", null, true, false, null).Count);
+            Equal(newest, ProfileSearch.Filter(entries, "", null, false, true, null).First());
+            Equal(older, ProfileSearch.Filter(entries, "", null, true, true, new HashSet<Guid> { older.Id, unopened.Id, ordinary.Id }).Single());
+            Equal(0, ProfileSearch.Filter(entries, "", null, false, false, new HashSet<Guid>()).Count);
+        }),
+        ("UTF-16 RDP import supports IPv6, preserves the file and drops password data", () =>
+        {
+            const string dummySecret = "NeverPersistThisDummy";
+            string path = WriteInput("研究室.rdp", $"""
+                full address:s:[2001:db8::a]:3395
+                server port:i:3388
+                username:s:利用者
+                domain:s:LAB
+                desktopwidth:i:1440
+                desktopheight:i:900
+                audiocapturemode:i:1
+                audiomode:i:2
+                password 51:b:{dummySecret}
+                """, Encoding.Unicode);
+            byte[] originals = File.ReadAllBytes(path);
+            var imported = RdpImport.Read(path);
+            Equal("研究室", imported.Name);
+            Equal("2001:db8::a", imported.Host);
+            Equal(3395, imported.Port);
+            Equal(@"LAB\利用者", imported.UserName);
+            Equal(new SessionOptions(1440, 900, AudioChoice.Default, AudioChoice.Disabled), imported.Options);
+            True(originals.SequenceEqual(File.ReadAllBytes(path)), "Import modified the source file");
+            var savedPath = Path.Combine(testDirectory.FullName, "import.json");
+            new ProfileStore(savedPath).Save([imported]);
+            True(!File.ReadAllText(savedPath).Contains(dummySecret, StringComparison.Ordinal), "A password value was saved");
+        }),
+        ("Remote playback and recording off import and persist independently", () =>
+        {
+            string input = WriteInput("remote-playback.rdp", """
+                full address:s:lab.example
+                audiomode:i:1
+                audiocapturemode:i:0
+                """, Encoding.Unicode);
+            var imported = RdpImport.Read(input);
+            Equal(AudioChoice.RemotePlayback, imported.Options.Speaker);
+            Equal(AudioChoice.Disabled, imported.Options.Microphone);
+            var store = new ProfileStore(Path.Combine(testDirectory.FullName, "remote-playback.json"));
+            store.Save([imported]);
+            Equal(imported, store.Load().Single());
+        }),
+        ("Remote playback is invalid as a microphone", () =>
+        {
+            var invalid = Entry("Test PC", 1) with
+            {
+                Options = SessionOptions.Default with { Microphone = AudioChoice.RemotePlayback }
+            };
+            Throws<InvalidDataException>(invalid.Validate);
+        }),
+        ("Remote playback endpoints are saved independently for each host", () =>
+        {
+            var options = SessionOptions.Default with { Speaker = AudioChoice.RemotePlayback };
+            Profile[] entries =
+            [
+                Entry("PC A", 1) with
+                {
+                    Options = options with { RemoteSpeaker = new AudioChoice("endpoint-a", "CABLE Input") }
+                },
+                Entry("PC B", 2) with
+                {
+                    Options = options with { RemoteSpeaker = new AudioChoice("endpoint-b", "CABLE In 16ch") }
+                }
+            ];
+            var store = new ProfileStore(Path.Combine(testDirectory.FullName, "remote-endpoints.json"));
+            store.Save(entries);
+            var loaded = store.Load();
+            Equal(entries[0], loaded[0]);
+            Equal(entries[1], loaded[1]);
+        }),
+        ("Saved profiles from 0.2611.1 keep the current remote default", () =>
+        {
+            string path = Path.Combine(testDirectory.FullName, "legacy-remote.json");
+            File.WriteAllText(path, """
+                [
+                  {
+                    "id": "388e29dc-a84b-4115-9a19-d10fbba82388",
+                    "name": "Legacy",
+                    "host": "legacy.example",
+                    "options": {
+                      "width": 1920,
+                      "height": 1080,
+                      "microphone": { "id": "none", "name": "使わない" },
+                      "speaker": { "id": "remote", "name": "リモート コンピューターで再生する" }
+                    }
+                  }
+                ]
+                """);
+            var store = new ProfileStore(path);
+            var legacy = store.Load().Single();
+            Equal(AudioChoice.RemotePlayback, legacy.Options.Speaker);
+            Equal<AudioChoice?>(null, legacy.Options.RemoteSpeaker);
+            True(legacy.Options.ShrinkToFit && !legacy.Options.EnlargeToFit && legacy.Options.ShortcutsToRemote &&
+                legacy.Options.ReleaseFocusWithAltCtrl,
+                "Profiles saved before the display options did not keep the established defaults.");
+            legacy = legacy with { Options = legacy.Options with { ReleaseFocusWithAltCtrl = false } };
+            store.Save([legacy]);
+            Equal(legacy, store.Load().Single());
+            True(!File.ReadAllText(path).Contains("remoteSpeaker", StringComparison.Ordinal), "Missing endpoint became a stored choice");
+        }),
+        ("A remote endpoint requires remote playback and a device ID", () =>
+        {
+            var entry = Entry("Test PC", 1);
+            var endpoint = new AudioChoice("endpoint", "CABLE Input");
+            Throws<InvalidDataException>(() =>
+                (entry with { Options = SessionOptions.Default with { RemoteSpeaker = endpoint } }).Validate());
+
+            AudioChoice[] invalid = [AudioChoice.Default, AudioChoice.Disabled, AudioChoice.RemotePlayback, new("", "CABLE Input"), new("endpoint", "")];
+            foreach (var choice in invalid)
+            {
+                var options = SessionOptions.Default with { Speaker = AudioChoice.RemotePlayback, RemoteSpeaker = choice };
+                Throws<InvalidDataException>(() => (entry with { Options = options }).Validate());
+            }
+        }),
+        ("RDP import preserves unbracketed IPv6 and qualified usernames", () =>
+        {
+            var path = WriteInput("ipv6.rdp", """
+                FULL ADDRESS:s:2001:db8::5
+                username:s:operator@lab.example
+                domain:s:OTHER
+                desktopwidth:i:0
+                desktopheight:i:768
+                server port:i:3390
+                """, new UnicodeEncoding(false, false));
+            var item = RdpImport.Read(path);
+            Equal("2001:db8::5", item.Host);
+            Equal(3390, item.Port);
+            Equal("operator@lab.example", item.UserName);
+            Equal(SessionOptions.Default.Width, item.Options.Width);
+            Equal(768, item.Options.Height);
+        }),
+        ("RDP import accepts a hostname with an inline port", () =>
+        {
+            var path = WriteInput("fqdn.rdp", "full address:s:LAB-PC.example:4365", new UTF8Encoding(true));
+            var item = RdpImport.Read(path);
+            Equal("LAB-PC.example", item.Host);
+            Equal(4365, item.Port);
+        }),
+        ("Missing hosts and malformed addresses are rejected", () =>
+        {
+            var targets = new[] { "", "host:bad", "[2001:db8::z]:3389", "[2001:db8::a]wrong", "rdp://pc" };
+            var number = 0;
+            foreach (string target in targets)
+            {
+                string path = WriteInput($"broken-{number++}.rdp", $"full address:s:{target}", Encoding.UTF8);
+                Throws<InvalidDataException>(() => RdpImport.Read(path));
+            }
+            var missing = WriteInput("missing.rdp", "desktopwidth:i:1920", Encoding.UTF8);
+            Throws<InvalidDataException>(() => RdpImport.Read(missing));
+        }),
+        ("Corrupt, null and duplicate stored rows are rejected", () =>
+        {
+            string path = Path.Combine(testDirectory.FullName, "invalid.json");
+            var store = new ProfileStore(path);
+            foreach (string content in new[] { "[", "null", "[null]", """[{"name":"Test","host":"test"}]""" })
+            {
+                File.WriteAllText(path, content);
+                Throws<InvalidDataException>(() => store.Load());
+                Equal(content, File.ReadAllText(path));
+            }
+
+            var a = Entry("A", 1);
+            store.Save([a]);
+            Throws<InvalidDataException>(() => store.Save([a, a]));
+            Throws<InvalidDataException>(() => store.Save([a with { Port = 70000 }]));
+            Equal(a, store.Load().Single());
+        })
+    ];
+
+    int passed = 0;
+    foreach (var (name, test) in tests)
+    {
+        try
+        {
+            test();
+            Console.WriteLine($"PASS {name}");
+            passed++;
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"FAIL {name}: {exception}");
+        }
+    }
+
+    Console.WriteLine($"{passed}/{tests.Length} passed.");
+    return passed == tests.Length ? 0 : 1;
+}
+finally
+{
+    testDirectory.Delete(recursive: true);
+}
+
+string WriteInput(string name, string text, Encoding encoding)
+{
+    string path = Path.Combine(testDirectory.FullName, name);
+    File.WriteAllText(path, text, encoding);
+    return path;
+}
+
+static Profile Entry(string name, int index) => new() { Name = name, Host = $"lab-{index}.example" };
+
+static void Equal<T>(T expected, T actual)
+{
+    if (!EqualityComparer<T>.Default.Equals(expected, actual))
+        throw new InvalidOperationException($"Expected '{expected}', got '{actual}'.");
+}
+
+static void True(bool condition, string detail)
+{
+    if (!condition)
+        throw new InvalidOperationException(detail);
+}
+
+static void Throws<TException>(Action action) where TException : Exception
+{
+    try
+    {
+        action();
+    }
+    catch (TException)
+    {
+        return;
+    }
+    throw new InvalidOperationException($"Expected {typeof(TException).Name}.");
+}

@@ -1,0 +1,1652 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using RdpManager;
+using RdpManager.Core;
+using RdpManager.RemoteDesktop;
+using RdpManager.Windows;
+
+internal static partial class Program
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        if (args.Contains("--loopback", StringComparer.Ordinal))
+            return LoopbackRdpTests.Run();
+        if (args is ["--live-import", var host, var user])
+            return VerifyLiveImport(host, user);
+        if (args is ["--file-protocol", var helper])
+            return VerifyFileProtocol(helper);
+        if (args is ["--live-file-qa", var fileHost, var fileUser, var faultMarker])
+            return VerifyLanFileTransfer(fileHost, fileUser, faultMarker);
+        if (args is ["--live-reconnect-qa", var retryHost, var retryUser, var retryMarker])
+            return VerifyLanFileTransfer(retryHost, retryUser, retryMarker, verifyTransfers: false);
+
+        string directory = Path.Combine(Path.GetTempPath(), $"RdpManager.App.Tests.{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var store = new ProfileStore(Path.Combine(directory, "profiles.json"));
+            store.Save(CreateProfiles());
+            using var manager = new MainForm(store) { Size = new Size(1180, 700) };
+            manager.CreateControl();
+            manager.PerformLayout();
+            if (args.Contains("--layout"))
+            {
+                VerifyLayout(manager);
+                Console.WriteLine("PASS Main catalog docking");
+                VerifySessionLayout();
+                Console.WriteLine("PASS Session desktop layout, proportional fit and original-size mode without connecting");
+                return 0;
+            }
+
+            manager.Show();
+            Application.DoEvents();
+            VerifyLayout(manager);
+            Console.WriteLine("PASS Main catalog docking");
+            VerifySessionLayout();
+            Console.WriteLine("PASS Session desktop layout, proportional fit and original-size mode without connecting");
+            VerifyRdpReachability();
+            Console.WriteLine("PASS RDP reachability tracks each TCP port and connected borders take priority");
+            VerifyQuickResolution();
+            Console.WriteLine("PASS Quick resolution selection and typed registration");
+            VerifyGroupedResolutionPopup();
+            Console.WriteLine("PASS Resolution groups have nonselectable headings and preserve keyboard navigation");
+            VerifyFileDropControls();
+            Console.WriteLine("PASS File drop controls are visible and only accept file-copy drags");
+            VerifyDisplayTogglesAndReconnect();
+            Console.WriteLine("PASS Adjacent display toggles and reconnect after a transient disconnect");
+            VerifyGlobalNewDefaultsAndWindowClose(directory);
+            VerifyPerProfileClipboard();
+            Console.WriteLine("PASS New defaults, guarded reconnect and detached-window close choices");
+            VerifySearchAndBoard(manager);
+            Console.WriteLine("PASS 1000-profile catalog, search, filters and dashboard layout");
+            VerifyLiveThumbnailLayout(manager);
+            Console.WriteLine("PASS Nine independent windows fit the dashboard and survive removal");
+            VerifyTileSelectionAndDetach(manager);
+            Console.WriteLine("PASS Tile click selects the intended window and detaching preserves it");
+            VerifyExternalPicker();
+            Console.WriteLine("PASS External window picker reloads candidates and returns multiple selections");
+            VerifyAddMenu(manager);
+            Console.WriteLine("PASS Both views offer RDP attachment and import in the same toolbar menu");
+            VerifyProfileEditor(manager, store);
+            Console.WriteLine("PASS Add and persist a profile through the editor");
+            VerifyStorageInformationAndFailedSave(directory);
+            Console.WriteLine("PASS Storage info identifies the edition and a failed save preserves input for retry");
+            VerifyDuplicateProfile(manager, store);
+            Console.WriteLine("PASS Duplicate preserves settings and assigns a new identity without connection history");
+            VerifyFullScreenBar();
+            Console.WriteLine("PASS Full-screen bar uses an edge pin, a one-second hover and a pinned mode");
+            VerifyTabIntegration(manager);
+            Console.WriteLine("PASS Session drop handlers integrate, reorder and detach the same presentation");
+            VerifySplitAndGlobalSettings(manager, directory);
+            Console.WriteLine("PASS Split panes, added resolutions, global settings and maximum-to-full-screen");
+            VerifyWindowMerging(manager);
+            Console.WriteLine("PASS The destination menu merges sessions into existing and new windows without replacing pages");
+            VerifyNativeWindowMerging(manager);
+            Console.WriteLine("PASS A docked native window keeps its handle when moved and restores its original parent");
+            VerifyDesktopFocusGate();
+            Console.WriteLine("PASS Only Enter and a left click request remote focus from the local surface");
+            VerifyFocusRelease(manager);
+            Console.WriteLine("PASS Alt+Ctrl gesture preserves other combinations and honors the saved checkbox");
+            VerifyImport(manager, store, directory);
+            Console.WriteLine("PASS Import two RDP files through the picker");
+            VerifyRunningRdpImport(directory);
+            Console.WriteLine("PASS Running RDP settings, durable registration, cancellation, connection information and deletion");
+            VerifyTemplateCommands(manager, store);
+            Console.WriteLine("PASS Settings templates can be saved, applied to the selected profile and deleted");
+            VerifyOfficialRdpConfiguration(directory);
+            Console.WriteLine("PASS Official RDP configuration carries the target and ordinary session options without a password");
+            VerifyConnectionOptionsEditor(manager);
+            Console.WriteLine("PASS Session options editor records apply scope and device modes");
+            VerifyRemoteEndpointEditor(manager);
+            Console.WriteLine("PASS Remote output list and stored device are separate from client playback settings");
+            VerifyQuickAudioControls();
+            Console.WriteLine("PASS Toolbar audio icons show full choices and apply the selected device");
+            VerifyDisconnectConfirmation();
+            Console.WriteLine("PASS Disconnect in a tab asks for confirmation and cancellation keeps the session");
+            VerifyScreenshotPreferences(manager, directory);
+            Console.WriteLine("PASS Screenshot folder settings and optional PNG use the specified path");
+            VerifyAccountChoice(manager);
+            Console.WriteLine("PASS An unspecified connection asks for its account and can be cancelled");
+            manager.Close();
+            Console.WriteLine("All application checks passed.");
+            return 0;
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine(exception);
+            return 1;
+        }
+        finally
+        {
+            foreach (string file in Directory.EnumerateFiles(directory))
+                File.Delete(file);
+            Directory.Delete(directory);
+        }
+    }
+
+    private static Profile[] CreateProfiles() => Enumerable.Range(0, 1000).Select(index => new Profile
+    {
+        Host = $"test-{index:D4}.invalid", Name = $"検証用 {index:D4}",
+        Group = index < 500 ? "作業" : index < 750 ? "開発/検証" : "開発", Tags = index == 932 ? "音声" : "",
+        Favorite = index == 932, LastConnectedAt = index == 842 ? DateTimeOffset.UtcNow : null
+    }).ToArray();
+
+    private static void VerifyLayout(MainForm manager)
+    {
+        DataGridView catalog = ControlOf<DataGridView>(manager);
+        Require(catalog.Width > 700 && catalog.Height > 350, $"Expected catalog to fill workspace, got {catalog.Size}.");
+        Require(catalog.RowCount == 1000, "Expected 1,000 seeded rows.");
+        Require(catalog.Columns[4].MinimumWidth > TextRenderer.MeasureText("8192 × 8192", Ui.Body).Width,
+            "The catalog can clip the value in its resolution column.");
+        Require(!Children(manager).OfType<Button>().Any(button => button.Text is "接続先一覧" or "接続中の画面" or "タブ表示" or "画面に合わせる" or "分離"),
+            "Navigation or dock actions are still exposed as ordinary buttons.");
+        var groups = ControlOf<TreeView>(manager, tree => tree.AccessibleName == "グループ");
+        var listView = ViewButton(manager, "リスト");
+        var thumbnailView = ViewButton(manager, "サムネ");
+        var filter = ControlOf<ComboBox>(manager, control => control.AccessibleName == "絞り込み");
+        var groupLabel = ControlOf<Label>(manager, label => label.Text == "グループ");
+        var split = ControlOf<SplitContainer>(manager, control => control.AccessibleName == "左ペインの幅");
+        Require(split.SplitterDistance == 190 && split.FixedPanel == FixedPanel.Panel1 && !split.IsSplitterFixed &&
+                groups.Width > 150 && groups.Height > 200 && groups.Dock == DockStyle.Fill,
+            $"Group navigation does not fill the sidebar: {groups.Size}.");
+        Require(listView.Parent == thumbnailView.Parent && listView.Top == thumbnailView.Top &&
+                listView.Width >= 35 && Math.Abs(listView.Width - thumbnailView.Width) <= 1 &&
+                listView.Right <= thumbnailView.Left && listView.Parent!.Bottom < groups.Top && ViewSelected(manager, "リスト"),
+            "The two view controls do not fit side by side above the group tree.");
+        Require(filter.Parent == groupLabel.Parent && filter.Parent == groups.Parent && filter.Height >= 19 &&
+                listView.Parent!.Bottom < filter.Top && filter.Bottom < groupLabel.Top,
+            $"The filter {filter.Bounds} is not between the view selector {listView.Parent!.Bounds} and group heading {groupLabel.Bounds}.");
+        Require(Children(manager).OfType<TreeView>().Single() == groups &&
+                !Children(manager).Any(item => item.Text == "端末" || item.Text.StartsWith("グループ操作", StringComparison.Ordinal)),
+            "Removed terminal and group operations are still in the sidebar.");
+        Size initial = manager.Size;
+        manager.Width = manager.MinimumSize.Width;
+        manager.PerformLayout();
+        var output = ButtonNamed(manager, "出力");
+        var templates = ButtonNamed(manager, "接続設定テンプレート");
+        var add = ButtonNamed(manager, "追加");
+        var settings = ButtonNamed(manager, "接続先データの設定");
+        Require(templates.Parent == output.Parent && templates.Top == output.Top && templates.Right <= output.Left &&
+                templates.Parent != add.Parent && templates.Parent!.Top >= groups.Bottom &&
+                templates.Parent.Bottom <= settings.Top && settings.Top - templates.Parent.Bottom <= 5,
+            "Templates and output are not side by side directly above the sidebar settings.");
+        foreach (string name in new[] { "追加", "接続", "編集", "接続設定テンプレート", "出力" })
+            Require(ButtonNamed(manager, name) is ToolbarButton button && button.Text.Length == 0 &&
+                button.OpensMenu == (name is "追加" or "接続設定テンプレート") &&
+                button.Parent!.Parent == groups.Parent && button.Width >= 35 &&
+                button.Parent.ClientRectangle.Contains(button.Bounds), $"Invalid sidebar toolbar icon: {name}.");
+        var search = ControlOf<TextBox>(manager, control => control.AccessibleName == "接続先を検索");
+        Require(search.Width > 400 && split.Panel2.Contains(search.Parent!.Parent) &&
+                split.Panel1.Contains(output.Parent!.Parent) && split.Panel1.Right <= split.Panel2.Left,
+            $"The catalog search and sidebar commands do not fit in their respective panes. Search width: {search.Width}.");
+        int oldTreeWidth = groups.Width;
+        split.SplitterDistance = 300;
+        manager.PerformLayout();
+        Require(groups.Width >= oldTreeWidth + 100 && catalog.Width > 500,
+            "Resizing the sidebar did not allocate space between the tree and catalog.");
+        split.SplitterDistance = 190;
+        manager.Size = initial;
+    }
+
+    private static void VerifySessionLayout()
+    {
+        var profile = new Profile { Name = "テスト", Host = "demo.invalid", UserName = "test" };
+        using var window = new SessionWindow(profile, profile.Options, false, _ => {}, (_, _) => true, () => {});
+        window.CreateControl();
+        window.PerformLayout();
+        Panel surface = ControlOf<Panel>(window, panel => panel.AccessibleName == "リモート表示領域");
+        Require(surface.Width > 800 && surface.Height > 400, $"Expected the remote desktop to fill the window, got {surface.Size}.");
+        var resolution = ControlOf<ComboBox>(window, control => control.AccessibleName == "解像度");
+        var microphone = ControlOf<Button>(window, control => control.AccessibleName == "マイク");
+        var speaker = ControlOf<Button>(window, control => control.AccessibleName == "スピーカー");
+        var settings = ControlOf<Button>(window, control => control.AccessibleName == "設定");
+        var fit = ControlOf<Button>(window, control => control.AccessibleName == "画面に合わせる");
+        Require(microphone.Text.Length == 0 && speaker.Text.Length == 0, "The audio controls do not use icons.");
+        Require(!Children(window).OfType<CheckBox>().Any(), "Display or input settings remain on the toolbar.");
+        Require(!Children(window).OfType<Button>().Any(button => button.Text is "タブ表示へ" or "別ウィンドウへ" or "接続管理へ" or "音声"),
+            "Removed navigation or audio buttons are still present in the session toolbar.");
+        var camera = ControlOf<Button>(window, control => control.AccessibleName == "スクリーンショット");
+        var keys = ButtonNamed(window, "キー送信");
+        Require(!Children(window).OfType<Label>().Any(label => label.Text == profile.Name && label.AccessibleName != "全画面の接続先名"),
+            "The connection name is duplicated in the session toolbar.");
+        var hide = ButtonNamed(window, "非表示");
+        var full = ButtonNamed(window, "全画面");
+        var disconnect = ButtonNamed(window, "切断");
+        Require(hide.Parent == full.Parent && full.Parent == disconnect.Parent && disconnect.Parent == settings.Parent &&
+                hide.Left < full.Left && full.Left < disconnect.Left && disconnect.Left < settings.Left,
+            "Window commands are not grouped on the right in the requested order.");
+        using var view = new RdpView();
+        surface.Controls.Add(view);
+        dynamic client = view.Configure(profile, profile.Options);
+        const BindingFlags privateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
+        var hint = (ToolTip)typeof(SessionWindow).GetField("_hint", privateInstance)!.GetValue(window)!;
+        Require(camera.Text.Length == 0 && hint.GetToolTip(camera) == "スクリーンショット",
+            "The camera control is not an icon with the expected tooltip.");
+        Require(settings.Text.Length == 0 && hint.GetToolTip(settings) == "設定" &&
+                fit.Text.Length == 0 && hint.GetToolTip(fit) == "画面に合わせる" &&
+                fit.Parent == resolution.Parent && fit.Parent!.Controls.GetChildIndex(fit) == fit.Parent.Controls.GetChildIndex(resolution) + 1,
+            "The fit or settings icon is missing, incorrectly labeled or misplaced.");
+        Require(!keys.Enabled && keys.Parent == camera.Parent && hint.GetToolTip(keys) == "キー送信",
+            "Key sending is enabled offline or cannot be identified in the session toolbar.");
+        Require(new[] { keys, microphone, speaker, window.DockGrip }.All(button =>
+                button is ToolbarButton { OpensMenu: true } && button.Text.Length == 0) &&
+            new[] { camera, settings, fit, full, disconnect, hide }.All(button =>
+                button is ToolbarButton { OpensMenu: false } && button.Text.Length == 0),
+            "The session toolbar has missing icons or incorrect menu indicators.");
+        var status = typeof(SessionWindow).GetMethod("SetStatus", privateInstance)!;
+        status.Invoke(window, ["接続中", null, false]);
+        Require(surface.Bottom + surface.Margin.Bottom == surface.Parent!.ClientSize.Height,
+            $"The connected desktop still reserves a bottom status row: {surface.Bounds} in {surface.Parent!.ClientSize}.");
+        typeof(SessionWindow).GetField("_view", privateInstance)!.SetValue(window, view);
+        typeof(SessionWindow).GetField("_smartSizingApplied", privateInstance)!.SetValue(window, true);
+        // Apply a server-negotiated size different from the requested size.
+        typeof(SessionWindow).GetMethod("DisplayChanged", privateInstance)!.Invoke(window, [1440, 900]);
+        Require(resolution.Text == "1440 × 900", "The quick resolution does not show the negotiated size.");
+        RequireFit(surface, view, 1440, 900);
+
+        window.Size = window.MinimumSize;
+        window.PerformLayout();
+        var toolbar = (FlowLayoutPanel)speaker.Parent!;
+        Require(!toolbar.WrapContents && toolbar.AutoScroll && microphone.Parent == toolbar && microphone.Left < speaker.Left &&
+                speaker.Top == microphone.Top && speaker.Top < toolbar.Height &&
+                disconnect.Parent!.ClientRectangle.Contains(disconnect.Bounds),
+            "The session commands do not stay accessible in a single scrolling row.");
+        Require(surface.Height > 160, "The toolbar clips the remote desktop region at the minimum window size.");
+        RequireFit(surface, view, 1440, 900);
+        var setting = typeof(SessionWindow).GetMethod("SetDisplayScaling", privateInstance)!;
+        setting.Invoke(window, [false, false]);
+        Require(view.Bounds == surface.ClientRectangle && !(bool)client.AdvancedSettings9.SmartSizing,
+            "Original-size mode does not hand overflow to the RDP scrollbars.");
+        setting.Invoke(window, [true, false]);
+        Require((bool)client.AdvancedSettings9.SmartSizing, "Fit mode did not restore RDP scaling.");
+        RequireFit(surface, view, 1440, 900);
+
+        window.ClientSize = new Size(1650, 1100);
+        window.PerformLayout();
+        Require(view.Size == new Size(1440, 900), "Fit mode enlarged the remote desktop above its original size.");
+        setting.Invoke(window, [true, true]);
+        Require(view.SupportsEnlargement && view.Width > 1440 && view.Height > 900 && (bool)client.AdvancedSettings9.SmartSizing,
+            "Explicit enlargement did not use the larger area with native ActiveX scaling enabled.");
+        RequireFit(surface, view, 1440, 900);
+        setting.Invoke(window, [false, true]);
+        Require(view.Width > 1440 && (bool)client.AdvancedSettings9.SmartSizing, "Enlargement required the shrink setting.");
+        window.Size = window.MinimumSize;
+        window.PerformLayout();
+        Require(view.Bounds == surface.ClientRectangle && !(bool)client.AdvancedSettings9.SmartSizing,
+            "Enlargement-only mode shrank the desktop instead of preserving overflow.");
+        window.ClientSize = new Size(1650, 1100);
+        window.PerformLayout();
+        setting.Invoke(window, [true, false]);
+        Require(view.Size == new Size(1440, 900), "Disabling enlargement did not restore native size.");
+        Require(!window.HasConnection, "Layout-only test started a connection.");
+
+        using var manager = new Form { ClientSize = new Size(1000, 720) };
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+        var page = new TabPage(profile.Name);
+        tabs.TabPages.Add(page);
+        manager.Controls.Add(tabs);
+        manager.CreateControl();
+        nint native = view.Handle;
+        window.MoveToTab(page);
+        Require(view.Handle == native && view.FindForm() == manager,
+            "Tab display changed the RDP handle or left it in the detached window.");
+        var tabBounds = manager.Bounds;
+        var fitWindow = typeof(SessionWindow).GetMethod("ToggleFitWindow", privateInstance)!;
+        fitWindow.Invoke(window, null);
+        Require(manager.Bounds == tabBounds, "Fit changed the management window while the connection was tabbed.");
+        window.MoveToTab(null);
+        Require(view.Handle == native && view.FindForm() == window,
+            "Detaching changed the RDP handle or left it in the tab.");
+        typeof(SessionWindow).GetMethod("DisplayChanged", privateInstance)!.Invoke(window, [800, 600]);
+        var previousBounds = window.Bounds;
+        typeof(SessionWindow).GetField("_initialStarted", privateInstance)!.SetValue(window, true);
+        window.ShowDetached();
+        Require(window.Width < previousBounds.Width && manager.Bounds == tabBounds &&
+            window.FormBorderStyle == FormBorderStyle.FixedSingle && !window.MaximizeBox &&
+            surface.ClientSize == new Size(800, 600),
+            $"Fit did not lock only the detached window at native size: {surface.ClientSize}.");
+        fitWindow.Invoke(window, null);
+        Require(window.FormBorderStyle == FormBorderStyle.Sizable && window.MaximizeBox,
+            "Turning fit off did not restore resizing.");
+        var freeSize = new Size(1030, 700);
+        window.Size = freeSize;
+        fitWindow.Invoke(window, null);
+        fitWindow.Invoke(window, null);
+        Require(window.Size == freeSize, "Turning fit off did not restore the previous free window size.");
+        var exitFullScreen = ButtonNamed(window, "全画面解除");
+        Require(exitFullScreen.Parent == disconnect.Parent &&
+            exitFullScreen.Parent!.Controls.GetChildIndex(exitFullScreen) + 1 == disconnect.Parent!.Controls.GetChildIndex(disconnect),
+            "Exit full screen is not immediately before disconnect.");
+        window.Close();
+    }
+
+    private static void VerifyQuickResolution()
+    {
+        var store = new ResolutionPresetStore();
+        ResolutionPreset? applied = null;
+        string? report = null;
+        using var field = new QuickResolutionField(store, choice => applied = choice, message => report = message);
+        using var input = field.Input;
+        const BindingFlags privateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
+        field.ShowCurrent(new ResolutionPreset(1440, 900));
+        typeof(ComboBox).GetMethod("OnDropDown", privateInstance)!.Invoke(input, [EventArgs.Empty]);
+        Require(input.Items.Contains(new ResolutionPreset(800, 600)), "The 800×600 preset is missing.");
+        input.SelectedItem = new ResolutionPreset(1280, 720);
+        typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", privateInstance)!.Invoke(input, [EventArgs.Empty]);
+        Require(applied == new ResolutionPreset(1280, 720), "Selecting a preset did not apply it.");
+
+        input.Text = "１３７６ｘ７８４";
+        var enter = new KeyEventArgs(Keys.Enter);
+        typeof(Control).GetMethod("OnKeyDown", privateInstance)!.Invoke(input, [enter]);
+        Require(enter.SuppressKeyPress && applied == new ResolutionPreset(1376, 784) &&
+                store.List().Contains(new ResolutionPreset(1376, 784)),
+            "Entering a custom resolution did not register and apply it.");
+        input.Text = "1376 × 無効";
+        typeof(Control).GetMethod("OnKeyDown", privateInstance)!.Invoke(input, [new KeyEventArgs(Keys.Enter)]);
+        Require(report is not null && applied == new ResolutionPreset(1376, 784), "Incorrect resolution was not rejected.");
+    }
+
+    private static void RequireFit(Control surface, Control view, int desktopWidth, int desktopHeight)
+    {
+        Require(view.Width > 0 && view.Height > 0 && surface.ClientRectangle.Contains(view.Bounds),
+            "Fit mode does not show the entire desktop.");
+        Require(Math.Abs(view.Width - view.Height * (double)desktopWidth / desktopHeight) <= 1,
+            $"Fit mode distorted the desktop to {view.Size}.");
+        Require(view.Width == surface.ClientSize.Width || view.Height == surface.ClientSize.Height,
+            "Fit mode leaves space in both dimensions while scaling the desktop.");
+        Require(Math.Abs(2 * view.Left + view.Width - surface.ClientSize.Width) <= 1 &&
+                Math.Abs(2 * view.Top + view.Height - surface.ClientSize.Height) <= 1,
+            "Fit mode does not center the desktop.");
+    }
+
+    private static void VerifyRdpReachability()
+    {
+        string host = IPAddress.Loopback.ToString();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int reachable = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var closedSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        closedSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        int closed = ((IPEndPoint)closedSocket.LocalEndPoint!).Port;
+        using var monitor = new ReachabilityMonitor();
+        Require(monitor.Get(host, reachable) == Reachability.Unknown, "Unchecked endpoints must be unknown.");
+        monitor.RefreshAsync([(host, reachable), (host, closed)]).GetAwaiter().GetResult();
+        Require(ConnectionBorder.Get(false, monitor.Get(host, reachable)).IsEmpty &&
+                ConnectionBorder.Get(false, monitor.Get(host, closed)) == Color.Firebrick &&
+                ConnectionBorder.Get(true, monitor.Get(host, closed)) == Color.ForestGreen,
+            "Different ports on the same host did not produce the requested frames.");
+        listener.Stop();
+        monitor.RefreshAsync([(host, reachable)]).GetAwaiter().GetResult();
+        Require(monitor.Get(host, reachable) == Reachability.Unreachable && monitor.Get(host, closed) == Reachability.Unknown,
+            "A closed TCP port or a removed endpoint did not refresh correctly.");
+    }
+
+    private static void VerifySearchAndBoard(MainForm manager)
+    {
+        var catalog = ControlOf<DataGridView>(manager);
+        var query = ControlOf<TextBox>(manager, control => control.AccessibleName == "接続先を検索");
+        var filter = ControlOf<ComboBox>(manager, control => control.AccessibleName == "絞り込み");
+        var groups = ControlOf<TreeView>(manager, tree => tree.AccessibleName == "グループ");
+        var work = groups.Nodes.Cast<TreeNode>().Single(node => node.Text == "作業");
+        Require(!work.IsExpanded && work.Nodes.Count == 500 && work.Nodes[1].Text == "検証用 0001" &&
+                groups.ImageList!.Images.ContainsKey(work.Nodes[1].ImageKey),
+            "The group must start collapsed with all of its registered PC names and status icons.");
+        var latency = Stopwatch.StartNew();
+        query.Text = "音声";
+        While(() => catalog.RowCount != 1, 1000);
+        latency.Stop();
+        Require(catalog.RowCount == 1 && Equals(catalog[0, 0].Value, "★  検証用 0932"), "Search did not find tag match.");
+        Console.WriteLine($"Catalog search including 140 ms debounce: {latency.ElapsedMilliseconds} ms");
+
+        query.Clear();
+        filter.SelectedIndex = 1;
+        Require(catalog.RowCount == 1 && work.Nodes.Count == 500, "Favorites did not preserve the complete group tree.");
+        filter.SelectedIndex = 2;
+        Require(catalog.RowCount == 1 && Equals(catalog[0, 0].Value, "検証用 0842"), "Recent filter is wrong.");
+        filter.SelectedIndex = 3;
+        Require(catalog.RowCount == 0, "Unopened profiles are marked connected.");
+        latency.Restart();
+        filter.SelectedIndex = 0;
+        groups.SelectedNode = groups.Nodes.Cast<TreeNode>().Single(node => node.Text == "開発");
+        latency.Stop();
+        Require(catalog.RowCount == 500, "Group filter is wrong.");
+        Console.WriteLine($"Catalog filter and group update: {latency.ElapsedMilliseconds} ms");
+        groups.SelectedNode = groups.SelectedNode.Nodes.Cast<TreeNode>().Single(node => node.Text == "検証");
+        Require(catalog.RowCount == 250, "Selecting a child group included sibling profiles.");
+        work.Expand();
+        groups.SelectedNode = work.Nodes[1];
+        Require(catalog.RowCount == 500 && Equals(catalog.CurrentCell?.Value, "検証用 0001"),
+            "Selecting a PC in the tree did not select the matching catalog entry.");
+        const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        TreeNode pc = work.Nodes[1];
+        typeof(TreeView).GetMethod("OnNodeMouseClick", privateInstance)!.Invoke(groups,
+            [new TreeNodeMouseClickEventArgs(pc, MouseButtons.Right, 1, pc.Bounds.Left, pc.Bounds.Top)]);
+        var pcMenu = (ContextMenuStrip?)typeof(MainForm).GetField("_tileMenu", privateInstance)!.GetValue(manager);
+        Require(pcMenu is { Visible: true } && new[] { "接続", "接続情報", "接続履歴", "接続診断", "編集", "削除" }
+            .All(name => pcMenu.Items.Cast<ToolStripItem>().Any(item => item.Text == name)) &&
+            pcMenu.Items[0].Text == "接続" && pcMenu.Items[^1].Text == "削除" &&
+            pcMenu.Items.OfType<ToolStripSeparator>().Count() == 3,
+            "The tree context menu did not use the grouped catalog commands.");
+        pcMenu!.Close();
+        work.Collapse();
+        groups.SelectedNode = groups.Nodes[0];
+
+        SelectView(manager, "サムネ");
+        TileBoard board = ControlOf<TileBoard>(manager);
+        Require(board.Visible && !catalog.Visible && board.Width > 700 && board.Height > 350 && board.Dock == DockStyle.Fill,
+            $"Expected board to fill workspace, got {board.Size}.");
+        int originalWidth = manager.Width;
+        int originalColumns = board.Columns;
+        manager.Width = manager.MinimumSize.Width;
+        manager.PerformLayout();
+        Require(board.Columns < originalColumns, "Narrowing the window did not reduce the thumbnail columns.");
+        manager.Width = originalWidth + 420;
+        manager.PerformLayout();
+        Require(board.Columns > originalColumns, "Widening the window did not add thumbnail columns.");
+        manager.Width = originalWidth;
+        manager.PerformLayout();
+        var sizePicker = ControlOf<ComboBox>(manager, control => control.AccessibleName == "サムネの大きさ");
+        Require(sizePicker.Visible && sizePicker.SelectedItem as string == "中" &&
+                sizePicker.Items.Cast<string>().SequenceEqual(new[] { "小", "中", "大" }),
+            "The thumbnail size picker does not offer small, medium and large.");
+        var layout = (System.Collections.IList)typeof(TileBoard).GetField("_layout", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(board)!;
+        int medium = CardWidth();
+        int mediumColumns = board.Columns;
+        sizePicker.SelectedIndex = 0;
+        Require(CardWidth() < medium && board.Columns > mediumColumns, "Small did not shrink the thumbnail cards.");
+        sizePicker.SelectedIndex = 2;
+        Require(CardWidth() > medium && board.Columns < mediumColumns, "Large did not enlarge the thumbnail cards.");
+        SelectView(manager, "リスト");
+        Require(!sizePicker.Visible, "The size picker was shown in the list view.");
+        SelectView(manager, "サムネ");
+        Require(sizePicker.Visible && board.CardSize == ThumbnailSize.Large, "Changing views lost the selected thumbnail size.");
+        sizePicker.SelectedIndex = 1;
+        Require(!Children(manager).Any(control => control.AccessibleName == "列数" || control.Text == "クイック接続"),
+            "The manual column selector or Quick Connect remains in the manager.");
+        Require(groups.Enabled && filter.Enabled && query.Visible &&
+            ButtonNamed(manager, "追加").Visible && ButtonNamed(manager, "編集").Visible &&
+            ButtonNamed(manager, "接続設定テンプレート").Visible && ButtonNamed(manager, "出力").Visible,
+            "The thumbnail view does not share the list commands or filtering.");
+        VerifyThumbnailFiltering(manager, board, groups, query, filter);
+        SelectView(manager, "リスト");
+        Require(catalog.Visible && !board.Visible && ViewSelected(manager, "リスト"),
+            "Catalog did not return to the foreground.");
+
+        int CardWidth()
+        {
+            object item = layout[0]!;
+            return ((Rectangle)item.GetType().GetProperty("Card")!.GetValue(item)!).Width;
+        }
+    }
+
+    private static void VerifyThumbnailFiltering(MainForm manager, TileBoard board, TreeView groups, TextBox query, ComboBox filter)
+    {
+        const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        var profiles = (List<Profile>)typeof(MainForm).GetField("_profiles", privateInstance)!.GetValue(manager)!;
+        var tiles = (List<SessionTile>)typeof(MainForm).GetField("_tiles", privateInstance)!.GetValue(manager)!;
+        var refresh = typeof(MainForm).GetMethod("RefreshTiles", privateInstance)!;
+        var catalog = ControlOf<DataGridView>(manager);
+        using var first = new PreviewSource();
+        using var second = new PreviewSource();
+        using var third = new PreviewSource();
+        var active = Tile(first, profiles[500]);
+        var favorite = Tile(second, profiles[932]);
+        var temporary = Tile(third);
+        Require(board.CardCount == 1000 && board.Selection is { Profile: not null, Session: null } &&
+            ButtonNamed(manager, "編集").Enabled && ButtonNamed(manager, "接続").Visible,
+            "The unfiltered board did not show unconnected registered profiles with their actions.");
+        tiles.AddRange([active, favorite, temporary]);
+        try
+        {
+            refresh.Invoke(manager, null);
+            Require(board.CardCount == 1001 && catalog.RowCount == board.CardCount,
+                "The two views do not share the registered and imported windows.");
+            groups.SelectedNode = groups.Nodes.Cast<TreeNode>().Single(node => node.Text == "開発");
+            Require(board.CardCount == 500 && catalog.RowCount == board.CardCount,
+                "The views did not include the same entries in both levels of the selected group.");
+            groups.SelectedNode = groups.SelectedNode.Nodes[0];
+            Require(board.CardCount == 250, "A child group exposed a sibling or unassigned thumbnail.");
+            TreeNode activeNode = groups.SelectedNode.Nodes.Cast<TreeNode>().First(node => node.Text == profiles[500].Name);
+            Require(activeNode.ImageKey == "接続中" && activeNode.ToolTipText.Contains("接続中", StringComparison.Ordinal),
+                "The tree did not show the connected profile as active.");
+            board.SelectProfile(profiles[500].Id);
+            Require(board.Selection?.Session == active && !ButtonNamed(manager, "接続").Visible,
+                "The registered card lost the active session or still offers to connect.");
+            tiles.Remove(active);
+            refresh.Invoke(manager, null);
+            Require(board.CardCount == 250 && board.Selection?.Profile?.Id == profiles[500].Id &&
+                board.Selection.Session is null && ButtonNamed(manager, "接続").Visible && activeNode.ImageKey != "接続中",
+                "Closing a session removed the registered card or lost its selection.");
+
+            query.Text = profiles[500].Name;
+            While(() => board.CardCount != 1, 1000);
+            var firstCard = new Point(board.LogicalToDeviceUnits(16), board.LogicalToDeviceUnits(17));
+            SendMouse(board, 0x0201, firstCard);
+            SendMouse(board, 0x0202, firstCard);
+            Require(!Application.OpenForms.OfType<AccountEditor>().Any(), "One click on an unconnected card started a connection.");
+            SendMouse(board, 0x0204, firstCard);
+            var menu = (ContextMenuStrip?)typeof(MainForm).GetField("_tileMenu", privateInstance)!.GetValue(manager);
+            Require(menu is { Visible: true } && new[] { "接続", "編集", "公式RDPで開く", "複製" }
+                .All(label => menu.Items.Cast<ToolStripItem>().Any(item => item.Text == label)),
+                "The unconnected card did not open the registered profile menu.");
+            menu!.Close();
+            UseModal<AccountEditor>(() =>
+            {
+                SendMouse(board, 0x0203, firstCard);
+                SendMouse(board, 0x0202, firstCard);
+            }, dialog => ButtonNamed(dialog, "キャンセル").PerformClick());
+            UseModal<ProfileEditor>(() => ButtonNamed(manager, "編集").PerformClick(), dialog =>
+            {
+                Require(ControlOf<TextBox>(dialog, control => control.AccessibleName == "表示名").Text == profiles[500].Name,
+                    "Edit from the board opened the wrong profile.");
+                ButtonNamed(dialog, "キャンセル").PerformClick();
+            });
+
+            query.Clear();
+            groups.SelectedNode = groups.Nodes[0];
+            filter.SelectedIndex = 1;
+            Require(board.CardCount == 1 && board.Selection?.Profile?.Id == profiles[932].Id,
+                "Favorites did not filter the thumbnail view.");
+            filter.SelectedIndex = 3;
+            Require(board.CardCount == 2 && catalog.RowCount == board.CardCount,
+                "The connected filter includes disconnected profiles or hides a temporary connection.");
+            filter.SelectedIndex = 0;
+            board.SelectProfile(profiles[932].Id);
+            SelectView(manager, "リスト");
+            Require(Equals(catalog.CurrentRow!.Cells[0].Value, $"★  {profiles[932].Name}"),
+                "The list did not keep the card selection.");
+            SelectView(manager, "サムネ");
+            Require(board.Selection?.Profile?.Id == profiles[932].Id, "The thumbnail view did not keep the list selection.");
+            query.Text = "一時接続の検証";
+            While(() => board.CardCount != 1, 1000);
+            Require(board.Selection?.Session == temporary && !ButtonNamed(manager, "編集").Enabled,
+                "Search did not find the unregistered thumbnail or edit targets a hidden list selection.");
+            SelectView(manager, "リスト");
+            Require(catalog.RowCount == 1 && Equals(catalog.CurrentRow?.Cells[0].Value, temporary.Caption) &&
+                Equals(catalog[3, 0].Value, "RDP取込") && Equals(catalog[5, 0].Value, "接続中") &&
+                !ButtonNamed(manager, "編集").Enabled && !ButtonNamed(manager, "接続").Visible,
+                "The list did not show the imported item, preserve selection or route its actions.");
+            SelectView(manager, "サムネ");
+            Require(board.Selection?.Session == temporary, "The imported row did not keep its thumbnail selected.");
+        }
+        finally
+        {
+            tiles.Clear();
+            query.Clear();
+            refresh.Invoke(manager, null);
+        }
+
+        static SessionTile Tile(Form source, Profile? profile = null) => new()
+        {
+            Handle = source.Handle, ProcessId = (uint)Environment.ProcessId,
+            Caption = profile?.Name ?? "一時接続の検証", ProfileId = profile?.Id
+        };
+    }
+
+    private static void VerifyProfileEditor(MainForm manager, ProfileStore store)
+    {
+        UseModal<ProfileEditor>(() => UseToolbarMenu(manager, "追加", "新規"), editor =>
+        {
+            RequireInsideEditor(editor, ControlOf<TextBox>(editor, control => control.AccessibleName == "PC名・IPアドレス"));
+            ControlOf<TextBox>(editor, control => control.AccessibleName == "表示名").Text = "新規PC";
+            ControlOf<TextBox>(editor, control => control.AccessibleName == "PC名・IPアドレス").Text = "added.invalid";
+            ControlOf<TextBox>(editor, control => control.AccessibleName == "利用アカウント").Text = "LOCAL\\Test";
+            ControlOf<NumericUpDown>(editor, control => control.AccessibleName == "横幅").Value = 1280;
+            ControlOf<NumericUpDown>(editor, control => control.AccessibleName == "高さ").Value = 720;
+            ButtonNamed(editor, "保存").PerformClick();
+        });
+        Profile saved = store.Load().Single(profile => profile.Host == "added.invalid");
+        Require(saved is { Name: "新規PC", UserName: "LOCAL\\Test", Options: { Width: 1280, Height: 720 } },
+            "Editor values did not persist.");
+        Require(ControlOf<Label>(manager, control => control.AccessibleName == "接続先の保存結果").Text.StartsWith("保存しました", StringComparison.Ordinal),
+            "The main window does not confirm a successful save.");
+        foreach (var (host, expected) in new[] { ("192.0.2.87", "87"), ("pc-example.invalid", "pc-example.invalid"), ("2001:db8::19", "2001:db8::19") })
+        {
+            UseModal<ProfileEditor>(() => UseToolbarMenu(manager, "追加", "新規"), editor =>
+            {
+                var name = ControlOf<TextBox>(editor, control => control.AccessibleName == "表示名");
+                Require(name.Text.Length == 0, "The new connection's name is prefilled.");
+                ControlOf<TextBox>(editor, control => control.AccessibleName == "PC名・IPアドレス").Text = host;
+                ButtonNamed(editor, "保存").PerformClick();
+            });
+            Require(store.Load().Single(profile => profile.Host == host).Name == expected,
+                "The new connection got the wrong automatic name.");
+        }
+    }
+
+    private static void VerifyStorageInformationAndFailedSave(string directory)
+    {
+        string path = Path.Combine(directory, "retry.json");
+        var store = new ProfileStore(path);
+        using var manager = new MainForm(store, isTest: true);
+        manager.Show();
+        Application.DoEvents();
+        Require(manager.Text.StartsWith("［検証用］", StringComparison.Ordinal), "The testing window lacks an edition marker.");
+
+        Directory.CreateDirectory(path);
+        try
+        {
+            UseModal<ProfileEditor>(() => UseToolbarMenu(manager, "追加", "新規"), editor =>
+            {
+                var name = ControlOf<TextBox>(editor, control => control.AccessibleName == "表示名");
+                name.Text = "再試行の確認";
+                ControlOf<TextBox>(editor, control => control.AccessibleName == "PC名・IPアドレス").Text = "retry.invalid";
+                ButtonNamed(editor, "保存").PerformClick();
+                Require(editor.Visible && name.Text == "再試行の確認" && Children(editor).OfType<Label>().Any(label =>
+                    label.Text.StartsWith("接続先を保存できませんでした。", StringComparison.Ordinal)),
+                    "A failed save closed the editor or lost the entered values.");
+                Require(ControlOf<Label>(manager, control => control.AccessibleName == "接続先の保存結果").Text == "保存に失敗しました",
+                    "The catalog does not show the storage failure.");
+                Directory.Delete(path);
+                ButtonNamed(editor, "保存").PerformClick();
+            });
+        }
+        finally
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path);
+        }
+
+        Require(store.Load().Single().Name == "再試行の確認", "The preserved input could not be saved on retry.");
+        UseModal<StorageInfoDialog>(() => ControlOf<Button>(manager, button => button.AccessibleName == "接続先データの設定").PerformClick(), dialog =>
+        {
+            var field = ControlOf<TextBox>(dialog, control => control.AccessibleName == "接続先の保存先");
+            Require(field.Text == path && field.ReadOnly, "The window reports the wrong storage path.");
+            Require(Children(dialog).OfType<Label>().Any(label => label.Text == "検証版　登録 1 件"), "The settings window lacks the edition or catalog count.");
+            Require(ControlOf<Label>(dialog, control => control.AccessibleName == "保存結果の詳細").Text.StartsWith("保存しました", StringComparison.Ordinal),
+                "The settings window does not show the result of the retry.");
+            ButtonNamed(dialog, "閉じる").PerformClick();
+        });
+        string backup = Path.Combine(directory, "output.json");
+        UseModal<DataPathEditor>(() => ButtonNamed(manager, "出力").PerformClick(), dialog =>
+        {
+            ControlOf<TextBox>(dialog).Text = backup;
+            ButtonNamed(dialog, "保存").PerformClick();
+        });
+        Require(ProfileStore.ReadBackup(backup).SequenceEqual(store.Load()), "Output did not write the registered profiles.");
+        UseModal<DataPathEditor>(() =>
+            UseModal<StorageInfoDialog>(() => ControlOf<Button>(manager, button => button.AccessibleName == "接続先データの設定").PerformClick(),
+                dialog => ButtonNamed(dialog, "バックアップから復元").PerformClick()),
+            dialog =>
+            {
+                Require(dialog.Text.StartsWith("バックアップから復元", StringComparison.Ordinal), "Settings did not route to restore.");
+                ButtonNamed(dialog, "キャンセル").PerformClick();
+            });
+        manager.Close();
+    }
+
+    private static void VerifyDuplicateProfile(MainForm manager, ProfileStore store)
+    {
+        Profile original = store.Load().Single(item => item.LastConnectedAt.HasValue);
+        var filter = ControlOf<ComboBox>(manager, control => control.AccessibleName == "絞り込み");
+        filter.SelectedIndex = 2;
+        try
+        {
+            UseModal<ProfileEditor>(() => UseToolbarMenu(manager, "追加", "複製"), editor =>
+            {
+                Require(ControlOf<TextBox>(editor, control => control.AccessibleName == "表示名").Text == $"{original.Name}（コピー）",
+                    "The editor did not open with a copy name.");
+                ButtonNamed(editor, "保存").PerformClick();
+            });
+        }
+        finally
+        {
+            filter.SelectedIndex = 0;
+        }
+        var copy = store.Load().Single(item => item.Name == $"{original.Name}（コピー）");
+        Require(copy.Id != original.Id && copy.LastConnectedAt is null &&
+            copy with { Id = original.Id, Name = original.Name, LastConnectedAt = original.LastConnectedAt } == original,
+            "Duplicating a profile changed its settings or copied its identity/history.");
+    }
+
+    private static void VerifyFullScreenBar()
+    {
+        using var host = new Form { ClientSize = new Size(900, 470) };
+        var presentation = new Panel { Dock = DockStyle.Fill };
+        var tools = Ui.Row(Ui.Button("設定"));
+        host.Controls.Add(presentation);
+        bool exited = false;
+        bool popupOpen = false;
+        Point? draggedTo = null;
+        using var overlay = new FullScreenBar(presentation, tools, "LAN-A", () => exited = true, () => popupOpen,
+            point => draggedTo = point);
+        host.Show();
+        host.PerformLayout();
+        overlay.Enter();
+        var pin = ControlOf<Button>(host, control => control.AccessibleName == "全画面バーのピン留め");
+        var connectionName = ControlOf<Label>(host, control => control.AccessibleName == "全画面の接続先名");
+        var leave = ButtonNamed(host, "全画面解除");
+        overlay.UpdatePointer(new Point(10, 190), 1000);
+        Require(!pin.Visible && !leave.Visible && !connectionName.Visible, "Full screen opens with controls visible.");
+        overlay.UpdatePointer(new Point(5, 1), 1100);
+        Require(pin.Visible && !leave.Visible && pin.Width == pin.Height && pin.Width >= 40 && pin.Text.Length == 0 &&
+                connectionName.Visible && connectionName.Left == pin.Right && connectionName.Text == "LAN-A" &&
+                connectionName.Right <= pin.Parent!.Width && connectionName.Width >= 45 && overlay.ReservedHeight == 0,
+            "The pin and connection name did not appear together at the top edge before pinning.");
+        Point onName = new(pin.Parent!.Left + connectionName.Left + 4, pin.Parent.Top + pin.Top + 4);
+        overlay.UpdatePointer(onName, 1200);
+        overlay.UpdatePointer(onName, 2199);
+        Require(!leave.Visible, "The toolbar appeared too early.");
+        overlay.UpdatePointer(onName, 2200);
+        Require(leave.Visible && leave.Height > 25 && pin.Left == 0 && leave.Right <= pin.Parent.ClientSize.Width &&
+                leave.Left >= tools.Parent!.Right,
+            "The toolbar is hidden or clipped after the one-second hover.");
+        popupOpen = true;
+        overlay.UpdatePointer(new Point(10, 190), 2250);
+        Require(leave.Visible && overlay.ReservedHeight == 0, "An open popup closes or reserves space on an unpinned toolbar.");
+        popupOpen = false;
+        pin.PerformClick();
+        overlay.UpdatePointer(new Point(10, 190), 2300);
+        Require(leave.Visible && connectionName.Visible && overlay.ReservedHeight == pin.Parent.Height,
+            "Clicking the pin hid the connection name or did not reserve the toolbar's height.");
+        overlay.MovePin(40);
+        Require(pin.Parent.Left == 40 && overlay.ReservedHeight > 0, "Moving the pin did not move the pinned bar.");
+        leave.PerformClick();
+        Require(exited, "The far-right exit command was not routed to the session.");
+        pin.PerformClick();
+        overlay.UpdatePointer(new Point(10, 190), 2400);
+        overlay.UpdatePointer(new Point(10, 190), 3399);
+        Require(leave.Visible && overlay.ReservedHeight == 0, "Unpinned controls disappeared before the grace period.");
+        overlay.UpdatePointer(new Point(pin.Parent.Left + 4, 4), 3400);
+        overlay.UpdatePointer(new Point(10, 190), 3500);
+        overlay.UpdatePointer(new Point(10, 190), 4499);
+        Require(leave.Visible, "Returning to the controls did not restart the grace period.");
+        overlay.UpdatePointer(new Point(10, 190), 4500);
+        Require(!leave.Visible && !pin.Visible && !connectionName.Visible && overlay.ReservedHeight == 0,
+            "Unpinning did not restore the desktop area.");
+        overlay.UpdatePointer(new Point(15, 1), 4600);
+        SendMouse(connectionName, 0x0201, new Point(5, 5));
+        SendMouse(connectionName, 0x0202, new Point(5, 5));
+        Require(leave.Visible, "Clicking the connection name did not immediately expand the controls.");
+        SendMouse(pin, 0x0201, new Point(5, 5));
+        SendMouse(pin, 0x0200, new Point(10, host.LogicalToDeviceUnits(105)));
+        Require(draggedTo.HasValue, "Dragging the pin down did not hand off to the window.");
+        overlay.Exit();
+        host.Close();
+    }
+
+    private static void VerifyTabIntegration(MainForm manager)
+    {
+        const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        using var first = NewWindow("試験A");
+        using var second = NewWindow("試験B");
+        var drop = typeof(MainForm).GetMethod("DropSessionTab", privateInstance)!;
+        var tearOff = typeof(MainForm).GetMethod("TearOffSessionTab", privateInstance)!;
+        var hide = typeof(MainForm).GetMethod("HideSession", privateInstance)!;
+        var tabs = ControlOf<TabControl>(manager);
+        var groups = ControlOf<TreeView>(manager, tree => tree.AccessibleName == "グループ");
+        try
+        {
+            SelectView(manager, "サムネ");
+            drop.Invoke(manager, [first, Point.Empty]);
+            Require(first.DockGrip.Visible && first.DockGrip.Parent!.Controls.GetChildIndex(first.DockGrip) == 0,
+                "The connection menu was lost after integrating into the manager.");
+            drop.Invoke(manager, [second, Point.Empty]);
+            Require(tabs.TabCount == 2 && tabs.SelectedTab?.Tag == second && first.PrefersTab && second.PrefersTab,
+                "Dropping onto the main window did not integrate both sessions.");
+            Require(groups.Visible && groups.Enabled, "The common group tree was lost in the tab view.");
+            Require(ButtonNamed(manager, "追加").Visible && ButtonNamed(manager, "出力").Visible,
+                "Catalog commands disappeared while a session tab was visible.");
+            SelectView(manager, "リスト");
+            Require(!tabs.Visible && tabs.TabCount == 2, "Going back to the list dropped a session tab.");
+            var activate = typeof(MainForm).GetMethod("ActivateSession", privateInstance)!;
+            activate.Invoke(manager, [first]);
+            Require(tabs.Visible && tabs.SelectedTab?.Tag == first && tabs.TabCount == 2 &&
+                !ViewSelected(manager, "リスト") && !ViewSelected(manager, "サムネ"),
+                "Activating a session did not select its existing tab.");
+            Size original = manager.Size;
+            var connection = typeof(SessionWindow).GetProperty(nameof(SessionWindow.HasConnection), privateInstance)!;
+            var setStatus = typeof(SessionWindow).GetMethod("SetStatus", privateInstance)!;
+            try
+            {
+                connection.SetValue(first, true);
+                setStatus.Invoke(first, ["接続中", null, false]);
+                manager.Size = manager.MinimumSize;
+                manager.PerformLayout();
+                var speaker = ControlOf<Button>(tabs.SelectedTab!, control => control.AccessibleName == "スピーカー");
+                var keys = ButtonNamed(tabs.SelectedTab!, "キー送信");
+                Require(speaker.Enabled && speaker.Visible && speaker.Parent!.ClientRectangle.Contains(speaker.Bounds),
+                    $"The active speaker selector is cut off at the minimum management width: {speaker.Bounds}, {speaker.Parent!.ClientSize}.");
+                Require(keys.Enabled && keys.Visible && keys.Parent!.ClientRectangle.Contains(keys.Bounds),
+                    "The keys menu is not available on a connected tab at the minimum management width.");
+                keys.PerformClick();
+                var keyMenu = (ContextMenuStrip)typeof(SessionWindow).GetField("_keyMenu", privateInstance)!.GetValue(first)!;
+                string[] expected = ["Alt+Ctrl+Deleteを送信", "Windowsキーを送信", "Alt+Tabを送信", "Windows+Rを送信", "Ctrl+Shift+Escを送信"];
+                Require(keyMenu.Visible && keyMenu.Items.Cast<ToolStripItem>().Select(item => item.Text).SequenceEqual(expected),
+                    "The keys menu does not offer the requested shortcuts.");
+                setStatus.Invoke(first, ["再接続の準備中", null, false]);
+                Require(!keys.Enabled && !keyMenu.Visible, "Keys can be selected while replacing the active connection.");
+            }
+            finally
+            {
+                manager.Size = original;
+                connection.SetValue(first, false);
+            }
+            TabPage secondPage = tabs.TabPages[1];
+            Rectangle firstHeader = tabs.GetTabRect(0);
+            Point overFirst = tabs.PointToScreen(new Point(firstHeader.Left + 4, firstHeader.Top + 4));
+            drop.Invoke(manager, [second, overFirst]);
+            Require(tabs.TabPages[0] == secondPage && tabs.SelectedTab == secondPage,
+                "Reordering replaced or lost the same presentation page.");
+            Rectangle selectedHeader = tabs.GetTabRect(0);
+            SendMouse(tabs, 0x0205, new Point(selectedHeader.Left + 4, selectedHeader.Top + 4));
+            var menu = (ContextMenuStrip?)typeof(MainForm).GetField("_tileMenu", privateInstance)!.GetValue(manager);
+            Require(menu?.Items[0].Text == "分離" && menu.Items.Cast<ToolStripItem>().Any(item => item.Text == "公式RDPで開く"),
+                "The tab menu lost its first command or lacks the official client command.");
+            menu!.Close();
+            tearOff.Invoke(manager, [first, new Point(manager.Right + 25, manager.Top + 15)]);
+            Require(tabs.TabCount == 1 && tabs.TabPages[0] == secondPage && !first.PrefersTab && first.Visible,
+                "Tearing off a tab did not restore the original individual window.");
+        }
+        finally
+        {
+            hide.Invoke(manager, [first]);
+            hide.Invoke(manager, [second]);
+            first.DisconnectAndClose();
+            second.DisconnectAndClose();
+            SelectView(manager, "リスト");
+        }
+
+        static SessionWindow NewWindow(string name) => new(new Profile { Name = name, Host = "127.0.0.1", Port = 1 },
+            SessionOptions.Default, false, _ => { }, (_, _) => false, () => { }, hideHost: _ => { });
+    }
+
+    private static void VerifyWindowMerging(MainForm manager)
+    {
+        const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        using var first = Window("LAN-A");
+        using var second = Window("LAN-B");
+        var active = (Dictionary<Guid, SessionWindow>)typeof(MainForm).GetField("_active", privateInstance)!.GetValue(manager)!;
+        var groups = (List<SessionGroupWindow>)typeof(MainForm).GetField("_floatingGroups", privateInstance)!.GetValue(manager)!;
+        var menuField = typeof(MainForm).GetField("_tileMenu", privateInstance)!;
+        var drop = typeof(MainForm).GetMethod("DropSessionTab", privateInstance)!;
+        var dropOnHost = typeof(MainForm).GetMethod("DropOnHost", privateInstance)!;
+        var hide = typeof(MainForm).GetMethod("HideSession", privateInstance)!;
+        var activate = typeof(MainForm).GetMethod("ActivateSession", privateInstance)!;
+        var mainTabs = ControlOf<TabControl>(manager);
+        active.Add(first.ProfileId, first);
+        active.Add(second.ProfileId, second);
+        try
+        {
+            drop.Invoke(manager, [first, Point.Empty]);
+            second.ShowDetached();
+            Require(second.DockGrip is ToolbarButton { OpensMenu: true } && second.DockGrip.Text.Length == 0,
+                "The standalone handle is not an icon with a menu indicator.");
+            Rectangle destinationBounds = second.Bounds;
+            TabPage pageA = mainTabs.SelectedTab!;
+            using var child = new Panel();
+            ControlOf<Panel>(pageA, control => control.AccessibleName == "リモート表示領域").Controls.Add(child);
+            nint originalHandle = child.Handle;
+            ToolStripMenuItem destinations = Destinations(mainTabs, pageA);
+            Require(destinations.DropDownItems.Cast<ToolStripItem>().Select(item => item.Text)
+                .SequenceEqual(new[] { "新規ウィンドウ", "LAN-B" }), "The detached LAN-B is missing from the destination menu.");
+            SelectDestination(destinations, "LAN-B");
+            var shared = groups.Single();
+            Require(shared.Visible && shared.Bounds == destinationBounds && shared.Tabs.TabCount == 2 &&
+                shared.Tabs.TabPages[0].Tag == second && shared.Tabs.SelectedTab == pageA && child.Handle == originalHandle &&
+                mainTabs.TabCount == 0 && !second.Visible, "Moving LAN-A did not preserve the page in LAN-B's window.");
+            Require(first.DockGrip.Visible, "The connection menu was lost in the floating group.");
+            TabPage pageB = shared.Tabs.TabPages[0];
+            UseModal<SessionCloseDialog>(() => shared.Close(), dialog => ButtonNamed(dialog, "キャンセル").PerformClick());
+            Require(shared.Visible && !shared.IsDisposed && shared.Tabs.TabCount == 2,
+                "Cancelling the close changed the merged window or its sessions.");
+            activate.Invoke(manager, [second]);
+            Require(shared.Visible && shared.Tabs.SelectedTab == pageB, "Activating a member did not reopen its group.");
+
+            SelectDestination(Destinations(shared.Tabs, pageB), "新規ウィンドウ");
+            var split = groups.Single(group => group != shared);
+            Require(split.Tabs.TabCount == 1 && split.Tabs.SelectedTab == pageB && shared.Tabs.SelectedTab == pageA,
+                "The new window did not receive just the selected existing page.");
+            var groupDestination = Destinations(split.Tabs, pageB);
+            Require(groupDestination.DropDownItems.Cast<ToolStripItem>().Any(item => item.Text == "LAN-A"),
+                "The other floating window is missing from the destination menu.");
+            ((ContextMenuStrip)menuField.GetValue(manager)!).Close();
+            dropOnHost.Invoke(manager, [shared.Tabs, second, Point.Empty]);
+            Require(split.IsDisposed && shared.Tabs.TabCount == 2 && shared.Tabs.SelectedTab == pageB,
+                "Dropping into the floating window did not move the existing page or remove the empty host.");
+
+            SelectDestination(Destinations(shared.Tabs, pageA), "メインウィンドウ");
+            Require(mainTabs.SelectedTab == pageA && shared.Tabs.TabCount == 1, "Moving back to the manager replaced the page.");
+            _ = Destinations(shared.Tabs, pageB);
+            var menu = (ContextMenuStrip)menuField.GetValue(manager)!;
+            menu.Items[0].PerformClick();
+            menu.Close();
+            Require(shared.IsDisposed && groups.Count == 0 && second.Visible && !second.PrefersTab,
+                "Separating the final page did not restore its independent window.");
+        }
+        finally
+        {
+            active.Remove(first.ProfileId);
+            active.Remove(second.ProfileId);
+            hide.Invoke(manager, [first]);
+            hide.Invoke(manager, [second]);
+            first.DisconnectAndClose();
+            second.DisconnectAndClose();
+            SelectView(manager, "リスト");
+        }
+
+        SessionWindow Window(string name)
+        {
+            var window = new SessionWindow(new Profile { Name = name, Host = "127.0.0.1", Port = 1 },
+                SessionOptions.Default, false, _ => { }, (_, _) => false, () => { }, hideHost: _ => { });
+            typeof(SessionWindow).GetField("_initialStarted", privateInstance)!.SetValue(window, true);
+            return window;
+        }
+
+        ToolStripMenuItem Destinations(TabControl host, TabPage page)
+        {
+            var header = host.GetTabRect(host.TabPages.IndexOf(page));
+            SendMouse(host, 0x0205, new Point(header.Left + 4, header.Top + 4));
+            var menu = (ContextMenuStrip)menuField.GetValue(manager)!;
+            Require(menu.Visible && menu.Items[0].Text == "分離" &&
+                !menu.Items.OfType<ToolStripMenuItem>().Any(item => item.Text?.Contains("タブ", StringComparison.Ordinal) == true),
+                "The session menu layout or labels are wrong.");
+            return menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "結合先");
+        }
+
+        void SelectDestination(ToolStripMenuItem destinations, string name)
+        {
+            destinations.DropDownItems.OfType<ToolStripMenuItem>().Single(item => item.Text == name).PerformClick();
+            ((ContextMenuStrip)menuField.GetValue(manager)!).Close();
+        }
+    }
+
+    private static void VerifyNativeWindowMerging(MainForm manager)
+    {
+        const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        using var native = new NativeRdpFixture();
+        var tile = new SessionTile { Caption = "標準RDPの検証", Handle = native.Handle, ProcessId = (uint)Environment.ProcessId };
+        var tiles = (List<SessionTile>)typeof(MainForm).GetField("_tiles", privateInstance)!.GetValue(manager)!;
+        var restore = typeof(MainForm).GetMethod("RestoreExternalTab", privateInstance)!;
+        var menuField = typeof(MainForm).GetField("_tileMenu", privateInstance)!;
+        var groups = (List<SessionGroupWindow>)typeof(MainForm).GetField("_floatingGroups", privateInstance)!.GetValue(manager)!;
+        var mainTabs = ControlOf<TabControl>(manager);
+        var catalog = ControlOf<DataGridView>(manager);
+        var board = ControlOf<TileBoard>(manager);
+        var query = ControlOf<TextBox>(manager, control => control.AccessibleName == "接続先を検索");
+        var refresh = typeof(MainForm).GetMethod("RefreshTiles", privateInstance)!;
+        var rowMenu = typeof(DataGridView).GetMethod("OnCellMouseClick", privateInstance)!;
+        tiles.Add(tile);
+        try
+        {
+            query.Text = tile.Caption;
+            refresh.Invoke(manager, null);
+            Require(catalog.Visible && catalog.RowCount == 1 && board.CardCount == 1 && Equals(catalog[0, 0].Value, tile.Caption),
+                "The imported native window did not appear as a row and a thumbnail.");
+            typeof(DataGridView).GetMethod("OnCellDoubleClick", privateInstance)!.Invoke(catalog, [new DataGridViewCellEventArgs(0, 0)]);
+            Require(mainTabs.SelectedTab is ExternalRdpPage && tile.IsHosted && native.Parent != 0,
+                "The native window was not embedded in the manager.");
+            var page = mainTabs.SelectedTab!;
+            nint parent = native.Parent;
+            var grip = ((ExternalRdpPage)page).DockGrip;
+            Require(grip.Visible && grip.Width >= 30, "The embedded native window has no connection menu.");
+            grip.PerformClick();
+            var menu = (ContextMenuStrip)menuField.GetValue(manager)!;
+            menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "結合先").DropDownItems
+                .OfType<ToolStripMenuItem>().Single(item => item.Text == "新規ウィンドウ").PerformClick();
+            menu.Close();
+            var group = groups.Single();
+            Require(mainTabs.TabCount == 0 && group.Tabs.SelectedTab == page && tile.IsHosted && native.Parent == parent &&
+                tile.IsAlive, "Changing hosts replaced or detached the embedded native window.");
+            Require(Equals(restore.Invoke(manager, [tile, false]), true) && tile.IsAlive && !tile.IsHosted &&
+                native.Parent == 0 && group.IsDisposed, "Separating it did not restore the original native window.");
+            UseModal<ListPicker<Profile>>(() => RowMenu("接続先を関連付け").PerformClick(), dialog =>
+            {
+                var list = ControlOf<ListBox>(dialog);
+                list.SelectedIndex = Enumerable.Range(0, list.Items.Count)
+                    .Single(index => list.Items[index]!.ToString()!.Contains("test-0050.invalid", StringComparison.Ordinal));
+                ButtonNamed(dialog, "選択").PerformClick();
+            });
+            query.Text = "test-0050.invalid";
+            refresh.Invoke(manager, null);
+            Require(tile.ProfileId.HasValue && catalog.RowCount == 1 && board.CardCount == 1 &&
+                Equals(catalog[5, 0].Value, "接続中"), "Associating the imported window left an extra row or lost its status.");
+            RowMenu("一覧から分離").PerformClick();
+            Require(tile.IsAlive && !tiles.Contains(tile) && catalog.RowCount == 1 && board.CardCount == 1 &&
+                Equals(catalog[5, 0].Value, "未接続"), "Detaching from the list did not preserve the registered entry and native window.");
+        }
+        finally
+        {
+            restore.Invoke(manager, [tile, false]);
+            tiles.Remove(tile);
+            query.Clear();
+            refresh.Invoke(manager, null);
+            SelectView(manager, "リスト");
+        }
+
+        ToolStripMenuItem RowMenu(string action)
+        {
+            var e = new DataGridViewCellMouseEventArgs(0, 0, 0, 0, new MouseEventArgs(MouseButtons.Right, 1, 0, 0, 0));
+            rowMenu.Invoke(catalog, [e]);
+            var menu = (ContextMenuStrip)menuField.GetValue(manager)!;
+            return menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == action);
+        }
+    }
+
+    private static void VerifyDesktopFocusGate()
+    {
+        using var surface = new DesktopFocusPanel();
+        int requests = 0;
+        surface.EnterRemote += () => requests++;
+        const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        var keyDown = typeof(DesktopFocusPanel).GetMethod("OnKeyDown", privateInstance)!;
+        var mouseDown = typeof(DesktopFocusPanel).GetMethod("OnMouseDown", privateInstance)!;
+        keyDown.Invoke(surface, [new KeyEventArgs(Keys.A)]);
+        mouseDown.Invoke(surface, [new MouseEventArgs(MouseButtons.Right, 1, 0, 0, 0)]);
+        Require(requests == 0, "Ordinary local keys or a right click requested remote focus.");
+        var enter = new KeyEventArgs(Keys.Enter);
+        keyDown.Invoke(surface, [enter]);
+        mouseDown.Invoke(surface, [new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0)]);
+        Require(requests == 2 && enter.Handled && enter.SuppressKeyPress,
+            "Enter or a click did not transfer focus while consuming the local Enter.");
+    }
+
+    private static void VerifyFocusRelease(MainForm manager)
+    {
+        var gesture = new AltCtrlGesture();
+        Require(!gesture.Observe(Keys.LMenu, false) && !gesture.Observe(Keys.LControlKey, false) &&
+            !gesture.Observe(Keys.LMenu, true) && gesture.Observe(Keys.LControlKey, true),
+            "Alt+Ctrl should release only after both keys are up.");
+        Require(!gesture.Observe(Keys.RControlKey, false) && !gesture.Observe(Keys.LMenu, false) &&
+            !gesture.Observe(Keys.End, false) && !gesture.Observe(Keys.End, true) &&
+            !gesture.Observe(Keys.RControlKey, true) && !gesture.Observe(Keys.LMenu, true),
+            "Alt+Ctrl must not intercept Ctrl+Alt+End.");
+        Require(!gesture.Observe(Keys.LControlKey, false, otherModifier: true) &&
+            !gesture.Observe(Keys.LMenu, false) && !gesture.Observe(Keys.LMenu, true) &&
+            !gesture.Observe(Keys.LControlKey, true), "Alt+Ctrl must not intercept an existing modifier chord.");
+
+        using var editor = new SessionOptionsEditor("検証用PC", SessionOptions.Default,
+            display: new SessionDisplaySettings(true, false, true, SessionOptions.Default.ReleaseFocusWithAltCtrl));
+        UseModal<SessionOptionsEditor>(() => editor.ShowDialog(manager), form =>
+        {
+            var release = ControlOf<CheckBox>(form, check => check.Text == "Alt+Ctrlで手元に戻る");
+            Require(release.Checked, "The Alt+Ctrl checkbox is not on by default.");
+            RequireInsideEditor(form, release);
+            release.Checked = false;
+            ButtonNamed(form, "適用").PerformClick();
+        });
+        Require(editor.DialogResult == DialogResult.OK && !editor.Display.ReleaseFocusWithAltCtrl,
+            "Turning off the Alt+Ctrl checkbox was not applied.");
+    }
+
+    private static void VerifyLiveThumbnailLayout(MainForm manager)
+    {
+        var board = ControlOf<TileBoard>(manager);
+        Size original = manager.Size;
+        var sources = Enumerable.Range(1, 9).Select(index => new PreviewSource
+        {
+            Text = $"検証 {index}",
+            Size = new Size(390, 230),
+            StartPosition = FormStartPosition.Manual,
+            Location = new Point(manager.Left + 240, manager.Top + 180),
+            BackColor = index % 2 == 0 ? Color.MidnightBlue : Color.Teal
+        }).ToArray();
+        var previews = (Dictionary<SessionTile, DwmThumbnail>)typeof(TileBoard)
+            .GetField("_previews", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(board)!;
+        try
+        {
+            foreach (Form source in sources)
+                source.Show();
+            var tiles = sources.Select(source => new SessionTile
+            {
+                Caption = source.Text, Handle = source.Handle, ProcessId = DesktopWindows.GetProcessId(source.Handle)
+            }).ToArray();
+            SelectView(manager, "サムネ");
+            manager.Size = new Size(1560, original.Height);
+            manager.PerformLayout();
+            Application.DoEvents();
+            // 一覧タイマーを先に処理してから、試験用カードを設定する。
+            board.SetCards(tiles.Select(tile => new ConnectionEntry(null, tile)).ToArray());
+            board.RefreshPreviews();
+            Require(previews.Count == 9, $"Expected nine DWM thumbnails in the viewport, got {previews.Count}. " +
+                $"View {board.ClientSize}, scroll {board.AutoScrollPosition}, columns {board.Columns}, cards {board.CardCount}, " +
+                $"visible {board.Visible}, state {manager.WindowState}.");
+            board.SetCards(tiles.Skip(1).Select(tile => new ConnectionEntry(null, tile)).ToArray());
+            Require(previews.Count == 8 && tiles.All(tile => tile.IsAlive), "Removing a tile affected its source window.");
+        }
+        finally
+        {
+            manager.Size = original;
+            typeof(MainForm).GetMethod("RefreshTiles", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(manager, null);
+            foreach (Form source in sources)
+                source.Dispose();
+            SelectView(manager, "リスト");
+        }
+    }
+
+    private static void VerifyTileSelectionAndDetach(MainForm manager)
+    {
+        const int leftDown = 0x0201;
+        const int leftUp = 0x0202;
+        const int rightDown = 0x0204;
+        using var first = new PreviewSource { Text = "切り替え先" };
+        using var second = new PreviewSource { Text = "隣のウィンドウ" };
+        first.Show();
+        second.Show();
+        first.WindowState = FormWindowState.Minimized;
+        Application.DoEvents();
+        var firstTile = new SessionTile
+        {
+            Caption = first.Text, Handle = first.Handle, ProcessId = (uint)Environment.ProcessId
+        };
+        var secondTile = new SessionTile
+        {
+            Caption = second.Text, Handle = second.Handle, ProcessId = (uint)Environment.ProcessId
+        };
+        const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        var tiles = (List<SessionTile>)typeof(MainForm).GetField("_tiles", privateInstance)!.GetValue(manager)!;
+        var refresh = typeof(MainForm).GetMethod("RefreshTiles", privateInstance)!;
+        var groups = ControlOf<TreeView>(manager, tree => tree.AccessibleName == "グループ");
+        groups.SelectedNode = groups.Nodes.Cast<TreeNode>().Single(node => node.Text == "グループ未設定");
+        tiles.AddRange([firstTile, secondTile]);
+        refresh.Invoke(manager, null);
+        var board = ControlOf<TileBoard>(manager);
+        var raised = new List<ConnectionEntry>();
+        Action<ConnectionEntry> trackActivation = raised.Add;
+        board.Activated += trackActivation;
+        int sourceMouseEvents = 0;
+        first.MouseDown += (_, _) => sourceMouseEvents++;
+        first.MouseUp += (_, _) => sourceMouseEvents++;
+        try
+        {
+            SendMessage(manager.Handle, GlobalHotKey.WmHotKey, 1, 0);
+            Require(board.Visible, "The dashboard did not open through its shortcut message.");
+            var tilePoint = new Point(board.LogicalToDeviceUnits(16), board.LogicalToDeviceUnits(17));
+            SendMouse(board, leftDown, Point.Empty);
+            SendMouse(board, leftUp, tilePoint);
+            Require(raised.Count == 0 && firstTile.IsMinimized, "A press outside the tile selected it on release.");
+
+            SendMouse(board, leftDown, tilePoint);
+            Require(raised.Count == 0 && firstTile.IsMinimized, "The tile activated before release.");
+            SendMouse(board, leftUp, tilePoint);
+            Application.DoEvents();
+            Require(raised.Count == 0 && board.Selection?.Session == firstTile && firstTile.IsMinimized,
+                "A single click opened the source instead of selecting its card.");
+            SendMouse(board, 0x0203, tilePoint);
+            SendMouse(board, leftUp, tilePoint);
+            Application.DoEvents();
+            Require(raised.Count == 1 && raised[0].Session == firstTile && !firstTile.IsMinimized,
+                "The correct source window was not selected and restored.");
+            Require(sourceMouseEvents == 0, "The tile click was forwarded to the source.");
+
+            SendMessage(manager.Handle, GlobalHotKey.WmHotKey, 1, 0);
+            SendMouse(board, rightDown, tilePoint);
+            var menu = (ContextMenuStrip?)typeof(MainForm).GetField("_tileMenu", privateInstance)!.GetValue(manager);
+            Require(menu is { Visible: true }, "The tile did not open its context menu.");
+            var detach = menu!.Items.Cast<ToolStripItem>().Single(item => item.Text == "一覧から分離");
+            var itemPoint = new Point(detach.Bounds.Left + detach.Bounds.Width / 2, detach.Bounds.Top + detach.Bounds.Height / 2);
+            Exception? clickFailure = null;
+            ThreadExceptionEventHandler observeFailure = (_, args) => clickFailure = args.Exception;
+            Application.ThreadException += observeFailure;
+            try
+            {
+                SendMouse(menu, leftDown, itemPoint);
+                SendMouse(menu, leftUp, itemPoint);
+            }
+            finally
+            {
+                Application.ThreadException -= observeFailure;
+            }
+
+            Require(clickFailure is null, $"The detach menu raised a UI exception: {clickFailure}");
+            Require(!menu.IsDisposed && !menu.Visible, "The menu did not close and survive the synchronous click dispatch.");
+            Application.DoEvents();
+            Require(tiles.SequenceEqual([secondTile]), "Detach did not remove exactly the selected tile.");
+            Require(firstTile.IsAlive && firstTile.IsMinimized && secondTile.IsAlive,
+                "Detach closed a window or failed to restore its original minimized placement.");
+        }
+        finally
+        {
+            board.Activated -= trackActivation;
+            tiles.Clear();
+            groups.SelectedNode = groups.Nodes[0];
+            refresh.Invoke(manager, null);
+            SelectView(manager, "リスト");
+        }
+    }
+
+    private static void SendMouse(Control control, int message, Point point)
+    {
+        var lParam = (point.Y << 16) | (point.X & 0xffff);
+        int buttons = message switch { 0x0201 or 0x0203 => 1, 0x0204 => 2, _ => 0 };
+        SendMessage(control.Handle, message, buttons, lParam);
+    }
+
+    private static void VerifyExternalPicker()
+    {
+        using var picker = new ListPicker<string>("RDP取込", [], value => value, () => ["LAN-A", "LAN-B"]);
+        picker.Show();
+        Application.DoEvents();
+        var list = ControlOf<ListBox>(picker);
+        var attach = ButtonNamed(picker, "取り込む");
+        Require(!attach.Enabled, "The empty picker can submit an invalid selection.");
+        ButtonNamed(picker, "候補を更新").PerformClick();
+        list.SetSelected(1, true);
+        Require(attach.Enabled && picker.Selection.SequenceEqual(["LAN-A", "LAN-B"]), "Both windows cannot be selected together.");
+        picker.Close();
+    }
+
+    private static void VerifyAddMenu(MainForm manager)
+    {
+        Point position = ButtonNamed(manager, "追加").PointToScreen(Point.Empty);
+        foreach (string view in new[] { "リスト", "サムネ" })
+        {
+            SelectView(manager, view);
+            Require(ButtonNamed(manager, "追加").PointToScreen(Point.Empty) == position,
+                "The common Add menu moved when switching views.");
+            var menu = OpenToolbarMenu(manager, "追加");
+            Require(menu.Items.OfType<ToolStripMenuItem>().Select(item => item.Text)
+                .SequenceEqual(new[] { "新規", "複製", "RDP取込", "RDPファイル登録", "CSV一括取込" }),
+                "The Add commands or their order differ from the requested menu.");
+            menu.Close();
+            UseModal<ListPicker<ExternalWindow>>(() => UseToolbarMenu(manager, "追加", "RDP取込"), dialog =>
+            {
+                Require(dialog.Text.StartsWith("RDP取込", StringComparison.Ordinal), "Add did not open the running RDP picker.");
+                ButtonNamed(dialog, "キャンセル").PerformClick();
+            });
+        }
+        SelectView(manager, "リスト");
+    }
+
+    private static ContextMenuStrip OpenToolbarMenu(MainForm manager, string button)
+    {
+        ButtonNamed(manager, button).PerformClick();
+        return (ContextMenuStrip)typeof(MainForm).GetField("_tileMenu", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(manager)!;
+    }
+
+    private static void UseToolbarMenu(MainForm manager, string button, string action) =>
+        OpenToolbarMenu(manager, button).Items.OfType<ToolStripMenuItem>().Single(item => item.Text == action).PerformClick();
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern nint SendMessage(nint handle, int message, nint wParam, nint lParam);
+
+    private static void VerifyImport(MainForm manager, ProfileStore store, string directory)
+    {
+        string first = Path.Combine(directory, "one.rdp");
+        string second = Path.Combine(directory, "two.rdp");
+        File.WriteAllText(first, "full address:s:import-one.invalid\r\ndesktopwidth:i:1280\r\ndesktopheight:i:720\r\n");
+        File.WriteAllText(second, "full address:s:import-two.invalid\r\nusername:s:Test\r\n");
+        UseModal<RdpFilePicker>(() => UseToolbarMenu(manager, "追加", "RDPファイル登録"), picker =>
+        {
+            ControlOf<TextBox>(picker, control => control.AccessibleName == "ファイルパス").Text = $"{first}\r\n{second}";
+            ButtonNamed(picker, "登録").PerformClick();
+        });
+        Require(store.Load().Count(profile => profile.Host.StartsWith("import-", StringComparison.Ordinal)) == 2,
+            "Expected both paths to be imported.");
+        string csv = Path.Combine(directory, "fixture.csv");
+        File.WriteAllText(csv, "host,name\r\nimport-csv.invalid,CSV登録試験\r\n");
+        UseModal<NoticeDialog>(() =>
+            UseModal<DataPathEditor>(() => UseToolbarMenu(manager, "追加", "CSV一括取込"), form =>
+            {
+                ControlOf<TextBox>(form).Text = csv;
+                ButtonNamed(form, "読み込む").PerformClick();
+            }), dialog => ButtonNamed(dialog, "続ける").PerformClick());
+        Require(store.Load().Any(profile => profile.Host == "import-csv.invalid"), "Add did not import and persist the CSV profile.");
+        Require(!Application.OpenForms.OfType<SessionWindow>().Any(), "Import opened an RDP connection.");
+    }
+
+    private static void VerifyTemplateCommands(MainForm manager, ProfileStore store)
+    {
+        const string toolbar = "接続設定テンプレート";
+        const string name = "HD・録音なし";
+        var templates = new SettingsTemplateStore(Path.Combine(store.DataDirectory, "templates.json"));
+        var query = ControlOf<TextBox>(manager, control => control.AccessibleName == "接続先を検索");
+        var catalog = ControlOf<DataGridView>(manager);
+        Profile source = store.Load().Single(profile => profile.Host == "added.invalid");
+        Profile target = store.Load().Single(profile => profile.Host == "test-0240.invalid");
+        SelectView(manager, "リスト");
+        try
+        {
+            Select(source);
+            UseModal<NameEditor>(() => UseToolbarMenu(manager, toolbar, "選択先の設定をテンプレートに保存"), form =>
+            {
+                ControlOf<TextBox>(form).Text = name;
+                ButtonNamed(form, "保存").PerformClick();
+            });
+            var saved = templates.Load().Single();
+            Require(saved.Name == name && saved.Options.Width == 1280 && saved.Options.Height == 720,
+                "The selected profile's connection settings were not saved.");
+
+            Select(target);
+            Choose("テンプレートを選択先の次回接続に適用", $"{target.Name}」の次回接続設定");
+            Require(store.Load().Single(profile => profile.Id == target.Id) == target with { Options = saved.Options },
+                "Applying the template did not update exactly the selected profile's settings.");
+            Choose("保存済みテンプレートを削除", $"保存済みの接続設定テンプレート「{name}」");
+            Require(templates.Load().Count == 0 &&
+                    store.Load().Single(profile => profile.Id == target.Id).Options == saved.Options,
+                "Deleting the saved template affected a profile that had used it.");
+        }
+        finally
+        {
+            query.Clear();
+            While(() => catalog.RowCount == 1, 1000);
+        }
+
+        void Select(Profile profile)
+        {
+            query.Text = profile.Host;
+            While(() => catalog.RowCount != 1 || !Equals(catalog[0, 0].Value, profile.Name), 1200);
+            Require(catalog.RowCount == 1 && Equals(catalog[0, 0].Value, profile.Name), "Could not select the profile for the template.");
+            catalog.CurrentCell = catalog[0, 0];
+        }
+
+        void Choose(string action, string confirmation)
+        {
+            UseModal<NoticeDialog>(() =>
+                UseModal<ListPicker<SettingsTemplate>>(() => UseToolbarMenu(manager, toolbar, action), form =>
+                {
+                    var item = ControlOf<ListBox>(form).Items.Cast<object>().Single().ToString()!;
+                    Require(item.Contains(name) && item.Contains("1280 × 720") && item.Contains("録音なし"),
+                        "The picker does not disclose the settings in the saved template.");
+                    ButtonNamed(form, "選択").PerformClick();
+                }), dialog =>
+                {
+                    Require(Children(dialog).OfType<Label>().Any(label => label.Text.Contains(confirmation)),
+                        "The confirmation does not identify what will be changed.");
+                    ButtonNamed(dialog, "続ける").PerformClick();
+                });
+        }
+    }
+
+    private static void VerifyOfficialRdpConfiguration(string directory)
+    {
+        var profile = new Profile { Name = "Native", Host = "2001:db8::12", Port = 3390,
+            UserName = @"LAB\viewer", Options = new SessionOptions(1280, 800, AudioChoice.Disabled, AudioChoice.RemotePlayback) };
+        string document = OfficialRdpLaunch.MakeConfiguration(profile);
+        Require(!document.Contains("password", StringComparison.OrdinalIgnoreCase) &&
+            document.Contains("full address:s:[2001:db8::12]:3390", StringComparison.Ordinal) &&
+            document.Contains("audiocapturemode:i:0", StringComparison.Ordinal), "The official client settings are missing or unsafe.");
+        string path = Path.Combine(directory, "official.rdp");
+        File.WriteAllText(path, document, System.Text.Encoding.Unicode);
+        Profile read = RdpImport.Read(path);
+        Require(read.Host == profile.Host && read.Port == profile.Port && read.UserName == profile.UserName && read.Options == profile.Options,
+            "The official client document changes the target, account or options.");
+        try
+        {
+            OfficialRdpLaunch.MakeConfiguration(profile with { UserName = "viewer\r\naudiocapturemode:i:1" });
+            throw new InvalidOperationException("The official document accepted multiple account lines.");
+        }
+        catch (InvalidDataException)
+        {
+        }
+    }
+
+    private static void VerifyConnectionOptionsEditor(MainForm manager)
+    {
+        using var editor = new SessionOptionsEditor("検証用PC", SessionOptions.Default);
+        UseModal<SessionOptionsEditor>(() => editor.ShowDialog(manager), form =>
+        {
+            RequireInsideEditor(form, ControlOf<ComboBox>(form, control => control.AccessibleName == "スピーカー"));
+            RequireInsideEditor(form, ButtonNamed(form, "適用"));
+            ControlOf<NumericUpDown>(form, control => control.AccessibleName == "横幅").Value = 1600;
+            ControlOf<ComboBox>(form, control => control.AccessibleName == "マイク").SelectedIndex = 1;
+            ControlOf<ComboBox>(form, control => control.AccessibleName == "スピーカー").SelectedIndex = 0;
+            ControlOf<CheckBox>(form).Checked = true;
+            ButtonNamed(form, "適用").PerformClick();
+        });
+        Require(editor.DialogResult == DialogResult.OK && editor.SaveDefault &&
+            editor.Result is { Width: 1600, Microphone.Id: "default", Speaker.Id: "none" }, "Options were not captured.");
+
+        using var remoteAudioEditor = new SessionOptionsEditor("検証用PC", editor.Result);
+        UseModal<SessionOptionsEditor>(() => remoteAudioEditor.ShowDialog(manager), form =>
+        {
+            var microphone = ControlOf<ComboBox>(form, control => control.AccessibleName == "マイク");
+            var speaker = ControlOf<ComboBox>(form, control => control.AccessibleName == "スピーカー");
+            int noRecording = microphone.FindStringExact("録音しない");
+            int remotePlayback = speaker.FindStringExact("リモート コンピューターで再生する");
+            Require(noRecording >= 0 && remotePlayback >= 0, "The remote playback or no recording option is missing.");
+            Require(microphone.FindStringExact("リモート コンピューターで再生する") < 0, "Playback mode is shown as a microphone.");
+            microphone.SelectedIndex = noRecording;
+            speaker.SelectedIndex = remotePlayback;
+            ButtonNamed(form, "適用").PerformClick();
+        });
+        Require(remoteAudioEditor.DialogResult == DialogResult.OK &&
+            remoteAudioEditor.Result.Microphone == AudioChoice.Disabled &&
+            remoteAudioEditor.Result.Speaker == AudioChoice.RemotePlayback, "Remote playback with no recording was not applied.");
+    }
+
+    private static void VerifyAccountChoice(MainForm manager)
+    {
+        var catalog = ControlOf<DataGridView>(manager);
+        catalog.CurrentCell = catalog[0, 0];
+        UseModal<AccountEditor>(() => ButtonNamed(manager, "接続").PerformClick(), dialog =>
+        {
+            RequireInsideEditor(dialog, ControlOf<TextBox>(dialog, control => control.AccessibleName == "利用アカウント"));
+            ButtonNamed(dialog, "接続").PerformClick();
+            Require(dialog.Visible && dialog.DialogResult == DialogResult.None, "Empty account started a connection.");
+            ButtonNamed(dialog, "キャンセル").PerformClick();
+        });
+        Require(!Application.OpenForms.OfType<SessionWindow>().Any(), "Cancelled account selection started a connection.");
+    }
+
+    private static void VerifyRemoteEndpointEditor(MainForm manager)
+    {
+        var first = new AudioChoice("fixture-render-a", "CABLE Input");
+        var second = new AudioChoice("fixture-render-b", "CABLE In 16ch");
+        var options = SessionOptions.Default with { Speaker = AudioChoice.RemotePlayback, RemoteSpeaker = first };
+        var snapshot = new RemoteAudioSnapshot([first, second], first.Id);
+        using var editor = new SessionOptionsEditor("検証先", options, () => Task.FromResult(snapshot));
+        UseModal<SessionOptionsEditor>(() => editor.ShowDialog(manager), form =>
+        {
+            var remote = ControlOf<ComboBox>(form, control => control.AccessibleName == "接続先の再生機器");
+            RequireInsideEditor(form, remote);
+            Require(remote.Text == "CABLE Input（現在の既定）", "The saved remote device did not select the live item.");
+            int choice = remote.FindStringExact(second.Name);
+            Require(choice >= 0, "A remote endpoint did not appear.");
+            remote.SelectedIndex = choice;
+            ControlOf<CheckBox>(form).Checked = true;
+            ButtonNamed(form, "適用").PerformClick();
+        });
+        Require(editor.DialogResult == DialogResult.OK && editor.SaveDefault &&
+            editor.Result.Speaker == AudioChoice.RemotePlayback && editor.Result.RemoteSpeaker == second &&
+            editor.Result.Microphone == AudioChoice.Disabled, "Selecting a remote device changed the wrong setting.");
+    }
+
+    private static void VerifyQuickAudioControls()
+    {
+        const BindingFlags privateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
+        var first = new AudioChoice("fixture-render-a", "CABLE Input");
+        var second = new AudioChoice("fixture-render-b", "CABLE In 16ch");
+        var response = new TaskCompletionSource<RemoteAudioSnapshot>();
+        SessionOptions current = SessionOptions.Default;
+        using var host = new Form();
+        using var desktop = new Panel { Dock = DockStyle.Fill };
+        using var audio = new QuickAudioControls(desktop, () => current, () => response.Task, updated => current = updated);
+        var menuField = typeof(QuickAudioControls).GetField("_menu", privateInstance)!;
+        var microphone = audio.Microphone;
+        var speaker = audio.Speaker;
+        host.Controls.Add(desktop);
+        var toolbar = Ui.Row(microphone, speaker);
+        toolbar.Dock = DockStyle.Top;
+        host.Controls.Add(toolbar);
+        host.Show();
+        audio.Sync(enabled: true);
+        Choose(microphone, "Windowsの既定");
+        Require(current.Microphone == AudioChoice.Default, "The selected microphone was not applied.");
+        Choose(microphone, "録音しない");
+        Choose(speaker, AudioChoice.RemotePlayback.Name);
+        Require(current.Speaker == AudioChoice.RemotePlayback && current.Microphone == AudioChoice.Disabled,
+            "Remote playback and no recording were not applied independently.");
+        speaker.PerformClick();
+        var menu = CurrentMenu();
+        response.SetResult(new RemoteAudioSnapshot([first, second], first.Id));
+        While(() => !menu.Items.OfType<ToolStripMenuItem>().Any(item => item.Text == "接続先の CABLE In 16ch"), 1200);
+        Item("接続先の CABLE In 16ch").PerformClick();
+        Require(current.RemoteSpeaker == second && current.Speaker == AudioChoice.RemotePlayback,
+            "The remote device selection changed the playback route.");
+        speaker.PerformClick();
+        Require(Item("接続先の CABLE In 16ch").Checked, "The menu did not mark the applied device.");
+        Item("再生しない").PerformClick();
+        audio.Sync(enabled: false);
+        Require(!speaker.Enabled && !microphone.Enabled && !audio.IsOpen && current.RemoteSpeaker is null,
+            "Audio menus stayed available with the connection unavailable.");
+
+        ContextMenuStrip CurrentMenu() => (ContextMenuStrip)menuField.GetValue(audio)!;
+        ToolStripMenuItem Item(string name) => CurrentMenu().Items.OfType<ToolStripMenuItem>().Single(item => item.Text == name);
+        void Choose(Button button, string item)
+        {
+            button.PerformClick();
+            Item(item).PerformClick();
+            CurrentMenu().Close();
+        }
+    }
+
+    private static void VerifyDisconnectConfirmation()
+    {
+        var profile = new Profile { Name = "切断の試験用", Host = "test.invalid" };
+        using var owner = new Form();
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+        var page = new TabPage(profile.Name);
+        tabs.TabPages.Add(page);
+        owner.Controls.Add(tabs);
+        using var session = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => true, () => { });
+        _ = session.Handle;
+        session.MoveToTab(page);
+        owner.Show();
+
+        var disconnect = ButtonNamed(page, "切断");
+        UseModal<NoticeDialog>(disconnect.PerformClick, dialog =>
+        {
+            Require(dialog.Owner == owner && Children(dialog).OfType<Label>().Any(label => label.Text.Contains(profile.Name)),
+                "The confirmation is not associated with the correct connection and owner.");
+            var cancel = ButtonNamed(dialog, "キャンセル");
+            Require(dialog.AcceptButton == cancel && dialog.CancelButton == cancel, "The default action would disconnect.");
+            cancel.PerformClick();
+        });
+        Require(!session.IsDisposed && disconnect.Visible, "Cancelling closed or hid the session.");
+        UseModal<NoticeDialog>(disconnect.PerformClick, dialog => ButtonNamed(dialog, "切断").PerformClick());
+        Require(session.IsDisposed, "Confirming did not close the session.");
+    }
+
+    private static void VerifyScreenshotPreferences(MainForm manager, string directory)
+    {
+        string path = Path.Combine(directory, "screenshots.json");
+        string output = Path.Combine(directory, "capture");
+        var preferences = new ScreenshotPreferences(path);
+        Require(preferences.Folder() == "", "PNG saving was enabled without a folder.");
+        using var editor = new ScreenshotFolderEditor(preferences);
+        UseModal<ScreenshotFolderEditor>(() => editor.ShowDialog(manager), dialog =>
+        {
+            var folder = ControlOf<TextBox>(dialog);
+            folder.Text = "relative";
+            ButtonNamed(dialog, "保存").PerformClick();
+            Require(dialog.Visible && !File.Exists(path), "The screenshot settings accepted a relative path.");
+            folder.Text = output;
+            ButtonNamed(dialog, "保存").PerformClick();
+        });
+        var reopened = new ScreenshotPreferences(path);
+        Require(reopened.Folder() == output, "Opening a new settings instance lost the saved folder.");
+        using var sample = new Bitmap(24, 16);
+        sample.SetPixel(6, 4, Color.CornflowerBlue);
+        string png = SessionCapture.SavePng(sample, "端末:test", reopened.Folder());
+        try
+        {
+            using var saved = new Bitmap(png);
+            Require(Path.GetDirectoryName(png) == output && saved.Size == sample.Size &&
+                saved.GetPixel(6, 4).ToArgb() == Color.CornflowerBlue.ToArgb(),
+                "The optional PNG did not preserve the supplied image and folder.");
+        }
+        finally
+        {
+            File.Delete(png);
+            Directory.Delete(output);
+        }
+        reopened.Save("");
+        Require(preferences.Folder() == "", "Clearing the folder did not restore clipboard-only mode.");
+    }
+
+    private static void UseModal<T>(Action open, Action<T> use) where T : Form
+    {
+        Exception? error = null;
+        bool seen = false;
+        using var timer = new System.Windows.Forms.Timer { Interval = 40 };
+        using var watchdog = new System.Windows.Forms.Timer { Interval = 3000 };
+        watchdog.Tick += (_, _) =>
+        {
+            watchdog.Stop();
+            error ??= new InvalidOperationException($"Dialog {typeof(T).Name} did not finish.");
+            Application.OpenForms.Cast<Form>().LastOrDefault(form => form.Modal)?.Close();
+        };
+        timer.Tick += (_, _) =>
+        {
+            if (Application.OpenForms.OfType<T>().LastOrDefault(form => form.Visible) is not T dialog)
+                return;
+            timer.Stop();
+            seen = true;
+            try
+            {
+                use(dialog);
+            }
+            catch (Exception exception)
+            {
+                error = exception;
+                dialog.Close();
+            }
+        };
+        timer.Start();
+        watchdog.Start();
+        open();
+        if (error is not null)
+            throw error;
+        Require(seen, $"Dialog {typeof(T).Name} did not open.");
+    }
+
+    private static void While(Func<bool> pending, int timeoutMs)
+    {
+        var budget = Stopwatch.StartNew();
+        while (pending() && budget.ElapsedMilliseconds < timeoutMs)
+        {
+            Application.DoEvents();
+            Thread.Sleep(10);
+        }
+    }
+
+    private static void RequireInsideEditor(Form editor, Control field)
+    {
+        Rectangle bounds = editor.RectangleToScreen(editor.ClientRectangle);
+        Rectangle fieldBounds = field.RectangleToScreen(field.ClientRectangle);
+        Require(bounds.Contains(fieldBounds), $"The editor clips {field.AccessibleName ?? field.Text}.");
+    }
+
+    private static Button ButtonNamed(Control root, string name) =>
+        ControlOf<Button>(root, control => control.AccessibleName == name || control.Text == name);
+
+    private static ToolbarButton ViewButton(MainForm manager, string name) =>
+        ControlOf<ToolbarButton>(manager, control => control.AccessibleName == name);
+
+    private static bool ViewSelected(MainForm manager, string name) => ViewButton(manager, name).AccessibleDescription == "オン";
+
+    private static void SelectView(MainForm manager, string name) => ViewButton(manager, name).PerformClick();
+
+    private static T ControlOf<T>(Control root, Func<T, bool>? when = null) where T : Control =>
+        Children(root).OfType<T>().First(control => when is null || when(control));
+
+    private static IEnumerable<Control> Children(Control parent)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            yield return child;
+            foreach (Control descendant in Children(child))
+                yield return descendant;
+        }
+    }
+
+    private static void Require(bool value, string message)
+    {
+        if (!value)
+            throw new InvalidOperationException(message);
+    }
+
+    private sealed class PreviewSource : Form
+    {
+        protected override bool ShowWithoutActivation => true;
+    }
+}

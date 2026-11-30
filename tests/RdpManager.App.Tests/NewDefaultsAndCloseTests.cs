@@ -1,0 +1,110 @@
+using System.Reflection;
+using RdpManager;
+using RdpManager.Core;
+using RdpManager.RemoteDesktop;
+
+internal static partial class Program
+{
+    private static void VerifyPerProfileClipboard()
+    {
+        Require(SessionWindow.ResolveClipboardMode(ClipboardMode.Off, true) == ClipboardMode.Off &&
+            SessionWindow.ResolveClipboardMode(ClipboardMode.AutomaticAll, null) == ClipboardMode.AutomaticAll &&
+            SessionWindow.ResolveClipboardMode(ClipboardMode.AutomaticAll, false) == ClipboardMode.Manual &&
+            SessionWindow.ResolveClipboardMode(ClipboardMode.AutomaticText, false) == ClipboardMode.ManualText &&
+            SessionWindow.ResolveClipboardMode(ClipboardMode.Manual, true) == ClipboardMode.AutomaticText,
+            "The profile clipboard override ignored the global permission or the allowed data type.");
+        using var window = new SessionWindow(new Profile { Name = "Clipboard QA", Host = "127.0.0.1" },
+            SessionOptions.Default, false, _ => {}, (_, _) => false, () => {},
+            preferences: () => new GlobalPreferences(ClipboardMode.AutomaticAll));
+        typeof(SessionWindow).GetField("_initialStarted", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(window, true);
+        window.Show();
+        var toggle = ButtonNamed(window, "クリップボードの常時双方向同期");
+        var send = ButtonNamed(window, "クリップボードを手元から接続先へ");
+        var receive = ButtonNamed(window, "クリップボードを接続先から手元へ");
+        Require(toggle.AccessibleDescription == "オン" && !send.Visible && !receive.Visible,
+            "Automatic clipboard shows the explicit transfer commands.");
+        toggle.PerformClick();
+        Require(toggle.AccessibleDescription == "オフ" && send.Visible && receive.Visible && !send.Enabled && !receive.Enabled,
+            "Manual clipboard did not expose both transfer directions.");
+    }
+    private static void VerifyGlobalNewDefaultsAndWindowClose(string parent)
+    {
+        string directory = Path.Combine(parent, "defaults-qa");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var preferences = new GlobalPreferenceStore(Path.Combine(directory, "application-settings.json"));
+            var initial = preferences.Load();
+            Require(initial.FullScreenOnMaximize && initial.Clipboard == ClipboardMode.AutomaticAll && initial.ConfirmReconnect,
+                "The application defaults did not enable maximize, full clipboard and reconnect confirmation.");
+            string legacy = Path.Combine(directory, "legacy-settings.json");
+            File.WriteAllText(legacy, """{"clipboard":0,"fullScreenOnMaximize":false}""");
+            var old = new GlobalPreferenceStore(legacy).Load();
+            Require(old.Clipboard == ClipboardMode.Manual && !old.FullScreenOnMaximize && old.ConfirmReconnect,
+                "Loading saved options changed prior explicit choices.");
+            var profiles = new ProfileStore(Path.Combine(directory, "profiles.json"));
+            var existing = new Profile { Name = "確定済み", Host = "fixture.invalid" };
+            profiles.Save([existing]);
+            UseModal<GlobalSettingsEditor>(() =>
+            {
+                using var global = new GlobalSettingsEditor(preferences, initial);
+                global.ShowDialog();
+            }, dialog =>
+            {
+                UseModal<NewConnectionDefaultsEditor>(() => ButtonNamed(dialog, "初期値を編集").PerformClick(), defaults =>
+                {
+                    ControlOf<NumericUpDown>(defaults, box => box.AccessibleName == "横幅").Value = 1024;
+                    ControlOf<NumericUpDown>(defaults, box => box.AccessibleName == "高さ").Value = 768;
+                    ControlOf<ComboBox>(defaults, combo => combo.AccessibleName == "スピーカー").SelectedIndex = 0;
+                    ControlOf<CheckBox>(defaults, box => box.Text == "拡大表示").Checked = true;
+                    ButtonNamed(defaults, "保存").PerformClick();
+                });
+                ButtonNamed(dialog, "保存").PerformClick();
+            });
+            Require(profiles.Load().Single() == existing, "Saving common settings changed a registered profile.");
+            Require(preferences.Load().NewConnectionOptions is { Width: 1024, Height: 768, EnlargeToFit: true, Speaker.Id: "none" },
+                "New profile defaults did not persist.");
+
+            using var manager = new MainForm(profiles);
+            manager.Show();
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var add = ButtonNamed(manager, "追加");
+            add.PerformClick();
+            var menu = (ContextMenuStrip)typeof(MainForm).GetField("_tileMenu", flags)!.GetValue(manager)!;
+            UseModal<ProfileEditor>(() => menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "新規").PerformClick(), dialog =>
+            {
+                Require(dialog.Result.Options == preferences.Load().NewConnectionOptions,
+                    "The New menu did not use the saved initial values.");
+                Require(ControlOf<CheckBox>(dialog, box => box.Text == "拡大表示").Checked,
+                    "The saved scaling choice was not shown in the new-profile editor.");
+                ButtonNamed(dialog, "キャンセル").PerformClick();
+            });
+            menu.Close();
+
+            using var detached = new SessionWindow(existing, existing.Options, false, _ => { }, (_, _) => false, () => { },
+                closeDetached: current => typeof(MainForm).GetMethod("ChooseDetachedClose", flags)!.Invoke(manager, [current]));
+            typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(detached, true);
+            detached.Show();
+            var original = new RdpView();
+            var info = typeof(SessionWindow).GetField("_view", flags)!;
+            var connected = typeof(SessionWindow).GetProperty(nameof(SessionWindow.HasConnection), flags)!;
+            info.SetValue(detached, original);
+            connected.SetValue(detached, true);
+            UseModal<NoticeDialog>(() => detached.ReconnectFromMenu(), dialog => ButtonNamed(dialog, "キャンセル").PerformClick());
+            Require(detached.HasConnection && ReferenceEquals(original, info.GetValue(detached)),
+                "Cancelling reconnect ended or replaced the live view.");
+            UseModal<SessionCloseDialog>(() => detached.Close(), dialog => ButtonNamed(dialog, "メインウィンドウに格納").PerformClick());
+            Application.DoEvents();
+            Require(!detached.Visible && detached.HasConnection && ControlOf<SessionPanes>(manager).LeftTabs.SelectedTab?.Tag == detached,
+                "The X did not move the same live session to the main window.");
+            connected.SetValue(detached, false);
+            detached.DisconnectAndClose();
+            manager.Close();
+        }
+        finally
+        {
+            foreach (string file in Directory.EnumerateFiles(directory)) File.Delete(file);
+            Directory.Delete(directory);
+        }
+    }
+}

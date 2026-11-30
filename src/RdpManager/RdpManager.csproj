@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>0.1.1</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>RdpManager.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../RdpManager.Core/RdpManager.Core.csproj" />
+    <InternalsVisibleTo Include="RdpManager.App.Tests" />
+    <Compile Include="../RdpManager.RemoteAudio/FileDropStorage.cs" Link="RemoteDesktop/FileDropStorage.cs" />
+    <EmbeddedResource Include="RdpManager.ico" />
+  </ItemGroup>
+</Project>
