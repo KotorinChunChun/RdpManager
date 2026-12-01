@@ -1,0 +1,228 @@
+using System.Runtime.InteropServices;
+using RdpManager.Core;
+using RdpManager.RemoteDesktop;
+using RdpManager.Windows;
+
+namespace RdpManager;
+
+internal sealed partial class SessionWindow
+{
+    internal void ResetClipboardSync() => _textClipboard.Reset();
+
+    internal void ShowFileDropWindow()
+    {
+        if (!HasConnection || _view is not { } view)
+            return;
+        if (_fileDrop is { IsDisposed: false } open)
+        {
+            open.Activate();
+            return;
+        }
+        try
+        {
+            var window = new FileDropWindow(ProfileName, view);
+            _fileDrop = window;
+            window.FormClosed += (_, _) => _fileDrop = null;
+            window.Show(_presentation.FindForm() ?? this);
+        }
+        catch (Exception ex) when (Expected(ex) || ex is IOException)
+        {
+            ReportError($"ファイルの受け渡しを開けません。{ex.Message}");
+        }
+    }
+
+    internal async Task ShowRemoteHelperStatusAsync()
+    {
+        if (!HasConnection || _view is not { } view)
+            return;
+        var status = await view.CheckRemoteHelperAsync();
+        if (!IsDisposed && _view == view)
+        {
+            using var dialog = new NoticeDialog($"{status.Summary}\n\n{status.Details}")
+            { Text = WindowTitle.Create("補助プログラムの状態"), ClientSize = new Size(570, 230) };
+            dialog.ShowDialog(_presentation.FindForm() ?? this);
+        }
+    }
+
+    private void AcceptFileDrop(object? sender, DragEventArgs e)
+    {
+        if (HasConnection && (e.AllowedEffect & DragDropEffects.Copy) != 0 &&
+            e.Data?.GetDataPresent(DataFormats.FileDrop) == true)
+            e.Effect = DragDropEffects.Copy;
+    }
+
+    internal async Task TransferClipboardAsync(bool toRemote)
+    {
+        if (!CanTransferClipboard || _view is not { } view)
+            return;
+        _selectClipboardTarget?.Invoke(this);
+        try
+        {
+            if (view.ClipboardMode == ClipboardMode.ManualText ||
+                (!view.CanUseNativeManualClipboard() && !view.EnableNativeManualClipboard()))
+                await _textClipboard.TransferAsync(view, toRemote, () => IsClipboardTarget(view));
+            else if (!view.TransferClipboard(toRemote))
+            {
+                ReportError("同期できるクリップボード項目がないか、接続先で転送が許可されていません。");
+                return;
+            }
+            if (IsClipboardTarget(view))
+                ReportError("クリップボードを同期しました。", error: false);
+        }
+        catch (Exception ex) when (Expected(ex) || ex is ExternalException or ArgumentException)
+        {
+            if (IsClipboardTarget(view))
+                ReportError($"クリップボードを同期できません。{ex.Message}");
+        }
+    }
+
+    internal static ClipboardMode ResolveClipboardMode(ClipboardMode global, bool? automatic) => (global, automatic) switch
+    {
+        (ClipboardMode.Off, _) => ClipboardMode.Off,
+        (ClipboardMode.AutomaticText, false) => ClipboardMode.ManualText,
+        (_, false) => ClipboardMode.Manual,
+        (ClipboardMode.Manual, true) => ClipboardMode.AutomaticText,
+        _ => global
+    };
+
+    private ClipboardMode PreferredClipboardMode => ResolveClipboardMode(_preferences().Clipboard, _clipboardOverride);
+
+    private static bool IsAutomatic(ClipboardMode mode) => mode is ClipboardMode.AutomaticText or ClipboardMode.AutomaticAll;
+
+    private void ToggleClipboard()
+    {
+        if (!_clipboardToggle.Enabled)
+            return;
+        ClipboardMode current = _view?.ClipboardMode ?? PreferredClipboardMode;
+        bool automatic = !IsAutomatic(current);
+        ClipboardMode selected = ResolveClipboardMode(_preferences().Clipboard, automatic);
+        bool SaveChoice()
+        {
+            if (_saveClipboardOverride?.Invoke(ProfileId, automatic) == false)
+            {
+                ReportError("接続先のクリップボード設定を保存できませんでした。");
+                return false;
+            }
+            _clipboardOverride = automatic;
+            return true;
+        }
+        if (HasConnection)
+            Reconnect(new SettingsRequest(CurrentOptions, false), SaveChoice,
+                $"クリップボード　{DescribeClipboardMode(current)} → {DescribeClipboardMode(selected)}");
+        else if (SaveChoice())
+            UpdateClipboardTools(busy: false);
+    }
+
+    private static string DescribeClipboardMode(ClipboardMode mode) => mode switch
+    {
+        ClipboardMode.AutomaticText => "常時双方向同期（テキストのみ）",
+        ClipboardMode.AutomaticAll => "常時双方向同期（テキスト・画像・ファイル）",
+        ClipboardMode.ManualText => "ボタンで同期（テキストのみ）",
+        ClipboardMode.Manual => "ボタンで同期",
+        _ => "同期しない"
+    };
+
+    private void UpdateClipboardTools(bool busy)
+    {
+        ClipboardMode mode = _view?.ClipboardMode ?? PreferredClipboardMode;
+        _clipboardToggle.SetToggle(IsAutomatic(mode));
+        _clipboardToggle.Enabled = !busy && mode != ClipboardMode.Off;
+        _clipboardSend.Visible = _clipboardReceive.Visible = mode is ClipboardMode.Manual or ClipboardMode.ManualText;
+        _clipboardSend.Enabled = _clipboardReceive.Enabled = !busy && CanTransferClipboard;
+    }
+
+    private bool IsClipboardTarget(RdpView view) =>
+        HasConnection && _view == view && _presentation.Visible && _isClipboardTarget?.Invoke(this) != false;
+
+    private async Task SyncTextClipboardAsync()
+    {
+        if (_view is not { ClipboardMode: ClipboardMode.AutomaticText } view || !IsClipboardTarget(view))
+        {
+            _textClipboard.Reset();
+            return;
+        }
+        try
+        {
+            await _textClipboard.TickAsync(view, () => IsClipboardTarget(view));
+        }
+        catch (Exception ex) when (Expected(ex) || ex is ExternalException or ArgumentException)
+        {
+            if (IsClipboardTarget(view))
+                ReportError($"テキストを同期できません。{ex.Message}");
+        }
+    }
+
+    private async Task SaveScreenshotAsync()
+    {
+        if (!HasConnection || _view is not RdpView view || _takingScreenshot)
+            return;
+        try
+        {
+            _takingScreenshot = true;
+            _hint.Hide(_captureButton);
+            _captureButton.Enabled = false;
+            if (_fullScreen)
+                _fullScreenBar.SetCapturing(true);
+            LayoutDesktop();
+            await Task.Delay(180);
+            if (view == _view && HasConnection)
+            {
+                using Bitmap image = SessionCapture.Capture(view);
+                Clipboard.SetImage(image);
+                try
+                {
+                    if (_screenshots?.Folder() is { Length: > 0 } folder)
+                        SessionCapture.SavePng(image, _profile.Name, folder);
+                }
+                catch (Exception ex) when (Expected(ex) || ex is IOException or ExternalException)
+                {
+                    ReportError($"クリップボードにコピーしました。PNGを保存できません。{ex.Message}");
+                    return;
+                }
+                ReportError("");
+                if (_captureButton.Visible)
+                    _hint.Show("クリップボードにコピーしました。", _captureButton, _captureButton.Width / 2, _captureButton.Height, 1800);
+            }
+        }
+        catch (Exception ex) when (Expected(ex) || ex is IOException or ExternalException)
+        {
+            if (!IsDisposed)
+                ReportError($"スクリーンショットを保存できません。{ex.Message}");
+        }
+        finally
+        {
+            _takingScreenshot = false;
+            if (!IsDisposed)
+            {
+                LayoutDesktop();
+                _fullScreenBar.SetCapturing(false);
+                _captureButton.Enabled = HasConnection;
+            }
+        }
+    }
+
+    private void AddShortcut(string name, RemoteShortcut shortcut)
+    {
+        _keyMenu.Items.Add($"{name}を送信", null, (_, _) =>
+        {
+            if (!HasConnection || !_keyButton.Enabled || _view is not RdpView view || _presentation.FindForm() is not Form host)
+                return;
+            // ToolStrip restores focus when its popup closes. Give the RDP control focus afterwards.
+            host.BeginInvoke(() =>
+            {
+                if (view != _view || !HasConnection || !_keyButton.Enabled || NativeInput.GetForegroundWindow() != host.Handle)
+                    return;
+                try
+                {
+                    view.Focus();
+                    view.SendShortcut(shortcut, host.Handle);
+                    ReportError("");
+                }
+                catch (Exception ex) when (Expected(ex))
+                {
+                    ReportError($"{name}を送信できません。{ex.Message}");
+                }
+            });
+        });
+    }
+}

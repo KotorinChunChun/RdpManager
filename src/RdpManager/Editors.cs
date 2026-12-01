@@ -63,6 +63,8 @@ internal abstract class EditorForm : Form
 
     protected abstract void ReadValues();
 
+    protected void ShowError(string message) => _error.Text = message;
+
     private void Apply(object? sender, EventArgs e)
     {
         try
@@ -72,7 +74,7 @@ internal abstract class EditorForm : Form
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or ArgumentException or UnauthorizedAccessException)
         {
-            _error.Text = ex.Message;
+            ShowError(ex.Message);
         }
     }
 }
@@ -221,6 +223,8 @@ internal sealed record SessionDisplaySettings(bool Shrink, bool Enlarge, bool Sh
 internal sealed class SessionOptionsEditor : EditorForm
 {
     private readonly OptionsFields _fields;
+    private readonly ResolutionPresetStore? _resolutions;
+    private readonly CheckBox _addResolution = new() { Text = "解像度の候補に追加する", AutoSize = true };
     private readonly CheckBox _save = new() { Text = "有効にすると次回もこの設定で接続します", AutoSize = true };
     private readonly CheckBox _shrink = new() { Text = "縮小表示", AutoSize = true };
     private readonly CheckBox _enlarge = new() { Text = "拡大表示", AutoSize = true };
@@ -235,13 +239,16 @@ internal sealed class SessionOptionsEditor : EditorForm
     internal SessionDisplaySettings Display => new(_shrink.Checked, _enlarge.Checked, _shortcuts.Checked, _releaseFocus.Checked);
 
     internal SessionOptionsEditor(string target, SessionOptions options, Func<Task<RemoteAudioSnapshot>>? loadRemoteOutput = null,
-        SessionDisplaySettings? display = null, ScreenshotPreferences? screenshots = null)
+        SessionDisplaySettings? display = null, ScreenshotPreferences? screenshots = null, ResolutionPresetStore? resolutions = null)
         : base("現在の接続設定", "適用")
     {
         Result = options;
+        _resolutions = resolutions;
         _fields = new OptionsFields(options, loadRemoteOutput);
         AddField("変更する接続", new Label { Text = target, AutoSize = true, MaximumSize = new Size(430, 0) });
         AddField("解像度", _fields.SizeInput);
+        if (_resolutions is not null)
+            AddField("", _addResolution);
         AddField("マイク", _fields.Input);
         AddField("スピーカー", _fields.Output);
         AddField("接続先の再生機器", _fields.RemoteOutput.Control);
@@ -270,8 +277,11 @@ internal sealed class SessionOptionsEditor : EditorForm
 
     protected override void ReadValues()
     {
-        Result = _fields.Read();
         _fields.CheckAvailable();
+        SessionOptions options = _fields.Read();
+        if (_addResolution.Checked)
+            _resolutions?.Add(new ResolutionPreset(options.Width, options.Height));
+        Result = options;
     }
 }
 

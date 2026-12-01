@@ -10,9 +10,13 @@ internal static class Ui
     internal static readonly Color Sidebar = Color.FromArgb(24, 42, 76);
     internal static readonly Color SidebarInk = Color.FromArgb(224, 234, 250);
     internal static readonly Font Body = new("Yu Gothic UI", 10.5f);
+    internal static readonly Font CompactBody = new("Yu Gothic UI", 9f);
     internal static readonly Font Bold = new("Yu Gothic UI", 10.5f, FontStyle.Bold);
     internal static readonly Font Heading = new("Yu Gothic UI", 17, FontStyle.Bold);
     internal static readonly Icon AppIcon = LoadAppIcon();
+
+    internal static Color DesktopBackground(int? rgb) =>
+        rgb is int value ? Color.FromArgb(unchecked((int)0xFF000000) | value) : Sidebar;
 
     private static Icon LoadAppIcon()
     {
@@ -79,7 +83,7 @@ internal static class Ui
 
 internal sealed class NoticeDialog : Form
 {
-    internal NoticeDialog(string message, bool confirm = false, string confirmText = "続ける")
+    internal NoticeDialog(string message, bool confirm = false, string confirmText = "続ける", Rectangle? workingArea = null)
     {
         Text = WindowTitle.Create("確認");
         StartPosition = FormStartPosition.CenterParent;
@@ -93,13 +97,36 @@ internal sealed class NoticeDialog : Form
         MaximizeBox = false;
         var content = Ui.Vertical(SizeType.Percent, SizeType.AutoSize);
         content.Padding = new Padding(16);
-        var label = new Label { Text = message, Dock = DockStyle.Fill };
+        var label = new Label { Text = message, Dock = DockStyle.Fill, UseMnemonic = false };
         var ok = Ui.Button(confirm ? confirmText : "閉じる", primary: true);
         ok.DialogResult = DialogResult.OK;
         var cancel = Ui.Button("キャンセル");
         cancel.DialogResult = DialogResult.Cancel;
-        content.Controls.Add(label, 0, 0);
         content.Controls.Add(confirm ? Ui.Row(ok, cancel) : Ui.Row(ok), 0, 1);
+        if (workingArea is Rectangle area)
+        {
+            int width = Math.Clamp(area.Width - 48, 400, 560);
+            int chrome = content.Padding.Vertical + ok.GetPreferredSize(Size.Empty).Height + 8;
+            int available = Math.Max(120, area.Height - chrome - 70);
+            int textWidth = width - content.Padding.Horizontal;
+            int height = MeasureMessage(textWidth);
+            ClientSize = new Size(width, Math.Max(168, Math.Min(height, available) + chrome));
+            if (height > available)
+            {
+                var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
+                label.Dock = DockStyle.Top;
+                label.Height = MeasureMessage(textWidth - SystemInformation.VerticalScrollBarWidth);
+                scroll.Controls.Add(label);
+                content.Controls.Add(scroll, 0, 0);
+            }
+            else
+                content.Controls.Add(label, 0, 0);
+
+            int MeasureMessage(int columns) => TextRenderer.MeasureText(message, label.Font,
+                new Size(columns, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+        }
+        else
+            content.Controls.Add(label, 0, 0);
         Controls.Add(content);
         AcceptButton = ok;
         CancelButton = confirm ? cancel : ok;
@@ -113,15 +140,17 @@ internal sealed class NoticeDialog : Form
 
     internal static bool ConfirmDisconnect(IWin32Window owner, string name)
     {
-        using var dialog = new NoticeDialog($"接続先「{name}」を切断しますか？", true, "切断");
-        dialog.AcceptButton = dialog.CancelButton;
-        dialog.ActiveControl = (Control?)dialog.CancelButton;
+        using var dialog = new NoticeDialog($"接続先「{name}」を切断しますか？\nシャットダウンはされません。", true, "切断");
+        dialog.ActiveControl = (Control?)dialog.AcceptButton;
         return dialog.ShowDialog(owner) == DialogResult.OK;
     }
 
-    internal static bool ConfirmReconnect(IWin32Window owner, string name)
+    internal static bool ConfirmReconnect(IWin32Window owner, string name, string? operation = null)
     {
-        using var dialog = new NoticeDialog($"{name}\n現在の接続を切断して再接続しますか？", true, "再接続");
+        string question = "現在の接続をいったん切断して再接続しますか？";
+        string message = operation is null ? $"接続先「{name}」\n\n{question}" :
+            $"接続先「{name}」\n\n{operation}\n\n{question}";
+        using var dialog = new NoticeDialog(message, true, "再接続", Screen.FromHandle(owner.Handle).WorkingArea);
         dialog.AcceptButton = dialog.CancelButton;
         dialog.ActiveControl = (Control?)dialog.CancelButton;
         return dialog.ShowDialog(owner) == DialogResult.OK;

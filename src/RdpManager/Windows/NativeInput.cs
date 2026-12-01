@@ -2,13 +2,15 @@ using System.Runtime.InteropServices;
 
 namespace RdpManager.Windows;
 
-internal sealed class FocusReleaseShortcut(Func<SessionWindow?> remoteWithFocus, Control dispatch) : IDisposable
+internal sealed class FocusReleaseShortcut(Func<SessionWindow?> remoteWithFocus, Control dispatch,
+    Func<Form?> foregroundFullScreen, Action<Form> leaveFullScreen) : IDisposable
 {
     private const int LowLevelKeyboardHook = 13;
     private readonly AltCtrlGesture _gesture = new();
     private SessionWindow? _session;
     private NativeInput.HookProcedure? _callback;
     private nint _hook;
+    private bool _fullScreenKeyDown;
 
     internal void Refresh()
     {
@@ -22,6 +24,28 @@ internal sealed class FocusReleaseShortcut(Func<SessionWindow?> remoteWithFocus,
     {
         if (code == 0)
         {
+            var key = (Keys)Marshal.ReadInt32(data);
+            bool released = message is 0x0101 or 0x0105;
+            if (key == Keys.F10)
+            {
+                if (_fullScreenKeyDown)
+                {
+                    _fullScreenKeyDown = !released;
+                    return 1;
+                }
+                if (!released && NativeInput.IsControlAltPressed() && !dispatch.IsDisposed &&
+                    foregroundFullScreen() is { } window)
+                {
+                    _fullScreenKeyDown = true;
+                    _gesture.Reset();
+                    dispatch.BeginInvoke(() =>
+                    {
+                        if (foregroundFullScreen() == window)
+                            leaveFullScreen(window);
+                    });
+                    return 1;
+                }
+            }
             SessionWindow? session = remoteWithFocus();
             if (session != _session)
             {
@@ -30,8 +54,6 @@ internal sealed class FocusReleaseShortcut(Func<SessionWindow?> remoteWithFocus,
             }
             if (session is not null)
             {
-                var key = (Keys)Marshal.ReadInt32(data);
-                bool released = message is 0x0101 or 0x0105;
                 if (_gesture.Observe(key, released, NativeInput.HasOtherModifier()) && !dispatch.IsDisposed)
                 {
                     dispatch.BeginInvoke(() =>
@@ -51,6 +73,7 @@ internal sealed class FocusReleaseShortcut(Func<SessionWindow?> remoteWithFocus,
             NativeInput.UnhookWindowsHookEx(_hook);
         _hook = 0;
         _session = null;
+        _fullScreenKeyDown = false;
         _gesture.Reset();
     }
 }
@@ -122,6 +145,9 @@ internal static class NativeInput
     internal static bool HasOtherModifier() =>
         GetAsyncKeyState((int)Keys.ShiftKey) < 0 || GetAsyncKeyState((int)Keys.LWin) < 0 ||
         GetAsyncKeyState((int)Keys.RWin) < 0;
+
+    internal static bool IsControlAltPressed() =>
+        GetAsyncKeyState((int)Keys.ControlKey) < 0 && GetAsyncKeyState((int)Keys.Menu) < 0 && !HasOtherModifier();
 
     internal static void PostChord(nint focusedWindow, ReadOnlySpan<KeyboardScan> chord)
     {

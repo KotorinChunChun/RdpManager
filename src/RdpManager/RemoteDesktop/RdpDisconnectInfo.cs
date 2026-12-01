@@ -2,13 +2,22 @@ namespace RdpManager.RemoteDesktop;
 
 internal sealed record RdpDisconnectInfo(int Reason, int Extended, string? Description)
 {
+    // ERRINFO_SERVER_REBOOT from the server's Set Error Info PDU.
+    internal bool IsServerReboot => Extended == 0x1a;
+    internal bool IsUserDisconnect => Extended is 11 or 12 || Extended == 0 && Reason is 1 or 2;
     internal bool Retryable => Extended == 0 && Reason is 264 or 516 or 772 or 1028 or 1796 or 2308;
 
     internal string Detail
     {
         get
         {
-            string category = Reason switch
+            if (IsUserDisconnect)
+            {
+                string label = Extended == 12 ? "接続先からサインアウト" :
+                    Extended == 0 && Reason == 1 ? "手元から切断" : "接続先で切断";
+                return $"{label}（RDP {Reason}/{Extended}）";
+            }
+            string category = IsServerReboot ? "接続先が再起動中" : Reason switch
             {
                 1 => "手元から切断",
                 2 or 3 => "接続先で切断",

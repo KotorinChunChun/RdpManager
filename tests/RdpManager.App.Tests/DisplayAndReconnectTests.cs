@@ -5,6 +5,107 @@ using RdpManager.RemoteDesktop;
 
 internal static partial class Program
 {
+    private static void VerifyUserDisconnectIsNotFailure(MainForm manager)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var show = typeof(MainForm).GetMethod("ShowManaged", flags)!;
+        var disconnect = typeof(SessionWindow).GetMethod("Disconnected", flags)!;
+        var loginState = typeof(SessionWindow).GetProperty(nameof(SessionWindow.HasConnection), flags)!;
+        var active = (Dictionary<Guid, SessionWindow>)typeof(MainForm).GetField("_active", flags)!.GetValue(manager)!;
+        var history = (ConnectionHistoryStore)typeof(MainForm).GetField("_history", flags)!.GetValue(manager)!;
+        var notice = ControlOf<Label>(manager, label => label.AccessibleName == "失敗通知");
+        foreach (var (code, expected) in new[] { (11, "接続先で切断"), (12, "接続先からサインアウト"), (5, "") })
+        {
+            var profile = new Profile { Name = "切断の試験", Host = "fixture.invalid" };
+            show.Invoke(manager, [profile, profile.Options, false]);
+            using SessionWindow window = active[profile.Id];
+            typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(window, true);
+            loginState.SetValue(window, true);
+            disconnect.Invoke(window, [new RdpDisconnectInfo(2, code, "内部エラーが発生しました。")]);
+            Require(window.IsDisposed && !active.ContainsKey(profile.Id), "A completed disconnect left its tab open.");
+            if (expected.Length > 0)
+            {
+                Require(!notice.Visible && history.ForProfile(profile.Id).Single().Detail == $"{expected}（RDP 2/{code}）",
+                    "A normal disconnect showed a failure or its history was misleading.");
+            }
+            else
+            {
+                Require(notice.Visible, "An unexpected server disconnect was silently discarded.");
+                ButtonNamed(manager, "通知を閉じる").PerformClick();
+            }
+        }
+    }
+
+    private static void VerifyServerRestartTab(MainForm manager)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var profile = new Profile { Name = "再起動の試験", Host = "fixture.invalid" };
+        var active = (Dictionary<Guid, SessionWindow>)typeof(MainForm).GetField("_active", flags)!.GetValue(manager)!;
+        var pages = (Dictionary<SessionWindow, TabPage>)typeof(MainForm).GetField("_pages", flags)!.GetValue(manager)!;
+        typeof(MainForm).GetMethod("ShowManaged", flags)!.Invoke(manager, [profile, profile.Options, false]);
+        using SessionWindow window = active[profile.Id];
+        typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(window, true);
+        var connection = typeof(SessionWindow).GetProperty(nameof(SessionWindow.HasConnection), flags)!;
+        var disconnect = typeof(SessionWindow).GetMethod("Disconnected", flags)!;
+        var deadline = typeof(SessionWindow).GetField("_restartDeadline", flags)!;
+        var preferences = typeof(MainForm).GetField("_global", flags)!;
+        var oldPreferences = (GlobalPreferences)preferences.GetValue(manager)!;
+        var reboot = new RdpDisconnectInfo(3, 0x1a, null);
+        try
+        {
+            preferences.SetValue(manager, oldPreferences with { AutoReconnect = false });
+            connection.SetValue(window, true);
+            long observedAt = Environment.TickCount64;
+            disconnect.Invoke(window, [reboot]);
+            long expiresAt = (long)deadline.GetValue(window)!;
+            TabPage page = pages[window];
+            var tabs = (TabControl)page.Parent!;
+            Require(expiresAt >= observedAt + 300000 && expiresAt <= Environment.TickCount64 + 300000 &&
+                window.IsRestarting && page.Text == $"{profile.Name}（再起動中…）",
+                "The reboot signal did not start a five-minute wait in the existing tab.");
+            using (var image = new Bitmap(200, 32))
+            using (var graphics = Graphics.FromImage(image))
+            {
+                var draw = typeof(MainForm).GetMethod("DrawSessionTab", BindingFlags.Static | BindingFlags.NonPublic)!;
+                var bounds = new Rectangle(Point.Empty, image.Size);
+                draw.Invoke(null, [tabs, new DrawItemEventArgs(graphics, tabs.Font, bounds, tabs.TabPages.IndexOf(page),
+                    DrawItemState.Selected)]);
+                Require(tabs.DrawMode == TabDrawMode.OwnerDrawFixed && image.GetPixel(4, 4).ToArgb() == Color.FromArgb(255, 206, 108).ToArgb(),
+                    "The restarting tab is not drawn in the waiting color.");
+            }
+            disconnect.Invoke(window, [new RdpDisconnectInfo(516, 0, null)]);
+            Require((long)deadline.GetValue(window)! == expiresAt && pages[window] == page && !window.IsDisposed,
+                "A connection failure during reboot replaced the tab or extended the deadline.");
+            disconnect.Invoke(window, [reboot]);
+            Require((long)deadline.GetValue(window)! == expiresAt, "Repeated reboot notifications extended the wait.");
+            typeof(SessionWindow).GetMethod("LoginCompleted", flags)!.Invoke(window, null);
+            Require(!window.IsRestarting && pages[window] == page && page.Text == profile.Name,
+                "Successful login did not restore the same tab.");
+            using (var image = new Bitmap(200, 32))
+            using (var graphics = Graphics.FromImage(image))
+            {
+                var bounds = new Rectangle(Point.Empty, image.Size);
+                typeof(MainForm).GetMethod("DrawSessionTab", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null,
+                    [tabs, new DrawItemEventArgs(graphics, tabs.Font, bounds, tabs.TabPages.IndexOf(page),
+                        DrawItemState.Selected, Color.White, Color.White)]);
+                Require(image.GetPixel(4, 4).ToArgb() == Color.FromArgb(218, 231, 255).ToArgb() &&
+                    Enumerable.Range(30, 140).Any(x => Enumerable.Range(5, 22).Any(y => image.GetPixel(x, y).R < 75)),
+                    "The selected tab does not render a contrasting background and readable text.");
+            }
+            disconnect.Invoke(window, [reboot]);
+            deadline.SetValue(window, Environment.TickCount64 - 1);
+            typeof(SessionWindow).GetMethod("TickNetworkRetry", flags)!.Invoke(window, null);
+            Require(window.IsDisposed && !pages.ContainsKey(window) && !active.ContainsKey(profile.Id),
+                "The expired reboot tab was not removed.");
+        }
+        finally
+        {
+            if (!window.IsDisposed)
+                window.DisconnectAndClose();
+            preferences.SetValue(manager, oldPreferences);
+        }
+    }
+
     private static void VerifyDisplayTogglesAndReconnect()
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -28,8 +129,9 @@ internal static partial class Program
         disconnected.Invoke(window, [new RdpDisconnectInfo(1028, 0, null)]);
         Require(timer.Enabled && window.Status == "自動再接続待ち" && !window.IsDisposed && events.Contains("切断"),
             "The established tab was not retained during network loss.");
-        window.DisconnectAndClose();
-        Require(!timer.Enabled && events.Contains("自動再接続を中止"), "Manual disconnect did not cancel retries.");
+        ButtonNamed(window, SessionWindow.StopReconnectCommand).PerformClick();
+        Require(window.IsDisposed && !timer.Enabled && events.Contains("自動再接続を中止"),
+            "The session toolbar did not cancel the pending retry.");
 
         using var failed = NewWindow();
         connected.SetValue(failed, true);
@@ -44,6 +146,55 @@ internal static partial class Program
             typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(window, true);
             window.Show();
             return window;
+        }
+    }
+
+    private static void VerifyStopReconnectFromManager(MainForm manager)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var profiles = (List<Profile>)typeof(MainForm).GetField("_profiles", flags)!.GetValue(manager)!;
+        Profile profile = profiles[0];
+        var active = (Dictionary<Guid, SessionWindow>)typeof(MainForm).GetField("_active", flags)!.GetValue(manager)!;
+        var pages = (Dictionary<SessionWindow, TabPage>)typeof(MainForm).GetField("_pages", flags)!.GetValue(manager)!;
+        var sidebar = ControlOf<SplitContainer>(manager, control => control.AccessibleName == "左ペインの幅").Panel1;
+        var show = typeof(MainForm).GetMethod("ShowManaged", flags)!;
+        var connected = typeof(SessionWindow).GetProperty(nameof(SessionWindow.HasConnection), flags)!;
+        var disconnected = typeof(SessionWindow).GetMethod("Disconnected", flags)!;
+        show.Invoke(manager, [profile, profile.Options, false]);
+        using SessionWindow window = active[profile.Id];
+        try
+        {
+            typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(window, true);
+            connected.SetValue(window, true);
+            typeof(MainForm).GetMethod("SeparateSession", flags)!.Invoke(manager, [window, null]);
+            ButtonNamed(window, "メインウィンドウに格納").PerformClick();
+            Require(window.IsInMainWindow && window.HasConnection && pages.ContainsKey(window),
+                "Storing a detached connection in the main window lost its session.");
+            disconnected.Invoke(window, [new RdpDisconnectInfo(1028, 0, null)]);
+            Require(pages[window].Text.EndsWith("（再接続待ち…）", StringComparison.Ordinal) &&
+                ButtonNamed(sidebar, SessionWindow.StopReconnectCommand).Enabled && !ButtonNamed(sidebar, "再接続").Enabled,
+                "The tab and sidebar do not identify the pending retry.");
+            SelectView(manager, "リスト");
+            Require(ButtonNamed(sidebar, SessionWindow.StopReconnectCommand).Enabled, "The list does not offer retry cancellation.");
+            SelectView(manager, "サムネ");
+            Require(ButtonNamed(sidebar, SessionWindow.StopReconnectCommand).Enabled, "The thumbnail view does not offer retry cancellation.");
+            var board = ControlOf<TileBoard>(manager);
+            typeof(MainForm).GetMethod("ShowEntryMenu", flags)!.Invoke(manager,
+                [board.Selection, board, board.PointToScreen(new Point(10, 10))]);
+            var menu = (ContextMenuStrip)typeof(MainForm).GetField("_tileMenu", flags)!.GetValue(manager)!;
+            Require(menu.Items.OfType<ToolStripMenuItem>().Any(item => item.Text == SessionWindow.StopReconnectCommand) &&
+                !menu.Items.OfType<ToolStripMenuItem>().Any(item => item.Text is "再接続" or "切断"),
+                "The context menu offers the wrong actions during automatic reconnect.");
+            menu.Close();
+            ButtonNamed(sidebar, SessionWindow.StopReconnectCommand).PerformClick();
+            Require(window.IsDisposed && !active.ContainsKey(profile.Id) && !pages.ContainsKey(window) &&
+                ButtonNamed(sidebar, "接続").Enabled, "Stopping the retry did not free the tab and restore Connect.");
+        }
+        finally
+        {
+            if (!window.IsDisposed)
+                window.DisconnectAndClose();
+            SelectView(manager, "リスト");
         }
     }
 }

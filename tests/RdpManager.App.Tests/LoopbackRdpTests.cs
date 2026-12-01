@@ -40,6 +40,8 @@ internal static class LoopbackRdpTests
             if (successfulLogins != 0)
                 throw new InvalidOperationException("A closed socket was reported as authenticated.");
             Console.WriteLine("PASS Retry started a second connection to the same loopback listener");
+            VerifyStopActiveReconnect(window, listener);
+            Console.WriteLine("PASS Stopping automatic reconnect closes its in-flight TCP transport");
             VerifyDefaultTab(listener, profile);
             Console.WriteLine("PASS Moving a connection to another window preserves the live ActiveX control and TCP transport");
             return 0;
@@ -48,6 +50,51 @@ internal static class LoopbackRdpTests
         {
             Console.Error.WriteLine(exception);
             return 1;
+        }
+    }
+
+    private static void VerifyStopActiveReconnect(SessionWindow window, TcpListener listener)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(SessionWindow).GetProperty(nameof(SessionWindow.HasConnection), flags)!.SetValue(window, true);
+        typeof(SessionWindow).GetMethod("Disconnected", flags)!.Invoke(window, [new RdpDisconnectInfo(1028, 0, null)]);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var accepted = listener.AcceptTcpClientAsync(timeout.Token).AsTask();
+        typeof(SessionWindow).GetField("_retryAt", flags)!.SetValue(window, Environment.TickCount64);
+        typeof(SessionWindow).GetMethod("TickNetworkRetry", flags)!.Invoke(window, null);
+        PumpUntil(accepted, timeout.Token);
+        using TcpClient transport = accepted.GetAwaiter().GetResult();
+        if (window.Status != "自動再接続中")
+            throw new InvalidOperationException("The retry is not in flight.");
+        Descendants(window).OfType<Button>().Single(button => button.AccessibleName == SessionWindow.StopReconnectCommand).PerformClick();
+        var closed = ReadUntilClosed(transport, timeout.Token);
+        PumpUntil(closed, timeout.Token);
+        closed.GetAwaiter().GetResult();
+        if (!window.IsDisposed || listener.Pending())
+            throw new InvalidOperationException("Stopping the retry left a session or another transport.");
+    }
+
+    private static void PumpUntil(Task task, CancellationToken cancellationToken)
+    {
+        while (!task.IsCompleted && !cancellationToken.IsCancellationRequested)
+        {
+            Application.DoEvents();
+            Thread.Sleep(15);
+        }
+    }
+
+    private static async Task ReadUntilClosed(TcpClient client, CancellationToken cancellationToken)
+    {
+        var buffer = new byte[4096];
+        try
+        {
+            while (await client.GetStream().ReadAsync(buffer, cancellationToken).ConfigureAwait(false) != 0)
+            {
+            }
+        }
+        catch (IOException ex) when (ex.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset })
+        {
+            // Closing during negotiation can reset the TCP transport.
         }
     }
 
@@ -86,11 +133,7 @@ internal static class LoopbackRdpTests
                 !groups.Visible || groups.AccessibleName != "グループ")
                 throw new InvalidOperationException("The catalog did not open the connection in the selected tab view.");
 
-            while (!accepted.IsCompleted && !timeout.IsCancellationRequested)
-            {
-                Application.DoEvents();
-                Thread.Sleep(15);
-            }
+            PumpUntil(accepted, timeout.Token);
             using TcpClient transport = accepted.GetAwaiter().GetResult();
             TabPage page = tabs.SelectedTab!;
             RdpView view = Descendants(page).OfType<RdpView>().Single();
@@ -105,7 +148,8 @@ internal static class LoopbackRdpTests
                 !panes.RightTabs.Visible || !tabs.Visible || panes.RightTabs.SelectedTab != page ||
                 view.Handle != handle || listener.Pending())
                 throw new InvalidOperationException("Splitting the tab replaced its ActiveX control or started another connection.");
-            typeof(MainForm).GetMethod("HideSession", privateInstance)!.Invoke(manager, [second]);
+            second.DisconnectAndClose();
+            typeof(MainForm).GetMethod("RemoveTab", privateInstance)!.Invoke(manager, [second]);
             move.Invoke(manager, [window, tabs, null]);
             var menuField = typeof(MainForm).GetField("_tileMenu", privateInstance)!;
             window.DockGrip.PerformClick();

@@ -1,3 +1,4 @@
+using System.Globalization;
 using RdpManager.Core;
 
 namespace RdpManager;
@@ -45,6 +46,19 @@ internal sealed class StorageInfoDialog : Form
 
 internal sealed class GlobalSettingsEditor : EditorForm
 {
+    private static readonly (string Name, int? Rgb)[] BackgroundChoices =
+    [
+        ("濃紺（標準）", null),
+        ("黒", 0x000000),
+        ("濃いグレー", 0x282828),
+        ("グレー", 0x707070),
+        ("白", 0xFFFFFF)
+    ];
+    private readonly ComboBox _background = new() { Width = 152, AccessibleName = "接続画面の余白色" };
+    private readonly Panel _backgroundPreview = new()
+    {
+        Size = new Size(36, 24), BorderStyle = BorderStyle.FixedSingle, AccessibleName = "余白色のプレビュー"
+    };
     private readonly ComboBox _clipboard = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly CheckBox _fullScreen = new() { AutoSize = true, Text = "独立ウィンドウを最大化したら全画面にする" };
     private readonly CheckBox _reconnect = new() { AutoSize = true, Text = "一時的な通信断から自動で再接続する" };
@@ -53,7 +67,9 @@ internal sealed class GlobalSettingsEditor : EditorForm
     private readonly GlobalPreferenceStore _store;
     internal GlobalPreferences Settings { get; private set; }
 
-    internal GlobalSettingsEditor(GlobalPreferenceStore store, GlobalPreferences settings) : base("アプリ共通設定")
+    internal GlobalSettingsEditor(GlobalPreferenceStore store, GlobalPreferences settings, string? loadFailure = null,
+        ResolutionPresetStore? resolutions = null, Action? resolutionsSaved = null)
+        : base("アプリ共通設定")
     {
         _store = store;
         Settings = settings;
@@ -63,12 +79,20 @@ internal sealed class GlobalSettingsEditor : EditorForm
         _fullScreen.Checked = settings.FullScreenOnMaximize;
         _reconnect.Checked = settings.AutoReconnect;
         _confirmReconnect.Checked = settings.ConfirmReconnect;
+        if (loadFailure is not null)
+            AddField("読み込み失敗", new TextBox
+            {
+                Text = loadFailure.Replace("\n", Environment.NewLine), Multiline = true, ReadOnly = true, Height = 88,
+                ScrollBars = ScrollBars.Vertical, AccessibleName = "アプリ共通設定の読み込み失敗の詳細"
+            });
         AddField("新規接続先", Ui.Button("初期値を編集", (_, _) =>
         {
             using var editor = new NewConnectionDefaultsEditor(_newConnectionOptions ?? SessionOptions.Default);
             if (editor.ShowDialog(this) == DialogResult.OK)
                 _newConnectionOptions = editor.Options;
         }));
+        if (resolutions is not null)
+            AddField("解像度の候補", Ui.Button("候補を編集", (_, _) => EditResolutions(resolutions, resolutionsSaved)));
         AddField("クリップボード", _clipboard);
         AddField("", new Label
         {
@@ -78,14 +102,58 @@ internal sealed class GlobalSettingsEditor : EditorForm
         AddField("最大化時の動作", _fullScreen);
         AddField("通信断", _reconnect);
         AddField("再接続の確認", _confirmReconnect);
+        _background.Items.AddRange(BackgroundChoices.Select(choice => choice.Name).ToArray());
+        _background.TextChanged += (_, _) => _backgroundPreview.BackColor = TryReadBackground(out int? rgb)
+            ? Ui.DesktopBackground(rgb) : SystemColors.Control;
+        _background.Text = BackgroundChoices.FirstOrDefault(choice => choice.Rgb == settings.DesktopBackgroundRgb).Name ??
+            $"#{settings.DesktopBackgroundRgb:X6}";
+        AddField("接続画面の余白色", Ui.Row(_background, _backgroundPreview, Ui.Label("#RRGGBB も指定可")));
+    }
+
+    private void EditResolutions(ResolutionPresetStore store, Action? saved)
+    {
+        try
+        {
+            using var editor = new ResolutionPresetsEditor(store, store.List());
+            if (editor.ShowDialog(this) == DialogResult.OK)
+                saved?.Invoke();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            using var notice = new NoticeDialog($"解像度の候補を読み込めません。\n{store.FilePath}\n{ex.Message}");
+            notice.ShowDialog(this);
+        }
     }
 
     protected override void ReadValues()
     {
+        if (!TryReadBackground(out int? rgb))
+            throw new InvalidDataException("余白色は一覧から選ぶか、#RRGGBB の形式で指定してください。");
         var settings = new GlobalPreferences((ClipboardMode)_clipboard.SelectedIndex, _fullScreen.Checked, _reconnect.Checked,
-            _confirmReconnect.Checked, _newConnectionOptions);
+            _confirmReconnect.Checked, _newConnectionOptions, rgb);
         _store.Save(settings);
         Settings = settings;
+    }
+
+    private bool TryReadBackground(out int? rgb)
+    {
+        string text = _background.Text.Trim();
+        foreach (var choice in BackgroundChoices)
+        {
+            if (choice.Name == text)
+            {
+                rgb = choice.Rgb;
+                return true;
+            }
+        }
+        if (text.Length == 7 && text[0] == '#' &&
+            int.TryParse(text.AsSpan(1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out int value))
+        {
+            rgb = value;
+            return true;
+        }
+        rgb = null;
+        return false;
     }
 }
 

@@ -1,12 +1,15 @@
 using System.Drawing.Drawing2D;
+using RdpManager.Windows;
 
 namespace RdpManager;
 
 internal sealed class FullScreenBar : IDisposable
 {
+    private const int TransitionDelayMilliseconds = 500;
     private readonly Control _presentation;
     private readonly Control _toolbar;
     private readonly Func<bool> _popupOpen;
+    private readonly Func<int> _minimumToolbarWidth;
     private readonly Panel _bar = new() { Visible = false, BackColor = Ui.Canvas };
     private readonly Panel _middle = new();
     private readonly PinButton _pin = new();
@@ -18,7 +21,7 @@ internal sealed class FullScreenBar : IDisposable
     };
     private readonly Button? _exit;
     private readonly ToolTip _hint = new();
-    private readonly System.Windows.Forms.Timer _clock = new() { Interval = 40 };
+    private readonly System.Windows.Forms.Timer _clock = new() { Interval = 20 };
     private Point? _press;
     private int _pressLeft;
     private bool _dragged;
@@ -27,16 +30,21 @@ internal sealed class FullScreenBar : IDisposable
     private long? _outsideSince;
     private bool _expanded;
     private bool _positioning;
+    private int _desktopTopMargin;
+    private bool _automaticallyVisible;
+    private bool _capturing;
 
     internal int ReservedHeight { get; private set; }
     internal event Action<int>? ReservedHeightChanged;
 
     internal FullScreenBar(Control presentation, Control toolbar, string connectionName, Action leave,
-        Func<bool>? popupOpen = null, Action<Point>? dragToWindow = null, bool exitInToolbar = false)
+        Func<bool>? popupOpen = null, Action<Point>? dragToWindow = null, bool exitInToolbar = false,
+        Func<int>? minimumToolbarWidth = null)
     {
         _presentation = presentation;
         _toolbar = toolbar;
         _popupOpen = popupOpen ?? (() => false);
+        _minimumToolbarWidth = minimumToolbarWidth ?? (() => _presentation.LogicalToDeviceUnits(235));
         _connectionName.Text = connectionName;
         _hint.SetToolTip(_connectionName, connectionName);
         if (!exitInToolbar)
@@ -58,7 +66,7 @@ internal sealed class FullScreenBar : IDisposable
                 if (e.Button != MouseButtons.Left)
                     return;
                 _press = header.PointToScreen(e.Location);
-                _pressLeft = _bar.Left;
+                _pressLeft = _bar.Left + _pin.Left;
                 _dragged = false;
                 header.Capture = true;
             };
@@ -105,13 +113,16 @@ internal sealed class FullScreenBar : IDisposable
         _presentation.ClientSizeChanged += (_, _) => Position();
         _toolbar.Layout += (_, _) =>
         {
-            if (_expanded && _toolbar.Parent == _middle)
+            if (_clock.Enabled && _toolbar.Parent == _middle)
                 Position();
         };
         _clock.Tick += (_, _) =>
         {
-            if (_presentation.FindForm() == Form.ActiveForm)
-                UpdatePointer(_presentation.PointToClient(Cursor.Position), Environment.TickCount64);
+            Point pointer = Cursor.Position;
+            if (_presentation.FindForm() is { IsHandleCreated: true } host &&
+                (host.Handle == NativeInput.GetForegroundWindow() ||
+                 NativeInput.IsFocusWithin(host.Handle, NativeInput.WindowFromPoint(pointer))))
+                UpdatePointer(_presentation.PointToClient(pointer), Environment.TickCount64);
             else
                 UpdatePointer(new Point(-1, -1), Environment.TickCount64);
         };
@@ -123,8 +134,8 @@ internal sealed class FullScreenBar : IDisposable
         _bar.BringToFront();
         _pin.Pinned = false;
         Hide();
-        Position();
         _clock.Start();
+        Position();
     }
 
     internal void SetConnectionName(string name)
@@ -145,27 +156,34 @@ internal sealed class FullScreenBar : IDisposable
 
     internal void UpdatePointer(Point pointer, long time)
     {
-        if (_pin.Pinned || _pin.Capture || _connectionName.Capture || _popupOpen())
+        if (_automaticallyVisible || _capturing || _pin.Pinned || _pin.Capture || _connectionName.Capture ||
+            (_bar.Visible && _popupOpen()))
         {
             _outsideSince = null;
             return;
         }
-        bool onHeader = _bar.Visible && new Rectangle(_bar.Left, _bar.Top, _connectionName.Right, _pin.Height).Contains(pointer);
+        var header = new Rectangle(_bar.Left + _pin.Left, _bar.Top, _connectionName.Right - _pin.Left, _pin.Height);
+        bool onHeader = header.Contains(pointer);
         bool onEdge = pointer.X >= 0 && pointer.X < _presentation.ClientSize.Width &&
-            pointer.Y >= 0 && pointer.Y < _presentation.LogicalToDeviceUnits(5);
+            pointer.Y >= 0 && pointer.Y < _presentation.LogicalToDeviceUnits(12);
         if (!onEdge && !(_bar.Visible && _bar.Bounds.Contains(pointer)))
         {
             _outsideSince ??= time;
-            if (!_expanded || time - _outsideSince.Value >= 1000)
+            _hoverStarted = null;
+            if (_bar.Visible && time - _outsideSince.Value >= TransitionDelayMilliseconds)
                 Hide();
             return;
         }
         _outsideSince = null;
-        _bar.Visible = true;
-        if ((onHeader || (onEdge && pointer.X >= _bar.Left && pointer.X < _bar.Left + _connectionName.Right)) && !_expanded)
+        if (!_bar.Visible)
+        {
+            _bar.Visible = true;
+            _bar.BringToFront();
+        }
+        if (onHeader && !_expanded)
         {
             _hoverStarted ??= time;
-            if (time - _hoverStarted.Value >= 1000)
+            if (time - _hoverStarted.Value >= TransitionDelayMilliseconds)
                 _expanded = true;
         }
         else
@@ -185,10 +203,21 @@ internal sealed class FullScreenBar : IDisposable
         }
     }
 
-    internal void HideUnpinnedForCapture()
+    internal void SetDesktopTopMargin(int height)
     {
-        if (!_pin.Pinned)
+        if (_desktopTopMargin == height)
+            return;
+        _desktopTopMargin = height;
+        Position();
+    }
+
+    internal void SetCapturing(bool capturing)
+    {
+        _capturing = capturing;
+        if (capturing && !_pin.Pinned)
             Hide();
+        else
+            Position();
     }
 
     private void Position()
@@ -196,45 +225,76 @@ internal sealed class FullScreenBar : IDisposable
         if (_positioning)
             return;
         _positioning = true;
-        try { PositionControls(); }
+        int reservation;
+        try { reservation = PositionControls(); }
         finally { _positioning = false; }
+        SetReservation(reservation);
     }
 
-    private void PositionControls()
+    private int PositionControls()
     {
         int available = _presentation.ClientSize.Width;
         if (available <= 0 || _toolbar.Parent != _middle)
-            return;
+            return ReservedHeight;
         int pinWidth = Math.Min(available, _presentation.LogicalToDeviceUnits(44));
         Size exitSize = _exit?.GetPreferredSize(Size.Empty) ?? Size.Empty;
         int exitWidth = _exit is null ? 0 : exitSize.Width + _presentation.LogicalToDeviceUnits(10);
-        int minimumToolbarWidth = _presentation.LogicalToDeviceUnits(235);
+        int toolbarWidth = _toolbar.GetPreferredSize(new Size(int.MaxValue, 0)).Width;
+        int minimumToolbarWidth = _minimumToolbarWidth();
+        bool toolsOnLeft = _relativeLeft >= 0.5;
+        int midpoint = (available + 1) / 2;
         int nameWidth = TextRenderer.MeasureText(_connectionName.Text, _connectionName.Font, Size.Empty,
             TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + _presentation.LogicalToDeviceUnits(14);
-        nameWidth = Math.Min(nameWidth, Math.Min(_presentation.LogicalToDeviceUnits(240),
-            Math.Max(0, available - pinWidth - exitWidth - minimumToolbarWidth)));
+        int spaceBesidePin = Math.Max(0, available - pinWidth - exitWidth);
+        int nameAllowance = Math.Max(spaceBesidePin - toolbarWidth,
+            Math.Min(_presentation.LogicalToDeviceUnits(80), spaceBesidePin - minimumToolbarWidth));
+        if (toolsOnLeft)
+            nameAllowance = Math.Min(nameAllowance, available - midpoint - pinWidth);
+        nameWidth = Math.Min(nameWidth, Math.Min(_presentation.LogicalToDeviceUnits(240), Math.Max(0, nameAllowance)));
         int headerWidth = pinWidth + nameWidth;
-        int minimumWidth = Math.Min(available, headerWidth + exitWidth + minimumToolbarWidth);
-        int preferredWidth = headerWidth + exitWidth + _toolbar.GetPreferredSize(new Size(int.MaxValue, 0)).Width;
-        int left = Math.Clamp(_relativeLeft is double ratio ? (int)Math.Round(ratio * available) :
-            Math.Max(0, (available - preferredWidth) / 2), 0, available - minimumWidth);
-        int width = _expanded ? Math.Min(available - left, preferredWidth) : headerWidth;
-        int middleWidth = Math.Max(1, width - headerWidth - exitWidth);
-        int height = _expanded ? Math.Max(pinWidth, _toolbar.GetPreferredSize(new Size(middleWidth, 0)).Height) : pinWidth;
+        int toolsWidth = Math.Min(available - headerWidth, toolbarWidth + exitWidth);
+        int maxHeaderLeft = available - headerWidth;
+        int requestedLeft = _relativeLeft is double ratio
+            ? (int)Math.Round(ratio * available) : (available - headerWidth - toolsWidth) / 2;
+        int headerLeft = toolsOnLeft
+            ? Math.Clamp(requestedLeft, Math.Min(maxHeaderLeft, Math.Max(midpoint, toolsWidth)), maxHeaderLeft)
+            : Math.Clamp(requestedLeft, 0, Math.Min(midpoint - 1, maxHeaderLeft - toolsWidth));
+        int middleWidth = Math.Max(0, toolsWidth - exitWidth);
+        int expandedHeight = Math.Max(pinWidth, _toolbar.GetPreferredSize(new Size(middleWidth, 0)).Height);
+        bool automaticallyVisible = _clock.Enabled && !_capturing && _desktopTopMargin >= expandedHeight;
+        bool showTools = _expanded || automaticallyVisible;
+        int headerOffset = showTools && toolsOnLeft ? toolsWidth : 0;
+        int toolsOffset = toolsOnLeft ? 0 : headerWidth;
+        int width = headerWidth + (showTools ? toolsWidth : 0);
+        int height = showTools ? expandedHeight : pinWidth;
 
         _bar.SuspendLayout();
-        _bar.SetBounds(left, 0, width, height);
-        _pin.SetBounds(0, 0, pinWidth, pinWidth);
-        _connectionName.SetBounds(pinWidth, 0, nameWidth, pinWidth);
-        _middle.SetBounds(headerWidth, 0, middleWidth, height);
+        _bar.SetBounds(headerLeft - headerOffset, 0, width, height);
+        _pin.SetBounds(headerOffset, 0, pinWidth, pinWidth);
+        _connectionName.SetBounds(headerOffset + pinWidth, 0, nameWidth, pinWidth);
+        _middle.SetBounds(toolsOffset, 0, middleWidth, height);
         if (_exit is not null)
         {
-            _exit.SetBounds(width - exitWidth, Math.Max(0, (pinWidth - exitSize.Height) / 2), exitSize.Width, exitSize.Height);
-            _exit.Visible = _expanded;
+            _exit.SetBounds(toolsOffset + middleWidth, Math.Max(0, (pinWidth - exitSize.Height) / 2), exitSize.Width, exitSize.Height);
+            _exit.Visible = showTools;
         }
-        _middle.Visible = _expanded;
+        _middle.Visible = showTools;
         _bar.ResumeLayout();
-        SetReservation(_pin.Pinned ? height : 0);
+        if (_automaticallyVisible != automaticallyVisible)
+        {
+            _automaticallyVisible = automaticallyVisible;
+            _hoverStarted = _outsideSince = null;
+            if (automaticallyVisible)
+            {
+                _bar.Visible = true;
+                _bar.BringToFront();
+            }
+            else if (!_expanded)
+            {
+                _bar.Visible = false;
+            }
+        }
+        return _pin.Pinned ? height : 0;
     }
 
     private void Hide()

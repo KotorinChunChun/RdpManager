@@ -81,8 +81,11 @@ internal static partial class Program
             });
             menu.Close();
 
+            int clipboardSaves = 0;
             using var detached = new SessionWindow(existing, existing.Options, false, _ => { }, (_, _) => false, () => { },
-                closeDetached: current => typeof(MainForm).GetMethod("ChooseDetachedClose", flags)!.Invoke(manager, [current]));
+                preferences: () => new GlobalPreferences(ClipboardMode.AutomaticAll),
+                closeDetached: current => typeof(MainForm).GetMethod("ChooseDetachedClose", flags)!.Invoke(manager, [current]),
+                saveClipboardOverride: (_, _) => { clipboardSaves++; return true; });
             typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(detached, true);
             detached.Show();
             var original = new RdpView();
@@ -90,9 +93,22 @@ internal static partial class Program
             var connected = typeof(SessionWindow).GetProperty(nameof(SessionWindow.HasConnection), flags)!;
             info.SetValue(detached, original);
             connected.SetValue(detached, true);
-            UseModal<NoticeDialog>(() => detached.ReconnectFromMenu(), dialog => ButtonNamed(dialog, "キャンセル").PerformClick());
-            Require(detached.HasConnection && ReferenceEquals(original, info.GetValue(detached)),
-                "Cancelling reconnect ended or replaced the live view.");
+            typeof(SessionWindow).GetField("_working", flags)!.SetValue(detached, existing.Options);
+            typeof(RdpView).GetProperty(nameof(RdpView.ClipboardMode), flags)!.SetValue(original, ClipboardMode.AutomaticAll);
+            CheckReconnect(detached.ReconnectFromMenu);
+            CheckReconnect(() => detached.ChangeSettings(existing.Options with
+            {
+                Microphone = AudioChoice.Default,
+                Speaker = AudioChoice.Disabled,
+                Width = 1280,
+                Height = 960
+            }, false), "マイク　録音しない → Windows の既定", "スピーカー　Windows の既定 → 再生しない",
+                "解像度　1920 × 1080 → 1280 × 960");
+            var clipboardToggle = ButtonNamed(detached, "クリップボードの常時双方向同期");
+            CheckReconnect(clipboardToggle.PerformClick,
+                "クリップボード　常時双方向同期（テキスト・画像・ファイル） → ボタンで同期");
+            Require(clipboardSaves == 0 && clipboardToggle.AccessibleDescription == "オン",
+                "Cancelling the clipboard change saved it or toggled its current state.");
             UseModal<SessionCloseDialog>(() => detached.Close(), dialog => ButtonNamed(dialog, "メインウィンドウに格納").PerformClick());
             Application.DoEvents();
             Require(!detached.Visible && detached.HasConnection && ControlOf<SessionPanes>(manager).LeftTabs.SelectedTab?.Tag == detached,
@@ -100,6 +116,24 @@ internal static partial class Program
             connected.SetValue(detached, false);
             detached.DisconnectAndClose();
             manager.Close();
+
+            void CheckReconnect(Action action, params string[] changes)
+            {
+                UseModal<NoticeDialog>(action, dialog =>
+                {
+                    string message = ControlOf<Label>(dialog).Text;
+                    int question = message.IndexOf("現在の接続をいったん切断して再接続しますか？", StringComparison.Ordinal);
+                    Require(message.StartsWith($"接続先「{existing.Name}」", StringComparison.Ordinal) && question > 0 &&
+                        changes.All(change => message[..question].Contains(change, StringComparison.Ordinal)),
+                        "Reconnect confirmation did not identify the target and changes before asking.");
+                    var cancel = ButtonNamed(dialog, "キャンセル");
+                    Require(dialog.AcceptButton == cancel && dialog.ActiveControl == cancel && ButtonNamed(dialog, "再接続").Visible,
+                        "The reconnect choices or safe initial focus did not fit.");
+                    cancel.PerformClick();
+                });
+                Require(detached.HasConnection && ReferenceEquals(original, info.GetValue(detached)),
+                    "Cancelling reconnect ended or replaced the live view.");
+            }
         }
         finally
         {

@@ -5,6 +5,7 @@ namespace RdpManager;
 
 internal sealed class ResolutionComboBox : ComboBox
 {
+    internal const string AutomaticChoice = "自動";
     private int RowHeight => Math.Max(Font.Height + 5, DeviceDpi * 23 / 96);
     private readonly Dictionary<ResolutionPreset, string> _headings = [];
     private readonly PopupList _popup;
@@ -15,10 +16,12 @@ internal sealed class ResolutionComboBox : ComboBox
         _popup = new PopupList(this);
     }
 
-    internal void SetChoices(IReadOnlyList<ResolutionPreset> choices)
+    internal void SetChoices(IReadOnlyList<ResolutionPreset> choices, bool includeAutomatic = false)
     {
         Items.Clear();
         _headings.Clear();
+        if (includeAutomatic)
+            Items.Add(AutomaticChoice);
         foreach (var group in choices.GroupBy(Category).OrderBy(group => Array.IndexOf(Categories, group.Key)))
         {
             _headings.Add(group.First(), group.Key);
@@ -57,7 +60,7 @@ internal sealed class ResolutionComboBox : ComboBox
 
     protected override void OnDrawItem(DrawItemEventArgs e)
     {
-        if (e.Index < 0 || e.Index >= Items.Count || Items[e.Index] is not ResolutionPreset size)
+        if (e.Index < 0 || e.Index >= Items.Count)
             return;
         bool list = (e.State & DrawItemState.ComboBoxEdit) == 0;
         Rectangle row = e.Bounds;
@@ -71,8 +74,16 @@ internal sealed class ResolutionComboBox : ComboBox
         }
         bool selected = (e.State & DrawItemState.Selected) != 0;
         e.Graphics.FillRectangle(selected ? SystemBrushes.Highlight : SystemBrushes.Window, row);
-        string label = list ? PhoneLabel(size) : "";
-        string caption = label.Length == 0 ? size.ToString() : $"{size}　{label}";
+        string caption = AutomaticChoice;
+        if (Items[e.Index] is ResolutionPreset size)
+        {
+            string label = list ? PhoneLabel(size) : "";
+            caption = label.Length == 0 ? size.ToString() : $"{size}　{label}";
+        }
+        else if (list)
+        {
+            caption = "自動（ウィンドウに合わせる）";
+        }
         DrawText(caption, row, selected ? SystemColors.HighlightText : SystemColors.WindowText, list ? 15 : 2);
         if (selected && (e.State & DrawItemState.Focus) != 0)
             ControlPaint.DrawFocusRectangle(e.Graphics, row);

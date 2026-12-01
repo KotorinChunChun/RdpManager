@@ -141,13 +141,26 @@ try
         {
             string path = Path.Combine(testDirectory.FullName, "invalid-resolutions.json");
             var store = new ResolutionPresetStore(path);
-            foreach (string content in new[] { "[", "null", "[null]", """[{"width":1440,"height":20}]""" })
+            foreach (string content in new[] { "[", "null", "[null]", """[{"width":1440,"height":20}]""",
+                """{"custom":[]}""", """{"custom":[],"removedDefaults":[{"width":1440,"height":20}]}""" })
             {
                 File.WriteAllText(path, content);
                 Throws<InvalidDataException>(() => store.List());
                 Throws<InvalidDataException>(() => store.Add(new ResolutionPreset(1280, 800)));
+                Throws<InvalidDataException>(() => store.SaveChoices(ResolutionPresetStore.DefaultSizes));
                 Equal(content, File.ReadAllText(path));
             }
+        }),
+        ("Removing all resolution choices and adding one default survives reopening", () =>
+        {
+            string path = Path.Combine(testDirectory.FullName, "empty-resolutions.json");
+            var store = new ResolutionPresetStore(path);
+            store.SaveChoices([]);
+            var reopened = new ResolutionPresetStore(path);
+            Equal(0, reopened.List().Count);
+            var builtIn = new ResolutionPreset(1440, 900);
+            reopened.Add(builtIn);
+            Equal(builtIn, new ResolutionPresetStore(path).List().Single());
         }),
         ("Round trip preserves two accounts on the same host and distinct device settings", () =>
         {

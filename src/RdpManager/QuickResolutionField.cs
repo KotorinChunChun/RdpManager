@@ -4,96 +4,75 @@ namespace RdpManager;
 
 internal sealed class QuickResolutionField : IDisposable
 {
-    private readonly ResolutionPresetStore _store;
     private readonly Action<ResolutionPreset> _apply;
+    private readonly Action _applyAutomatic;
     private readonly Action<string> _report;
     private readonly ToolTip _hint = new();
     private ResolutionPreset _current;
+    private bool _automatic;
+    internal ResolutionPresetStore Presets { get; }
 
     internal ResolutionComboBox Input { get; } = new()
     {
-        Width = 140, MaxDropDownItems = 16, DropDownWidth = 230, MaxLength = 21,
+        Width = 140, MaxDropDownItems = 16, DropDownWidth = 230, DropDownStyle = ComboBoxStyle.DropDownList,
         AccessibleName = "解像度", Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 10, 0)
     };
 
-    internal QuickResolutionField(ResolutionPresetStore store, Action<ResolutionPreset> apply, Action<string> report)
+    internal QuickResolutionField(ResolutionPresetStore store, Action<ResolutionPreset> apply, Action applyAutomatic, Action<string> report)
     {
-        _store = store;
+        Presets = store;
         _apply = apply;
+        _applyAutomatic = applyAutomatic;
         _report = report;
-        const string instructions = "一覧から選択するか、幅×高さを入力してEnterで登録・適用";
+        const string instructions = "「自動」または固定解像度を選択。幅と高さを指定するには歯車の「設定」を開きます。";
         Input.AccessibleDescription = instructions;
         _hint.SetToolTip(Input, instructions);
+        RefreshChoices(reportFailure: false);
         Input.DropDown += (_, _) => RefreshChoices();
         Input.SelectionChangeCommitted += (_, _) =>
         {
-            if (Input.SelectedItem is ResolutionPreset choice && choice != _current)
+            if (Equals(Input.SelectedItem, ResolutionComboBox.AutomaticChoice))
+                _applyAutomatic();
+            else if (Input.SelectedItem is ResolutionPreset choice && (_automatic || choice != _current))
                 _apply(choice);
         };
-        Input.KeyDown += (_, e) =>
-        {
-            if (e.KeyCode == Keys.Enter && !Input.DroppedDown)
-            {
-                e.SuppressKeyPress = true;
-                Register();
-            }
-        };
     }
 
-    internal void ShowCurrent(ResolutionPreset current)
+    internal void ShowCurrent(ResolutionPreset current, bool automatic = false)
     {
         _current = current;
-        if (Input.Items.Contains(current))
-            Input.SelectedItem = current;
-        else
-            Input.Text = current.ToString();
+        _automatic = automatic;
+        object selection = automatic ? ResolutionComboBox.AutomaticChoice : current;
+        if (!Input.Items.Contains(selection))
+            Input.Items.Add(selection);
+        Input.SelectedItem = selection;
     }
 
-    private void RefreshChoices()
+    internal void RefreshChoices(bool reportFailure = true)
     {
         IReadOnlyList<ResolutionPreset> choices;
         try
         {
-            choices = _store.List();
+            choices = Presets.List();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            _report($"登録した解像度を読み込めません。{ex.Message}");
-            choices = new ResolutionPresetStore().List();
+            if (reportFailure)
+                _report($"登録した解像度を読み込めません。{ex.Message}");
+            choices = ResolutionPresetStore.DefaultSizes;
         }
         Input.BeginUpdate();
         try
         {
-            Input.SetChoices(_current.IsValid && !choices.Contains(_current) ? [.. choices, _current] : choices);
-            ShowCurrent(_current);
+            Input.SetChoices(_current.IsValid && !choices.Contains(_current) ? [.. choices, _current] : choices,
+                includeAutomatic: true);
+            if (_current.IsValid || _automatic)
+                ShowCurrent(_current, _automatic);
         }
         finally
         {
             Input.EndUpdate();
         }
-    }
-
-    private void Register()
-    {
-        if (!ResolutionPreset.TryParse(Input.Text, out var preset))
-        {
-            _report($"解像度は幅×高さの形式で、各辺を{SessionOptions.MinDimension}～{SessionOptions.MaxDimension}の範囲で入力してください。");
-            return;
-        }
-        try
-        {
-            _store.Add(preset);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
-        {
-            _report($"解像度を登録できません。{ex.Message}");
-            return;
-        }
-        RefreshChoices();
-        if (preset != _current)
-            _apply(preset);
-        else
-            _report($"{preset} を登録しました。");
     }
 
     public void Dispose() => _hint.Dispose();

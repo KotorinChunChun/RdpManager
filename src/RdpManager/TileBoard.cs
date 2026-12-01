@@ -141,7 +141,10 @@ internal sealed class TileBoard : ScrollableControl
         }
         if (selected < 0)
             return;
-        SelectIndex(selected);
+        if (selected == _selected)
+            SelectionChanged?.Invoke();
+        else
+            SelectIndex(selected);
         Focus();
         Invalidate();
         if (e.Button == MouseButtons.Right)

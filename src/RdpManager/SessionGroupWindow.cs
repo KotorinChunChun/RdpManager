@@ -13,6 +13,7 @@ internal sealed class SessionGroupWindow : Form
     private bool _maximizeQueued;
     internal TabControl Tabs { get; } = new() { Dock = DockStyle.Fill, AccessibleName = "結合した接続" };
     internal SessionPanes Panes { get; }
+    internal bool IsFullScreen => _fullScreen;
     internal string GroupName
     {
         get
@@ -69,7 +70,7 @@ internal sealed class SessionGroupWindow : Form
         });
     }
 
-    private void LeaveFullScreen()
+    internal void LeaveFullScreen()
     {
         if (!_fullScreen)
             return;

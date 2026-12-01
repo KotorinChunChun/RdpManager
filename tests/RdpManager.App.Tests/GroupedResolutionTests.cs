@@ -10,7 +10,7 @@ internal static partial class Program
         var store = new ResolutionPresetStore();
         store.Add(new ResolutionPreset(1111, 777));
         ResolutionPreset? applied = null;
-        using var field = new QuickResolutionField(store, choice => applied = choice, _ => { });
+        using var field = new QuickResolutionField(store, choice => applied = choice, () => { }, _ => { });
         using var form = new Form();
         form.Controls.Add(field.Input);
         form.Show();
@@ -41,8 +41,10 @@ internal static partial class Program
         }
 
         var list = (NativeWindow)typeof(ResolutionComboBox).GetField("_popup", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(input)!;
-        Require(list.Handle != 0 && input.GetItemHeight(0) >= 2 * input.GetItemHeight(1), "The native popup did not reserve room for the heading.");
-        Require(SendResolutionMessage(list.Handle, 0x0198, 0, out TestRect row) != -1, "The heading row could not be located.");
+        int firstPreset = input.Items.IndexOf(first);
+        Require(list.Handle != 0 && firstPreset == 1 && input.GetItemHeight(firstPreset) >= 2 * input.GetItemHeight(0),
+            "The native popup did not reserve room for the heading after the automatic option.");
+        Require(SendResolutionMessage(list.Handle, 0x0198, firstPreset, out TestRect row) != -1, "The heading row could not be located.");
         nint headingPoint = (row.Top + 4) << 16 | 8;
         SendResolutionMessage(list.Handle, 0x0201, 1, headingPoint);
         SendResolutionMessage(list.Handle, 0x0202, 0, headingPoint);

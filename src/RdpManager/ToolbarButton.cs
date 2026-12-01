@@ -6,12 +6,12 @@ internal enum ToolbarIcon
 {
     Add, Connect, Edit, Templates, Export, Menu, Camera, Keys, Fit, Microphone, Speaker,
     Hide, FullScreen, Restore, Disconnect, Reconnect, Undo, Settings, ClipboardSend, ClipboardReceive, Shrink, Enlarge,
-    List, Thumbnails, ClipboardSync
+    List, Thumbnails, ClipboardSync, StopReconnect
 }
 
 internal sealed class ToolbarButton : Button
 {
-    private readonly ToolbarIcon _icon;
+    private ToolbarIcon _icon;
     internal bool OpensMenu { get; }
 
     internal ToolbarButton(string name, ToolbarIcon icon, ToolTip hint, EventHandler? click = null,
@@ -25,12 +25,27 @@ internal sealed class ToolbarButton : Button
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderColor = primary ? Ui.Accent : Ui.Line;
         BackColor = primary ? Ui.Accent : Color.White;
-        ForeColor = primary ? Color.White : icon == ToolbarIcon.Disconnect ? Color.Firebrick : Ui.Ink;
+        ForeColor = primary ? Color.White : CommandColor(icon);
         UseVisualStyleBackColor = false;
         hint.SetToolTip(this, name);
         if (click is not null)
             Click += click;
     }
+
+    internal void SetCommand(string name, ToolbarIcon icon, ToolTip hint)
+    {
+        if (AccessibleName == name)
+            return;
+        _icon = icon;
+        AccessibleName = name;
+        ForeColor = CommandColor(icon);
+        hint.SetToolTip(this, name);
+        AccessibilityNotifyClients(AccessibleEvents.NameChange, -1);
+        Invalidate();
+    }
+
+    private static Color CommandColor(ToolbarIcon icon) =>
+        icon is ToolbarIcon.Disconnect or ToolbarIcon.StopReconnect ? Color.Firebrick : Ui.Ink;
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -186,12 +201,11 @@ internal sealed class ToolbarButton : Button
                 DrawCorners(inward: true);
                 break;
             case ToolbarIcon.Disconnect:
-                g.DrawArc(pen, 3, 4, 14, 14, -48, 276);
-                g.DrawLine(pen, 10, 2, 10, 10);
-                break;
             case ToolbarIcon.Reconnect:
-                g.DrawArc(pen, 3, 3, 14, 14, -75, 286);
-                Lines(new(17, 3), new(17, 8), new(12, 8));
+                DrawLink(_icon == ToolbarIcon.Reconnect);
+                break;
+            case ToolbarIcon.StopReconnect:
+                g.FillRectangle(fill, 5, 5, 10, 10);
                 break;
             case ToolbarIcon.Undo:
                 Lines(new(7, 3), new(2, 8), new(7, 13));
@@ -212,6 +226,28 @@ internal sealed class ToolbarButton : Button
         }
 
         void Lines(params Point[] points) => g.DrawLines(pen, points);
+
+        void DrawLink(bool connected)
+        {
+            GraphicsState state = g.Save();
+            g.TranslateTransform(10, 10);
+            g.RotateTransform(-45);
+            g.DrawArc(pen, -10, -3, 6, 6, 90, 180);
+            g.DrawArc(pen, 4, -3, 6, 6, 270, 180);
+            int gap = connected ? 2 : 4;
+            g.DrawLine(pen, -7, -3, -gap, -3);
+            g.DrawLine(pen, -7, 3, -gap, 3);
+            g.DrawLine(pen, gap, -3, 7, -3);
+            g.DrawLine(pen, gap, 3, 7, 3);
+            if (connected)
+                g.DrawLine(pen, -4, 0, 4, 0);
+            else
+            {
+                g.DrawLine(pen, 0, -4, 0, -7);
+                g.DrawLine(pen, 0, 4, 0, 7);
+            }
+            g.Restore(state);
+        }
 
         void DrawCorners(bool inward)
         {

@@ -5,11 +5,14 @@
 ソースから起動するには .NET 10 SDK をインストールし、PowerShell 7 で次を実行します。
 
 ```powershell
-dotnet publish ./src/RdpManager/RdpManager.csproj -c Release --self-contained false -o ./artifacts/release/v0.1.1
-./artifacts/release/v0.1.1/RdpManager.exe
+dotnet publish ./src/RdpManager/RdpManager.csproj -c Release -r win-x64 --self-contained false -o ./artifacts/release/v0.1.2
+./artifacts/release/v0.1.2/RdpManager.exe
 ```
 
+配布用 EXE は、明示された .NET の場所またはシステムにインストールされた .NET を参照します。旧版から残った同じフォルダー内のランタイムは参照しません。
+
 標準セットアップは、共通メンテナンス・配布テンプレートを持つ KotorinToys の採用ソースと Inno Setup から生成します。
+本体と共通メンテナンスはフレームワーク依存で発行します。セットアップと起動には、事前に導入した .NET 10 デスクトップ ランタイム（Windows x64）を使います。
 
 ```powershell
 .\tools\Build-ManagedInstaller.ps1 -KotorinToysRoot '<KotorinToys のソースフォルダー>'
@@ -33,9 +36,15 @@ dotnet run --project tests/RdpManager.App.Tests -c Release -- --loopback
 dotnet run --project tests/RdpManager.App.Tests -c Release -- --live-import 'test-pc' 'rdp-qa'
 ```
 
+自動解像度を実機で確認するには、同じ条件の検証機を次のコマンドに指定します。試験中にウィンドウを拡大・縮小し、接続先の応答と原寸表示を照合します。
+
+```powershell
+dotnet run --project tests/RdpManager.App.Tests -c Release -- --live-resolution 'test-pc' 'rdp-qa'
+```
+
 ファイル転送の両方向、同名ファイル、ポリシーによる拒否をローカルのテストファイルで確認するには、同じ版の補助プログラムをビルドしてから転送テストに指定します。
 
 ```powershell
 .\tools\Build-RemoteAudio.ps1
-dotnet run --project tests/RdpManager.App.Tests -c Release -- --file-protocol .\artifacts\release\v0.1.1\RdpManager.RemoteAudio.exe
+dotnet run --project tests/RdpManager.App.Tests -c Release -- --file-protocol .\artifacts\release\v0.1.2\RdpManager.RemoteAudio.exe
 ```

@@ -1,7 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$KotorinToysRoot,
-    [string]$InnoCompiler,
-    [ValidatePattern('^10\.0\.\d+$')][string]$RuntimeFrameworkVersion = '10.0.15'
+    [string]$InnoCompiler
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,14 +28,30 @@ $payload = Join-Path $hostRoot "artifacts/packages/$runId"
 $maintenance = Join-Path $hostRoot 'src/KotorinToys.Maintenance/KotorinToys.Maintenance.csproj'
 New-Item -ItemType Directory -Path $output,$payload | Out-Null
 
-$publishArgs = @('-c','Release','-r','win-x64','--self-contained','true',
+$publishArgs = @('-c','Release','-r','win-x64','--self-contained','false',
     '-p:DebugType=None','-p:DebugSymbols=false','--nologo','-warnaserror')
-dotnet publish $project @publishArgs "-p:RuntimeFrameworkVersion=$RuntimeFrameworkVersion" -o $payload
+dotnet publish $project @publishArgs -o $payload
 if ($LASTEXITCODE -ne 0) { throw 'RdpManager の発行に失敗しました。' }
 dotnet publish $maintenance @publishArgs --artifacts-path (Join-Path $output 'build') -o (Join-Path $payload 'maintenance')
 if ($LASTEXITCODE -ne 0) { throw '共通メンテナンスの発行に失敗しました。' }
+foreach ($target in @(
+    @{ File = 'RdpManager.runtimeconfig.json'; Framework = 'Microsoft.WindowsDesktop.App' },
+    @{ File = 'maintenance/KotorinToys.Maintenance.runtimeconfig.json'; Framework = 'Microsoft.NETCore.App' }
+)) {
+    $options = (Get-Content -LiteralPath (Join-Path $payload $target.File) -Raw | ConvertFrom-Json).runtimeOptions
+    $frameworks = @($options.framework) + @($options.frameworks)
+    if ($options.includedFrameworks -or $options.tfm -ne 'net10.0' -or
+        !($frameworks | Where-Object { $_.name -eq $target.Framework -and $_.version -eq '10.0.0' })) {
+        throw ".NET 10 のフレームワーク依存発行を確認できません。$($target.File)"
+    }
+}
+$runtimeFiles = 'dotnet.exe','hostfxr.dll','hostpolicy.dll','coreclr.dll','clrjit.dll',
+    'System.Private.CoreLib.dll','System.Windows.Forms.dll','PresentationFramework.dll'
+if (Get-ChildItem -LiteralPath $payload -File -Recurse | Where-Object Name -In $runtimeFiles) {
+    throw '発行先に .NET ランタイムのファイルが含まれています。'
+}
 & (Join-Path $PSScriptRoot 'Build-RemoteAudio.ps1') -OutputDirectory $payload | Out-Null
-Copy-Item -LiteralPath (Join-Path $root 'tool.json'),(Join-Path $root 'README.md'),
+Copy-Item -LiteralPath (Join-Path $root 'tool.json'),(Join-Path $root 'README.md'),(Join-Path $root 'LICENSE'),
     (Join-Path $root 'src/RdpManager/Integration/KotorinToys-LICENSE') -Destination $payload
 New-Item -ItemType Directory -Path (Join-Path $payload 'docs') | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'docs/user-guide.md') -Destination (Join-Path $payload 'docs')
@@ -50,7 +65,8 @@ if ($version.ProductName -ne 'RdpManager' -or
     -ReportDirectory (Join-Path $hostRoot "dev/history/v$projectVersion/logs/$runId")
 & $compiler '--quiet-progress' '--define=ProductName=RdpManager' "--define=ProductAppId=$($definition.appId)" `
     "--define=ProductVersion=$projectVersion" "--define=Payload=$payload" "--define=OutputDirectory=$output" `
-    (Join-Path $hostRoot 'installers/product.iss')
+    "--define=SharedProductInstaller=$(Join-Path $hostRoot 'installers/product.iss')" `
+    (Join-Path $PSScriptRoot 'RdpManagerSetup.iss')
 if ($LASTEXITCODE -ne 0) { throw 'セットアップの生成に失敗しました。' }
 
 $file = "RdpManager-$projectVersion-setup.exe"

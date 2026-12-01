@@ -1,0 +1,270 @@
+using RdpManager.Core;
+using RdpManager.RemoteDesktop;
+
+namespace RdpManager;
+
+internal sealed partial class SessionWindow
+{
+    internal void StartInitialConnection()
+    {
+        if (!_initialStarted && !_closing && !IsDisposed)
+            Start(_request);
+    }
+
+    internal void ReconnectFromMenu()
+    {
+        if (_settings.Enabled)
+            Reconnect(new SettingsRequest(CurrentOptions, false));
+    }
+
+    internal void RequestDisconnect(Form? owner = null)
+    {
+        if (_closing || IsDisposed)
+            return;
+        if (IsAutomaticReconnectPending ||
+            NoticeDialog.ConfirmDisconnect(owner ?? _presentation.FindForm() ?? this, ProfileName) &&
+            !_closing && !IsDisposed)
+            DisconnectAndClose();
+    }
+
+    internal void DisconnectAndClose()
+    {
+        _closeRequested = true;
+        Close();
+        if (!IsDisposed)
+            _closeRequested = false;
+    }
+
+    private void Start(SettingsRequest request, bool automatic = false)
+    {
+        if (_closing)
+            return;
+        _networkRetryTimer.Stop();
+        if (!automatic)
+        {
+            _retryAttempt = 0;
+            _restartDeadline = 0;
+        }
+        _initialStarted = true;
+        _request = request;
+        _afterDisconnect = null;
+        _fatalError = null;
+        HasConnection = false;
+        ReleaseView();
+        SetDisplayScaling(request.Options.ShrinkToFit, request.Options.EnlargeToFit);
+        SetDesktopSize(request.Options.Width, request.Options.Height);
+        if (IsRestarting)
+        {
+            _retryAt = long.MaxValue;
+            SetStatus("再起動中", "再接続を試しています。");
+            _networkRetryTimer.Start();
+        }
+        else
+            SetStatus(automatic ? "自動再接続中" : "接続処理中",
+                automatic ? $"{_retryAttempt} / {RetryDelaysSeconds.Length} 回目" : null);
+        _recordHistory?.Invoke(automatic ? "自動再接続" : "接続を開始", automatic ? $"{_retryAttempt} 回目" : "");
+        try
+        {
+            var view = new RdpView { AccessibleName = "リモート画面", TabStop = false };
+            _view = view;
+            view.Enter += (_, _) => _selectClipboardTarget?.Invoke(this);
+            view.LoginCompleted += (_, _) => { if (_view == view) LoginCompleted(); };
+            view.Disconnected += reason => { if (_view == view) Disconnected(view.GetDisconnectInfo(reason)); };
+            view.FatalError += code =>
+            {
+                if (_view == view)
+                {
+                    _fatalError = $"RDPクライアントのエラー（{code}）";
+                    ReportError(_fatalError);
+                }
+            };
+            view.RemoteDesktopSizeChanged += (width, height) => { if (_view == view) DisplayChanged(width, height); };
+            _surface.Controls.Add(view);
+            LayoutDesktop();
+            bool smart = ShouldFitDesktop;
+            view.Connect(_profile, request.Options, smart, request.Options.ShortcutsToRemote, PreferredClipboardMode);
+            _smartSizingApplied = smart;
+            LayoutDesktop();
+        }
+        catch (Exception ex) when (Expected(ex))
+        {
+            ReleaseView();
+            if (IsRestarting)
+                SetStatus("再起動中", $"再接続に失敗しました。{ex.Message}");
+            else
+                SetStatus("接続できません", ex.Message);
+            _recordHistory?.Invoke("接続失敗", $"RDPの開始に失敗（0x{ex.HResult:X8}）");
+        }
+    }
+
+    private void LoginCompleted()
+    {
+        if (_closing || HasConnection)
+            return;
+        HasConnection = true;
+        _retryAttempt = 0;
+        if (IsRestarting)
+        {
+            _restartDeadline = 0;
+            _networkRetryTimer.Stop();
+            _updated();
+        }
+        _recordHistory?.Invoke("ログオン成功", "");
+        _clipboardTimer.Enabled = _view?.ClipboardMode == ClipboardMode.AutomaticText;
+        LayoutDesktop();
+        _markConnected(_profile.Id);
+        _ = CompleteSettingsAsync(_request, _working);
+    }
+
+    private void Reconnect(SettingsRequest request, Func<bool>? beforeDisconnect = null, string? change = null)
+    {
+        if (!HasConnection || _view is null)
+        {
+            if (beforeDisconnect?.Invoke() != false)
+                Start(request);
+            return;
+        }
+        RdpView view = _view;
+        if (_preferences().ConfirmReconnect && !NoticeDialog.ConfirmReconnect(
+            _presentation.FindForm() ?? this, ProfileName, change ?? DescribeSettingsChanges(CurrentOptions, request.Options)))
+        {
+            if (!_closing && HasConnection && _view == view)
+            {
+                SetDesktopSize(_desktopSize.Width, _desktopSize.Height);
+                SetStatus("接続中");
+            }
+            return;
+        }
+        if (_closing || !HasConnection || _view != view)
+            return;
+        if (beforeDisconnect?.Invoke() == false)
+            return;
+        _afterDisconnect = request;
+        SetStatus("再接続の準備中");
+        try
+        {
+            if (_view.IsConnected)
+                _view.Disconnect();
+            else
+                Start(request);
+        }
+        catch (Exception ex) when (Expected(ex))
+        {
+            _afterDisconnect = null;
+            SetStatus("接続中", $"再接続を開始できません。{ex.Message}");
+        }
+    }
+
+    private void Disconnected(RdpDisconnectInfo info)
+    {
+        if (_closing)
+            return;
+        bool wasConnected = HasConnection;
+        HasConnection = false;
+        _automaticResizeTimer.Stop();
+        _resizeTimer.Stop();
+        _resizePending = null;
+        if (_afterDisconnect is SettingsRequest restart)
+        {
+            _recordHistory?.Invoke("設定変更で再接続", "");
+            Start(restart);
+            return;
+        }
+        string detail = info.IsUserDisconnect ? info.Detail : _fatalError ?? info.Detail;
+        if (info.IsUserDisconnect)
+        {
+            _recordHistory?.Invoke("切断", detail);
+            _networkRetryTimer.Stop();
+            _retryAttempt = 0;
+            SetStatus("切断済み", notify: false);
+            DisconnectAndClose();
+            return;
+        }
+        _recordHistory?.Invoke(wasConnected ? "切断" : "接続失敗", detail);
+        if (info.IsServerReboot && !IsRestarting)
+        {
+            _restartDeadline = Environment.TickCount64 + RestartWaitMilliseconds;
+            _retryAttempt = 0;
+        }
+        if (IsRestarting)
+        {
+            WaitForReconnect(info.IsServerReboot || (_fatalError is null && info.Retryable));
+            return;
+        }
+        if ((wasConnected || _retryAttempt > 0) && _fatalError is null && info.Retryable &&
+            _preferences().AutoReconnect && _retryAttempt < RetryDelaysSeconds.Length)
+        {
+            WaitForReconnect(canRetry: true);
+            return;
+        }
+        if (_retryAttempt > 0)
+        {
+            _retryAttempt = 0;
+            ReleaseView();
+            SetStatus("切断済み", $"自動再接続を終了しました。{detail}");
+            return;
+        }
+        if (wasConnected)
+        {
+            DisconnectDetail = detail;
+            DisconnectAndClose();
+            return;
+        }
+        ReleaseView();
+        SetStatus("切断済み", detail);
+    }
+
+    private void WaitForReconnect(bool canRetry)
+    {
+        ReleaseView();
+        int delay = RetryDelaysSeconds[Math.Min(_retryAttempt, RetryDelaysSeconds.Length - 1)];
+        _retryAt = canRetry ? Environment.TickCount64 + delay * 1000L : long.MaxValue;
+        _retrySeconds = -1;
+        if (IsRestarting)
+            SetStatus("再起動中", canRetry ? "接続先の復旧を待っています。" : "再接続に失敗しました。");
+        else
+            SetStatus("自動再接続待ち");
+        _networkRetryTimer.Start();
+        TickNetworkRetry();
+    }
+
+    private void TickNetworkRetry()
+    {
+        long now = Environment.TickCount64;
+        if (IsRestarting && !_closing)
+        {
+            if (now >= _restartDeadline)
+            {
+                _networkRetryTimer.Stop();
+                _restartDeadline = 0;
+                _retryAttempt = 0;
+                DisconnectDetail = "再起動後の接続待ちが5分で終了しました。";
+                _recordHistory?.Invoke("再起動後の接続待ち終了", DisconnectDetail);
+                DisconnectAndClose();
+                return;
+            }
+            if (!_preferences().AutoReconnect || _retryAt == long.MaxValue)
+                return;
+        }
+        if (_closing || !_preferences().AutoReconnect)
+        {
+            _networkRetryTimer.Stop();
+            _retryAttempt = 0;
+            if (!_closing)
+                SetStatus("切断済み", "自動再接続を中止しました。");
+            return;
+        }
+        int seconds = (int)Math.Max(0, (_retryAt - now + 999) / 1000);
+        if (seconds == 0)
+        {
+            _retryAttempt++;
+            Start(_request, automatic: true);
+        }
+        else if (seconds != _retrySeconds)
+        {
+            _retrySeconds = seconds;
+            string attempts = IsRestarting ? "" : $"　{_retryAttempt + 1} / {RetryDelaysSeconds.Length} 回目";
+            ReportError($"{(IsRestarting ? "再起動中　" : "")}自動再接続まで {seconds} 秒{attempts}", error: false);
+        }
+    }
+}

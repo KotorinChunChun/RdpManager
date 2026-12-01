@@ -36,6 +36,8 @@ internal sealed class ExternalRdpPage : TabPage
     internal bool Release() => _dock.Release();
     internal bool RestoresMinimized => _dock.RestoresMinimized;
 
+    internal void SetDesktopBackground(Color background) => _surface.BackColor = background;
+
     internal void FocusLocally() => _surface.Focus();
 
     internal bool HasRemoteFocus(nint focusedWindow) => Visible && NativeInput.IsFocusWithin(Tile.Handle, focusedWindow);

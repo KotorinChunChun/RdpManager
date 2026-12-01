@@ -1,0 +1,225 @@
+using RdpManager.Core;
+using RdpManager.RemoteDesktop;
+
+namespace RdpManager;
+
+internal sealed partial class SessionWindow
+{
+    internal void RefreshResolutionChoices() => _resolution.RefreshChoices();
+
+    internal void EditSettings()
+    {
+        if (!_settings.Enabled)
+            return;
+        SessionOptions options = CurrentOptions;
+        Func<Task<RemoteAudioSnapshot>>? loadRemoteOutput = HasConnection && _view is { } view &&
+            options.Speaker.Id == AudioChoice.RemotePlayback.Id ? view.ListRemoteAudioAsync : null;
+        var currentDisplay = new SessionDisplaySettings(_scaleToFit, _scaleUp, options.ShortcutsToRemote, options.ReleaseFocusWithAltCtrl);
+        using var editor = new SessionOptionsEditor($"{_profile.Name}　{_profile.Host}　{_profile.UserName}", options,
+            loadRemoteOutput, currentDisplay, _screenshots, _resolution.Presets);
+        if (editor.ShowDialog(_presentation.FindForm() ?? this) != DialogResult.OK)
+            return;
+        var changed = editor.Result with { ShrinkToFit = editor.Display.Shrink, EnlargeToFit = editor.Display.Enlarge,
+            ShortcutsToRemote = editor.Display.ShortcutsToRemote, ReleaseFocusWithAltCtrl = editor.Display.ReleaseFocusWithAltCtrl };
+        if (changed.Width != options.Width || changed.Height != options.Height)
+            SetAutomaticResolution(false);
+        if (changed != options || editor.SaveDefault)
+            ChangeSettings(changed, editor.SaveDefault);
+    }
+
+    private SessionOptions CurrentOptions => HasConnection ? _working ?? _request.Options : _request.Options;
+
+    internal void ChangeSettings(SessionOptions options, bool save)
+    {
+        if (!_settings.Enabled)
+            return;
+        try
+        {
+            RdpView.ValidateAudioDevices(options);
+        }
+        catch (Exception ex) when (Expected(ex))
+        {
+            ReportError(ex.Message);
+            _audio.Sync(HasConnection);
+            return;
+        }
+
+        var change = new SettingsRequest(options, save);
+        if (!HasConnection || _working is not SessionOptions previous)
+        {
+            Start(change);
+            return;
+        }
+        bool sameRouting = previous.Microphone.Id == options.Microphone.Id && previous.Speaker.Id == options.Speaker.Id;
+        if (options.ShortcutsToRemote != previous.ShortcutsToRemote)
+        {
+            _backup = previous;
+            Reconnect(change);
+            return;
+        }
+        if (sameRouting && previous.Width == options.Width && previous.Height == options.Height)
+        {
+            if (string.Equals(previous.RemoteSpeaker?.Id, options.RemoteSpeaker?.Id, StringComparison.OrdinalIgnoreCase))
+                FinishSettings(change);
+            else
+                _ = CompleteSettingsAsync(change, previous);
+            return;
+        }
+        _backup = previous;
+        if (!sameRouting || !TryRequestDesktopResize(change))
+            Reconnect(change);
+    }
+
+    private bool TryRequestDesktopResize(SettingsRequest change)
+    {
+        if (_view?.TryResize(change.Options.Width, change.Options.Height) != true)
+            return false;
+        _resizePending = change;
+        SetStatus("解像度を変更中");
+        _resizeTimer.Start();
+        return true;
+    }
+
+    private void ResizeTimedOut()
+    {
+        _resizeTimer.Stop();
+        if (_resizePending is not SettingsRequest pending)
+            return;
+        _resizePending = null;
+        if (pending.MatchWindow)
+            EndAutomaticResize();
+        else
+            Reconnect(pending);
+    }
+
+    private void SelectFixedResolution(ResolutionPreset preset)
+    {
+        SetAutomaticResolution(false);
+        ChangeSettings(CurrentOptions with { Width = preset.Width, Height = preset.Height }, false);
+    }
+
+    private void SetAutomaticResolution(bool enabled)
+    {
+        if (_automaticResolution == enabled)
+            return;
+        if (enabled && _fitWindow)
+            ToggleFitWindow();
+        _automaticResolution = enabled;
+        if (enabled)
+            ReportError("");
+        _resolution.ShowCurrent(new ResolutionPreset(_desktopSize.Width, _desktopSize.Height), enabled);
+        UpdateWindowTools();
+        LayoutDesktop();
+        ScheduleAutomaticResize();
+    }
+
+    private bool CanMatchWindow => _automaticResolution && HasConnection && _settings.Enabled && !_resolution.Input.DroppedDown && _surface.Visible &&
+        _surface.FindForm()?.WindowState != FormWindowState.Minimized && _surface.ClientSize is { Width: > 0, Height: > 0 };
+
+    private void ScheduleAutomaticResize()
+    {
+        if (_closing || Disposing || IsDisposed)
+            return;
+        _automaticResizeTimer.Stop();
+        if (CanMatchWindow)
+            _automaticResizeTimer.Start();
+    }
+
+    private void ApplyAutomaticResolution()
+    {
+        _automaticResizeTimer.Stop();
+        if (!CanMatchWindow)
+            return;
+        Size target = GetAutomaticResolution(_surface.ClientSize);
+        if (target == _desktopSize)
+            return;
+        var options = CurrentOptions with { Width = target.Width, Height = target.Height };
+        if (!TryRequestDesktopResize(new SettingsRequest(options, false, MatchWindow: true)))
+            EndAutomaticResize();
+    }
+
+    private static Size GetAutomaticResolution(Size viewport) => new(
+        Math.Clamp(viewport.Width, SessionOptions.MinDimension, SessionOptions.MaxDimension) & ~1,
+        Math.Clamp(viewport.Height, SessionOptions.MinDimension, SessionOptions.MaxDimension));
+
+    private void EndAutomaticResize()
+    {
+        _working = CurrentOptions with { Width = _desktopSize.Width, Height = _desktopSize.Height };
+        _request = new SettingsRequest(_working, false);
+        SetAutomaticResolution(false);
+        SetStatus("接続中", "接続先が動的な解像度変更に応じなかったため、自動を解除しました。");
+    }
+
+    private async Task CompleteSettingsAsync(SettingsRequest request, SessionOptions? previous)
+    {
+        RdpView? view = _view;
+        if (view is null || !HasConnection || _closing)
+            return;
+        if (request.Options.RemoteSpeaker is AudioChoice speaker)
+        {
+            SetStatus("再生機器を切り替え中");
+            try
+            {
+                RemoteAudioSnapshot snapshot = await view.SelectRemoteAudioAsync(speaker.Id);
+                if (!string.Equals(snapshot.DefaultId, speaker.Id, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("接続先が再生機器の変更を確認できませんでした。");
+            }
+            catch (Exception ex) when (Expected(ex) || ex is TimeoutException or OperationCanceledException or IOException)
+            {
+                if (view == _view && HasConnection && !_closing)
+                {
+                    _working = request.Options with { RemoteSpeaker = previous?.RemoteSpeaker };
+                    _request = request with { Options = _working, SaveDefault = false };
+                    SetDisplayScaling(_working.ShrinkToFit, _working.EnlargeToFit);
+                    SetStatus("接続中", ex.Message);
+                }
+                return;
+            }
+        }
+        if (view != _view || !HasConnection || _closing)
+            return;
+        FinishSettings(request);
+    }
+
+    private void FinishSettings(SettingsRequest request)
+    {
+        _working = request.Options;
+        _request = request with { SaveDefault = false, MatchWindow = false };
+        SetDisplayScaling(request.Options.ShrinkToFit, request.Options.EnlargeToFit);
+        SetStatus("接続中");
+        SaveIfRequested(request);
+    }
+
+    private void SaveIfRequested(SettingsRequest request)
+    {
+        if (request.SaveDefault && !_saveDefaults(_profile.Id, request.Options))
+            ReportError("設定を次回の既定値として保存できませんでした。");
+    }
+
+    internal static string? DescribeSettingsChanges(SessionOptions current, SessionOptions selected)
+    {
+        var changes = new List<string>();
+        if (current.Microphone.Id != selected.Microphone.Id)
+            changes.Add($"マイク　{AudioLabel(current.Microphone, "録音しない")} → {AudioLabel(selected.Microphone, "録音しない")}");
+        if (current.Speaker.Id != selected.Speaker.Id)
+            changes.Add($"スピーカー　{AudioLabel(current.Speaker, "再生しない")} → {AudioLabel(selected.Speaker, "再生しない")}");
+        if (!string.Equals(current.RemoteSpeaker?.Id, selected.RemoteSpeaker?.Id, StringComparison.OrdinalIgnoreCase))
+            changes.Add($"接続先の再生機器　{current.RemoteSpeaker?.Name ?? "指定なし"} → {selected.RemoteSpeaker?.Name ?? "指定なし"}");
+        if (current.Width != selected.Width || current.Height != selected.Height)
+            changes.Add($"解像度　{current.Width} × {current.Height} → {selected.Width} × {selected.Height}");
+        AddSwitch("キーを接続先へ", current.ShortcutsToRemote, selected.ShortcutsToRemote);
+        AddSwitch("Alt+Ctrl でフォーカスを解除", current.ReleaseFocusWithAltCtrl, selected.ReleaseFocusWithAltCtrl);
+        AddSwitch("縮小表示", current.ShrinkToFit, selected.ShrinkToFit);
+        AddSwitch("拡大表示", current.EnlargeToFit, selected.EnlargeToFit);
+        return changes.Count > 0 ? string.Join("\n", changes) : null;
+
+        void AddSwitch(string name, bool before, bool after)
+        {
+            if (before != after)
+                changes.Add($"{name}　{(before ? "オン" : "オフ")} → {(after ? "オン" : "オフ")}");
+        }
+
+        static string AudioLabel(AudioChoice choice, string disabled) =>
+            choice.Id == AudioChoice.Disabled.Id ? disabled : choice.Name;
+    }
+}

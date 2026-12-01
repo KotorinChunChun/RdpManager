@@ -1,0 +1,243 @@
+using RdpManager.Core;
+
+namespace RdpManager;
+
+internal sealed partial class MainForm
+{
+    private void ShowSessionPageMenu(TabControl tabs, TabPage page, Point point)
+    {
+        var menu = NewMenu();
+        if (page.Tag is SessionWindow window)
+            AddManagedCommands(menu, window);
+        else if (page is ExternalRdpPage external)
+            AddExternalPageCommands(menu, external.Tile);
+        if (menu.Items.Count > 0)
+            menu.Show(tabs, point);
+    }
+
+    private void WatchConnectionMenu(Button button, object session, Action<ContextMenuStrip> configure)
+    {
+        _tabDrag.WatchSource(button, _ => session, TearOffSessionTab);
+        button.Click += (_, _) => Open(new Point(0, button.Height));
+        button.MouseUp += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Right)
+                Open(e.Location);
+        };
+
+        void Open(Point point)
+        {
+            var menu = NewMenu();
+            configure(menu);
+            menu.Show(button, point);
+        }
+    }
+
+    private void ShowEntryMenu(ConnectionEntry entry, Control owner, Point point)
+    {
+        if (entry.Profile is Profile profile)
+        {
+            ShowProfileMenu(profile, owner, point, entry.Session);
+            return;
+        }
+        if (entry.Session is not { IsAlive: true } tile)
+            return;
+        var menu = NewMenu();
+        if (tile.Managed is SessionWindow managed)
+        {
+            AddManagedCommands(menu, managed, transientTile: tile);
+        }
+        else
+        {
+            AddExternalCommands(menu, tile);
+        }
+        if (tile.Managed is null)
+            AddExternalClosing(menu, tile);
+        menu.Show(owner, owner.PointToClient(point));
+    }
+
+    private void AddExternalCommands(ContextMenuStrip menu, SessionTile tile, Profile? profile = null)
+    {
+        AddHostCommands(menu, tile);
+        SeparateMenuItems(menu);
+        menu.Items.Add("操作する", null, (_, _) => ActivateTile(tile));
+        menu.Items.Add("公式RDPで開く", null, (_, _) => OpenOriginal(tile));
+        menu.Items.Add("設定を変えて開き直す", null, (_, _) => ReopenExternal(tile));
+        if (profile is not null)
+            menu.Items.Add("再接続", null, async (_, _) => await OpenManagedAsync(profile, external: tile,
+                reconnect: true, confirmExternal: true));
+        menu.Items.Add("接続先を関連付け", null, (_, _) => Associate(tile));
+        if ((profile ?? _profiles.Find(p => p.Id == tile.ProfileId)) is { } target)
+        {
+            SeparateMenuItems(menu);
+            menu.Items.Add("接続情報", null, (_, _) => ShowConnectionInfo(target, external: tile));
+            menu.Items.Add("接続履歴", null, (_, _) => ShowHistory(target));
+            menu.Items.Add("接続診断", null, (_, _) => Diagnose(target));
+        }
+    }
+
+    private void AddExternalClosing(ContextMenuStrip menu, SessionTile tile)
+    {
+        SeparateMenuItems(menu);
+        menu.Items.Add("一覧から分離", null, (_, _) => Detach(tile));
+        menu.Items.Add("切断", null, async (_, _) =>
+        {
+            if (NoticeDialog.ConfirmDisconnect(menu.SourceControl?.FindForm() ?? this, tile.Caption))
+                await CloseExternalAsync(tile);
+        });
+    }
+
+    private void AddExternalPageCommands(ContextMenuStrip menu, SessionTile tile)
+    {
+        AddExternalCommands(menu, tile);
+        AddExternalClosing(menu, tile);
+    }
+
+    private ContextMenuStrip NewMenu()
+    {
+        _tileMenu?.Dispose();
+        _tileMenu = new ContextMenuStrip { Font = Ui.Body };
+        return _tileMenu;
+    }
+
+    private static void SeparateMenuItems(ContextMenuStrip menu)
+    {
+        if (menu.Items.Count > 0 && menu.Items[^1] is not ToolStripSeparator)
+            menu.Items.Add(new ToolStripSeparator());
+    }
+
+    private void AddManagedCommands(ContextMenuStrip menu, SessionWindow window, Profile? profile = null, SessionTile? transientTile = null)
+    {
+        AddHostCommands(menu, window);
+        SeparateMenuItems(menu);
+        menu.Items.Add("操作する", null, (_, _) => ActivateSession(window));
+        menu.Items.Add("設定", null, (_, _) => { ActivateSession(window); window.EditSettings(); });
+        if (!window.IsAutomaticReconnectPending)
+        {
+            menu.Items.Add("再接続", null, async (_, _) =>
+            {
+                if (profile is not null)
+                    await OpenManagedAsync(profile, reconnect: true);
+                else
+                {
+                    ActivateSession(window);
+                    window.ReconnectFromMenu();
+                }
+            });
+        }
+        menu.Items.Add("公式RDPで開く", null, (_, _) => OpenOfficial(window.OfficialProfile));
+        if (window.HasConnection)
+        {
+            SeparateMenuItems(menu);
+            menu.Items.Add("ファイルのドロップコピー", null, (_, _) =>
+            {
+                ActivateSession(window);
+                window.ShowFileDropWindow();
+            });
+            menu.Items.Add("補助プログラムの状態", null, async (_, _) => await window.ShowRemoteHelperStatusAsync());
+        }
+        if (window.CanTransferClipboard)
+        {
+            var clipboard = new ToolStripMenuItem("クリップボード");
+            clipboard.DropDownItems.Add("手元から接続先へ", null, async (_, _) =>
+            {
+                ActivateSession(window);
+                await window.TransferClipboardAsync(toRemote: true);
+            });
+            clipboard.DropDownItems.Add("接続先から手元へ", null, async (_, _) =>
+            {
+                ActivateSession(window);
+                await window.TransferClipboardAsync(toRemote: false);
+            });
+            menu.Items.Add(clipboard);
+        }
+        SeparateMenuItems(menu);
+        menu.Items.Add("接続情報", null, (_, _) => ShowConnectionInfo(window.OfficialProfile, window));
+        menu.Items.Add("接続履歴", null, (_, _) => ShowHistory(profile ?? window.Target, menu.SourceControl?.FindForm()));
+        menu.Items.Add("接続診断", null, (_, _) => Diagnose(profile ?? window.Target));
+        if (profile is null)
+            AddManagedClosing(menu, window, transientTile);
+    }
+
+    private void AddManagedClosing(ContextMenuStrip menu, SessionWindow window, SessionTile? transientTile = null)
+    {
+        SeparateMenuItems(menu);
+        if (!window.IsInMainWindow)
+            menu.Items.Add("メインウィンドウに格納", null, (_, _) => window.HidePresentation());
+        if (transientTile is not null)
+            menu.Items.Add("一覧から分離", null, (_, _) => Detach(transientTile));
+        menu.Items.Add(window.IsAutomaticReconnectPending ? SessionWindow.StopReconnectCommand : "切断",
+            null, (_, _) => window.RequestDisconnect(menu.SourceControl?.FindForm() ?? this));
+    }
+
+    private void AddHostCommands(ContextMenuStrip menu, object item)
+    {
+        var current = FindSessionPage(item)?.Parent as TabControl;
+        if (current is not null)
+            menu.Items.Add("分離", null, (_, _) => SeparateSession(item));
+        var destinations = new ToolStripMenuItem("結合先");
+        destinations.DropDownItems.Add("新規ウィンドウ", null, (_, _) =>
+        {
+            var group = CreateFloatingGroup();
+            if (!MoveSessionToHost(item, group.Tabs))
+                CloseEmptyHost(group.Tabs);
+        });
+        if (current != _sessionTabs)
+            destinations.DropDownItems.Add("メインウィンドウ", null, (_, _) => MoveSessionToHost(item, _sessionTabs));
+        foreach (var group in _floatingGroups.Where(group => !group.Panes.ContainsHost(current) && group.Panes.Count > 0))
+            destinations.DropDownItems.Add(group.GroupName, null, (_, _) => MoveSessionToHost(item, group.Panes.ActiveTabs));
+        foreach (var window in _active.Values.Where(window => window != item && !window.IsDisposed && !_pages.ContainsKey(window)))
+            destinations.DropDownItems.Add(window.ProfileName, null, (_, _) => MergeWithSession(item, window));
+        foreach (var tile in _tiles.Where(tile => tile != item && tile.Managed is null && tile.IsAlive && !_externalPages.ContainsKey(tile)))
+            destinations.DropDownItems.Add(tile.Caption, null, (_, _) => MergeWithSession(item, tile));
+        menu.Items.Add(destinations);
+        if (current?.Parent?.Parent is SessionPanes panes && panes.Count > 1)
+        {
+            bool onRight = current == panes.RightTabs;
+            menu.Items.Add(onRight ? "左側に表示" : "右側に表示", null, (_, _) =>
+                MoveSessionToHost(item, onRight ? panes.LeftTabs : panes.RightTabs));
+        }
+    }
+
+    private void ShowProfileMenu(Profile profile, Control owner, Point point, SessionTile? selectedSession = null)
+    {
+        var menu = NewMenu();
+        var managed = selectedSession is { IsAlive: true } ? selectedSession.Managed : FindManaged(profile);
+        var external = selectedSession is { IsAlive: true, Managed: null } ? selectedSession : FindExternal(profile);
+        if (managed is SessionWindow window)
+            AddManagedCommands(menu, window, profile);
+        else if (external is not null)
+        {
+            AddExternalCommands(menu, external, profile);
+        }
+        else
+        {
+            menu.Items.Add("接続", null, async (_, _) => await OpenManagedAsync(profile));
+            if (profile.WakeMac.Length > 0 && profile.GatewayHost.Length == 0)
+                menu.Items.Add("起動して接続", null, async (_, _) => await WakeAndConnectAsync(profile));
+            menu.Items.Add("公式RDPで開く", null, (_, _) => OpenOfficial(profile)).Enabled = !_launchingOfficial.ContainsKey(Endpoint(profile));
+            SeparateMenuItems(menu);
+            menu.Items.Add("接続情報", null, (_, _) => ShowConnectionInfo(profile));
+            menu.Items.Add("接続履歴", null, (_, _) => ShowHistory(profile));
+            menu.Items.Add("接続診断", null, (_, _) => Diagnose(profile));
+        }
+        SeparateMenuItems(menu);
+        menu.Items.Add("編集", null, (_, _) => EditProfile(profile));
+        menu.Items.Add("一括編集", null, (_, _) =>
+        {
+            HashSet<Guid> targets = owner == _catalog ? SelectedCatalogProfileIds() : [];
+            targets.Add(profile.Id);
+            EditProfiles(targets);
+        }).Enabled = _loadError is null && _profiles.Count > 1;
+        menu.Items.Add("複製", null, (_, _) => DuplicateProfile(profile));
+        menu.Items.Add(profile.Favorite ? "お気に入りから外す" : "お気に入りに追加", null,
+            (_, _) => SaveProfile(profile with { Favorite = !profile.Favorite }));
+        if (managed is not null)
+            AddManagedClosing(menu, managed);
+        else if (external is not null)
+            AddExternalClosing(menu, external);
+        SeparateMenuItems(menu);
+        menu.Items.Add("削除", null, async (_, _) => await DeleteProfileAsync(profile));
+        menu.Show(owner, owner.PointToClient(point));
+    }
+}

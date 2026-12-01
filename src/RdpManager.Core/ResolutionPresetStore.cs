@@ -48,7 +48,7 @@ public readonly record struct ResolutionPreset(int Width, int Height)
 
 public sealed class ResolutionPresetStore(string? path = null)
 {
-    private static readonly ResolutionPreset[] Defaults =
+    public static IReadOnlyList<ResolutionPreset> DefaultSizes { get; } = Array.AsReadOnly<ResolutionPreset>(
     [
         new(800, 600),
         new(750, 1334),
@@ -71,37 +71,45 @@ public sealed class ResolutionPresetStore(string? path = null)
         new(3440, 1440),
         new(3840, 2160),
         new(5120, 2160)
-    ];
-
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    ]);
 
     private readonly string? _path = path is null ? null : Path.GetFullPath(path);
-    private readonly List<ResolutionPreset> _memory = [];
+    private PresetSettings _memory = new([], []);
+    public string? FilePath => _path;
 
-    public IReadOnlyList<ResolutionPreset> List() =>
-        Defaults.Concat(LoadCustom()).Distinct().OrderBy(item => item.Width).ThenBy(item => item.Height).ToArray();
+    private sealed record PresetSettings(ResolutionPreset[] Custom, ResolutionPreset[] RemovedDefaults)
+    {
+        internal ResolutionPreset[] Choices() => Sort(DefaultSizes.Except(RemovedDefaults).Concat(Custom));
+    }
+
+    public IReadOnlyList<ResolutionPreset> List() => Load().Choices();
 
     public void Add(ResolutionPreset preset)
     {
-        if (!preset.IsValid)
-            throw new InvalidDataException($"解像度は縦横ともに {SessionOptions.MinDimension}～{SessionOptions.MaxDimension} ピクセルで入力してください。");
-
-        if (Defaults.Contains(preset))
-            return;
-
-        if (_path is null)
-        {
-            if (!_memory.Contains(preset))
-                _memory.Add(preset);
-            return;
-        }
-
-        var entries = LoadCustom();
-        if (!entries.Contains(preset))
-            WriteCustom(_path, [.. entries, preset]);
+        var current = Load().Choices();
+        SaveChoices([.. current, preset], current);
     }
 
-    private IReadOnlyList<ResolutionPreset> LoadCustom()
+    public void SaveChoices(IEnumerable<ResolutionPreset> choices) => SaveChoices(choices, Load().Choices());
+
+    private void SaveChoices(IEnumerable<ResolutionPreset> choices, ResolutionPreset[] current)
+    {
+        ResolutionPreset[] sizes = Sort(choices);
+        if (sizes.Any(item => !item.IsValid))
+            throw new InvalidDataException($"解像度は縦横ともに {SessionOptions.MinDimension}～{SessionOptions.MaxDimension} ピクセルで入力してください。");
+        if (sizes.SequenceEqual(current))
+            return;
+        var settings = new PresetSettings(sizes.Except(DefaultSizes).ToArray(), DefaultSizes.Except(sizes).ToArray());
+        if (_path is null)
+            _memory = settings;
+        else
+            ProfileStore.WriteAtomically(_path, settings);
+    }
+
+    private static ResolutionPreset[] Sort(IEnumerable<ResolutionPreset> choices) =>
+        choices.Distinct().OrderBy(item => item.Width).ThenBy(item => item.Height).ToArray();
+
+    private PresetSettings Load()
     {
         if (_path is null)
             return _memory;
@@ -109,43 +117,27 @@ public sealed class ResolutionPresetStore(string? path = null)
         try
         {
             using var input = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            var entries = JsonSerializer.Deserialize<ResolutionPreset[]>(input, JsonOptions);
-            if (entries is null || entries.Any(item => !item.IsValid))
+            using var document = JsonDocument.Parse(input);
+            var data = document.RootElement;
+            PresetSettings? settings = data.ValueKind == JsonValueKind.Array
+                ? new(data.Deserialize<ResolutionPreset[]>(ProfileStore.JsonOptions)!, [])
+                : data.Deserialize<PresetSettings>(ProfileStore.JsonOptions);
+            if (settings is not { Custom: not null, RemovedDefaults: not null } ||
+                settings.Custom.Concat(settings.RemovedDefaults).Any(item => !item.IsValid))
                 throw new InvalidDataException("よく使う解像度の設定ファイルに無効な解像度があります。");
-            return entries;
+            return settings;
         }
         catch (FileNotFoundException)
         {
-            return [];
+            return new([], []);
         }
         catch (DirectoryNotFoundException)
         {
-            return [];
+            return new([], []);
         }
         catch (JsonException exception)
         {
             throw new InvalidDataException("よく使う解像度の設定ファイルを読み込めませんでした。", exception);
-        }
-    }
-
-    private static void WriteCustom(string path, ResolutionPreset[] entries)
-    {
-        var directory = Path.GetDirectoryName(path)!;
-        Directory.CreateDirectory(directory);
-        var temporaryPath = Path.Combine(directory, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
-        try
-        {
-            using (var output = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                JsonSerializer.Serialize(output, entries, JsonOptions);
-                output.Flush(flushToDisk: true);
-            }
-
-            File.Move(temporaryPath, path, overwrite: true);
-        }
-        finally
-        {
-            File.Delete(temporaryPath);
         }
     }
 }

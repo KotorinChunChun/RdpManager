@@ -1,9 +1,90 @@
 using System.Reflection;
 using RdpManager;
 using RdpManager.Core;
+using RdpManager.Windows;
 
 internal static partial class Program
 {
+    private static void VerifyDesktopBackgroundSettings()
+    {
+        var data = Directory.CreateTempSubdirectory("RdpManager-background-");
+        var catalog = new ProfileStore(Path.Combine(data.FullName, "profiles.json"));
+        var preferences = new GlobalPreferenceStore(Path.Combine(data.FullName, "application-settings.json"));
+        const int rgb = 0x315A73;
+        Color selected = Color.FromArgb(49, 90, 115);
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        try
+        {
+            File.WriteAllText(preferences.FilePath, "{\"clipboard\":3}");
+            Require(preferences.Load().DesktopBackgroundRgb is null, "Old settings no longer use the default background.");
+            using var manager = new MainForm(catalog, isTest: true);
+            using var source = new Form();
+            var tile = new SessionTile { Handle = source.Handle, ProcessId = (uint)Environment.ProcessId, Caption = "取り込み試験" };
+            using var external = new ExternalRdpPage(tile);
+            var pages = (Dictionary<SessionTile, ExternalRdpPage>)typeof(MainForm).GetField("_externalPages", flags)!.GetValue(manager)!;
+            pages.Add(tile, external);
+            try
+            {
+                manager.Show();
+                var fixture = new Profile { Name = "余白色の試験", Host = "fixture.invalid" };
+                SessionWindow session = OpenFixture(fixture);
+                Require(session.DesktopDropArea.BackColor == Ui.Sidebar, "The old settings changed the default appearance.");
+                typeof(SessionWindow).GetProperty(nameof(SessionWindow.HasConnection), flags)!.SetValue(session, true);
+
+                UseModal<StorageInfoDialog>(() => ButtonNamed(manager, "接続先データの設定").PerformClick(), storage =>
+                {
+                    UseModal<GlobalSettingsEditor>(() => ButtonNamed(storage, "アプリ共通設定").PerformClick(), editor =>
+                    {
+                        var input = ControlOf<ComboBox>(editor, combo => combo.AccessibleName == "接続画面の余白色");
+                        var preview = ControlOf<Panel>(editor, control => control.AccessibleName == "余白色のプレビュー");
+                        RequireInsideEditor(editor, input);
+                        RequireInsideEditor(editor, preview);
+                        Require(input.Text == "濃紺（標準）" && preview.BackColor == Ui.Sidebar, "The default color preview is wrong.");
+                        input.SelectedIndex = input.FindStringExact("白");
+                        Require(preview.BackColor.ToArgb() == Color.White.ToArgb(),
+                            $"Selecting a color did not update the preview: {input.Text}, {preview.BackColor}.");
+                        input.Text = "#12XX34";
+                        ButtonNamed(editor, "保存").PerformClick();
+                        Require(editor.Visible && preferences.Load().DesktopBackgroundRgb is null,
+                            "An invalid color was saved.");
+                        input.Text = "#315a73";
+                        Require(preview.BackColor == selected, "The custom color was not previewed.");
+                        ButtonNamed(editor, "保存").PerformClick();
+                    });
+                    ButtonNamed(storage, "閉じる").PerformClick();
+                });
+
+                Require(preferences.Load().DesktopBackgroundRgb == rgb && session.HasConnection &&
+                    session.DesktopDropArea.BackColor == selected && ControlOf<DesktopFocusPanel>(external).BackColor == selected,
+                    "The saved color was not applied to existing presentations without disconnecting.");
+                session.DisconnectAndClose();
+                var nextProfile = fixture with { Id = Guid.NewGuid() };
+                SessionWindow next = OpenFixture(nextProfile);
+                Require(next.DesktopDropArea.BackColor == selected, "A new presentation does not use the saved color.");
+                next.DisconnectAndClose();
+            }
+            finally
+            {
+                pages.Remove(tile);
+            }
+
+            SessionWindow OpenFixture(Profile profile)
+            {
+                typeof(MainForm).GetMethod("ShowManaged", flags)!.Invoke(manager, [profile, profile.Options, false]);
+                var sessions = (Dictionary<Guid, SessionWindow>)typeof(MainForm).GetField("_active", flags)!.GetValue(manager)!;
+                SessionWindow session = sessions[profile.Id];
+                typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(session, true);
+                return session;
+            }
+        }
+        finally
+        {
+            File.Delete(preferences.FilePath);
+            File.Delete(Path.Combine(data.FullName, "connection-history.json"));
+            data.Delete();
+        }
+    }
+
     private static void VerifySplitAndGlobalSettings(MainForm manager, string directory)
     {
         var preferences = new GlobalPreferenceStore(Path.Combine(directory, "global-qa.json"));
@@ -34,7 +115,6 @@ internal static partial class Program
         using var left = NewWindow("左画面");
         using var right = NewWindow("右画面");
         var drop = typeof(MainForm).GetMethod("DropSessionTab", flags)!;
-        var hide = typeof(MainForm).GetMethod("HideSession", flags)!;
         var panes = ControlOf<SessionPanes>(manager);
         try
         {
@@ -54,14 +134,14 @@ internal static partial class Program
                 panes.RightTabs.ClientSize.Width > 250, "Both original tab presentations must remain visible in usable panes.");
             Require(ControlOf<ComboBox>(page, field => field.AccessibleName == "解像度").Width >= 140,
                 "The session resolution field is too narrow.");
-            hide.Invoke(manager, [left]);
+            CloseFixtureTab(manager, left);
             Require(panes.Panel1Collapsed && panes.RightTabs.Visible && panes.RightTabs.SelectedTab == page,
                 "Closing the left pane should expand the original right tab.");
         }
         finally
         {
-            hide.Invoke(manager, [left]);
-            hide.Invoke(manager, [right]);
+            CloseFixtureTab(manager, left);
+            CloseFixtureTab(manager, right);
         }
 
         var profile = new Profile { Name = "最大化試験", Host = "fixture.invalid" };
@@ -73,7 +153,7 @@ internal static partial class Program
         While(() => !window.IsFullScreen, 1200);
         Require(window.IsFullScreen && window.Bounds == Screen.FromControl(window).Bounds,
             "Maximizing a detached session did not activate full-screen mode.");
-        window.LeaveFullScreen();
+        ExitWithHotkey(window);
         Application.DoEvents();
         Require(!window.IsFullScreen && window.WindowState == FormWindowState.Normal, "Full-screen exit re-maximized the session.");
         window.DisconnectAndClose();
@@ -85,7 +165,20 @@ internal static partial class Program
         While(() => group.FormBorderStyle != FormBorderStyle.None, 1200);
         Require(group.FormBorderStyle == FormBorderStyle.None && group.Bounds == Screen.FromControl(group).Bounds,
             "A detached group did not enter full screen.");
-        typeof(SessionGroupWindow).GetMethod("LeaveFullScreen", flags)!.Invoke(group, null);
+        ExitWithHotkey(group);
         Require(group.WindowState == FormWindowState.Normal && group.Bounds == normal, "The group lost its normal bounds.");
+
+        void ExitWithHotkey(Form target)
+        {
+            target.Activate();
+            While(() => NativeInput.GetForegroundWindow() != target.Handle, 500);
+            if (NativeInput.GetForegroundWindow() == target.Handle)
+                SendMessage(manager.Handle, GlobalHotKey.WmHotKey, 1, 0);
+            else
+            {
+                Console.WriteLine("SKIP foreground hotkey delivery (Windows did not grant foreground activation).");
+                typeof(MainForm).GetMethod("LeaveFullScreen", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [target]);
+            }
+        }
     }
 }
