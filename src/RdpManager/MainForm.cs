@@ -40,6 +40,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly DataGridView _catalog = new()
     {
         Dock = DockStyle.Fill, ReadOnly = true, VirtualMode = true, MultiSelect = true,
+        ClipboardCopyMode = DataGridViewClipboardCopyMode.Disable,
         SelectionMode = DataGridViewSelectionMode.FullRowSelect, RowHeadersVisible = false,
         AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false,
         BackgroundColor = Color.White, BorderStyle = BorderStyle.None, GridColor = Ui.Line,
@@ -107,9 +108,12 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private bool _quitRequested;
     private bool _checkingReachability;
 
-    internal MainForm(ProfileStore store, ResolutionPresetStore? resolutions = null, bool isTest = false)
+    internal MainForm(ProfileStore store, ResolutionPresetStore? resolutions = null, bool isTest = false,
+        (Func<string> Read, Action<string> Write)? profileClipboard = null)
     {
         _store = store;
+        _profileClipboard = profileClipboard ?? (() => Clipboard.GetText(TextDataFormat.UnicodeText),
+            text => Clipboard.SetText(text, TextDataFormat.UnicodeText));
         _focusRelease = new FocusReleaseShortcut(FocusedSessionForRelease, this, ForegroundFullScreenWindow, LeaveFullScreen);
         _board = new TileBoard(GetConnectionBorder);
         _isTest = isTest;
@@ -549,6 +553,19 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData is (Keys.Control | Keys.C) or (Keys.Control | Keys.V) && !_showingTabs)
+        {
+            Control? source = _groups.ContainsFocus ? _groups : _catalog.ContainsFocus ? _catalog :
+                _board.ContainsFocus ? _board : null;
+            if (source is not null)
+            {
+                if (keyData == (Keys.Control | Keys.V))
+                    PasteProfiles();
+                else
+                    CopyProfiles(source, source == _groups ? _groups.SelectedNode?.Tag as Profile : SelectedProfile());
+                return true;
+            }
+        }
         if (keyData == Keys.F2)
         {
             Profile? profile = _groups.ContainsFocus ? _groups.SelectedNode?.Tag as Profile

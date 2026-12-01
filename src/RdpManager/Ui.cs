@@ -83,7 +83,8 @@ internal static class Ui
 
 internal sealed class NoticeDialog : Form
 {
-    internal NoticeDialog(string message, bool confirm = false, string confirmText = "続ける", Rectangle? workingArea = null)
+    internal NoticeDialog(string message, bool confirm = false, string confirmText = "続ける", Rectangle? workingArea = null,
+        string? alternative = null, bool allowConfirmation = true, bool defaultToCancel = false)
     {
         Text = WindowTitle.Create("確認");
         StartPosition = FormStartPosition.CenterParent;
@@ -100,9 +101,18 @@ internal sealed class NoticeDialog : Form
         var label = new Label { Text = message, Dock = DockStyle.Fill, UseMnemonic = false };
         var ok = Ui.Button(confirm ? confirmText : "閉じる", primary: true);
         ok.DialogResult = DialogResult.OK;
+        ok.Enabled = allowConfirmation;
         var cancel = Ui.Button("キャンセル");
         cancel.DialogResult = DialogResult.Cancel;
-        content.Controls.Add(confirm ? Ui.Row(ok, cancel) : Ui.Row(ok), 0, 1);
+        var actions = confirm ? Ui.Row(ok, cancel) : Ui.Row(ok);
+        if (alternative is not null)
+        {
+            var alternate = Ui.Button(alternative);
+            alternate.DialogResult = DialogResult.Yes;
+            actions.Controls.Add(alternate);
+            actions.Controls.SetChildIndex(alternate, 1);
+        }
+        content.Controls.Add(actions, 0, 1);
         if (workingArea is Rectangle area)
         {
             int width = Math.Clamp(area.Width - 48, 400, 560);
@@ -128,8 +138,10 @@ internal sealed class NoticeDialog : Form
         else
             content.Controls.Add(label, 0, 0);
         Controls.Add(content);
-        AcceptButton = ok;
+        AcceptButton = defaultToCancel ? cancel : ok;
         CancelButton = confirm ? cancel : ok;
+        if (defaultToCancel)
+            ActiveControl = cancel;
     }
 
     internal static bool Confirm(IWin32Window owner, string message)

@@ -7,8 +7,8 @@
 ソースから起動するには .NET 10 SDK をインストールし、PowerShell 7 で次を実行します。
 
 ```powershell
-dotnet publish ./src/RdpManager/RdpManager.csproj -c Release -r win-x64 --self-contained false -o ./artifacts/release/v0.1.2
-./artifacts/release/v0.1.2/RdpManager.exe
+dotnet publish ./src/RdpManager/RdpManager.csproj -c Release -r win-x64 --self-contained false -o ./artifacts/release/v0.1.3
+./artifacts/release/v0.1.3/RdpManager.exe
 ```
 
 フレームワーク依存で発行した `RdpManager.exe` と同梱メンテナンスは、Windows に導入された x64 の共有 .NET ランタイムを参照します。標準セットアップと Full も同じ導入先を確認します。通常起動では管理画面を表示し、同じ配置のプロセスが稼働中ならその画面を表示します。`--startup` は無表示起動です。`--test` を指定すると設定の保存先と管理窓口が検証用に分かれ、データは `%LOCALAPPDATA%\RdpManager.Test\` を使います。
@@ -26,6 +26,8 @@ dotnet publish ./src/RdpManager/RdpManager.csproj -c Release -r win-x64 --self-c
 ```powershell
 .\tools\Build-ManagedInstaller.ps1 -KotorinToysRoot '<KotorinToys のソースフォルダー>'
 ```
+
+再リリースでは、製品定義とプロジェクトの版を `0.1.3.1` のように揃えます。第4セグメントには 1～65535 を使い、タグ・配布台帳・ファイル名・製品表示にも同じ版を使います。既存のタグと配布物はそのまま公開し、再リリース版には新しいタグを付けます。KotorinToys 0.1.26 以降の配布スクリプトと共通メンテナンスを使います。
 
 Inno Setup 7.1.0 のコンパイラーは固定 SHA-256 で確認されます。RdpManager と共通メンテナンスはフレームワーク依存で発行し、標準セットアップは開始前に x64 の `Microsoft.NETCore.App` と `Microsoft.WindowsDesktop.App` の 10.0 系を確認します。候補には本体、音声補助、`tool.json`、説明書、両方の MIT ライセンス表記が入ります。
 
@@ -75,5 +77,5 @@ dotnet run --project tests/RdpManager.App.Tests -c Release -- --live-resolution 
 
 ```powershell
 .\tools\Build-RemoteAudio.ps1
-dotnet run --project tests/RdpManager.App.Tests -c Release -- --file-protocol .\artifacts\release\v0.1.2\RdpManager.RemoteAudio.exe
+dotnet run --project tests/RdpManager.App.Tests -c Release -- --file-protocol .\artifacts\release\v0.1.3\RdpManager.RemoteAudio.exe
 ```

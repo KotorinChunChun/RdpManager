@@ -127,7 +127,7 @@ internal static partial class Program
         var timer = (System.Windows.Forms.Timer)typeof(SessionWindow).GetField("_networkRetryTimer", flags)!.GetValue(window)!;
         connected.SetValue(window, true);
         disconnected.Invoke(window, [new RdpDisconnectInfo(1028, 0, null)]);
-        Require(timer.Enabled && window.Status == "自動再接続待ち" && !window.IsDisposed && events.Contains("切断"),
+        Require(timer.Enabled && window.Status == "自動再接続待ち" && !window.IsDisposed && events.Contains("接続中断"),
             "The established tab was not retained during network loss.");
         ButtonNamed(window, SessionWindow.StopReconnectCommand).PerformClick();
         Require(window.IsDisposed && !timer.Enabled && events.Contains("自動再接続を中止"),

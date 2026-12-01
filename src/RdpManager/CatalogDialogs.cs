@@ -29,7 +29,9 @@ internal sealed class StorageInfoDialog : Form
         close.DialogResult = DialogResult.OK;
         var restore = Ui.Button("バックアップから復元");
         restore.DialogResult = DialogResult.Retry;
-        var actions = Ui.Row(close, restore);
+        var backup = Ui.Button("バックアップを作成");
+        backup.DialogResult = DialogResult.Yes;
+        var actions = Ui.Row(close, backup, restore);
         if (editGlobal is not null)
             actions.Controls.Add(Ui.Button("アプリ共通設定", (_, _) => editGlobal()));
         layout.Controls.Add(edition, 0, 0);
@@ -41,6 +43,30 @@ internal sealed class StorageInfoDialog : Form
         Controls.Add(layout);
         AcceptButton = close;
         CancelButton = close;
+    }
+}
+
+internal sealed class BackupSelectionDialog : EditorForm
+{
+    private readonly Dictionary<string, CheckBox> _choices = [];
+    internal string[] SelectedItems { get; private set; } = [];
+
+    internal BackupSelectionDialog(IEnumerable<string> included, bool restoring)
+        : base(restoring ? "復元する項目" : "バックアップする項目", restoring ? "復元" : "続ける")
+    {
+        foreach (string name in included)
+        {
+            var option = new CheckBox { Text = SettingsBackup.Items[name], Checked = true, AutoSize = true };
+            _choices.Add(name, option);
+            AddField("", option);
+        }
+    }
+
+    protected override void ReadValues()
+    {
+        SelectedItems = _choices.Where(choice => choice.Value.Checked).Select(choice => choice.Key).ToArray();
+        if (SelectedItems.Length == 0)
+            throw new InvalidDataException("項目を1つ以上選んでください。");
     }
 }
 
@@ -212,28 +238,35 @@ internal sealed class ConnectionDiagnosticsDialog : Form
     private readonly Label _ping = ResultLabel();
     private readonly Label _tcp = ResultLabel();
 
-    internal ConnectionDiagnosticsDialog(Profile target, Action<Form>? history = null, Action<string>? log = null)
+    internal ConnectionDiagnosticsDialog(Profile target, Action<Form>? history = null, Action<string>? log = null,
+        string? latestFailure = null)
     {
         Text = WindowTitle.Create("接続診断");
         Font = Ui.Body;
         BackColor = Ui.Canvas;
         ForeColor = Ui.Ink;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(580, 250);
-        MinimumSize = new Size(480, 225);
+        ClientSize = new Size(650, 332);
+        MinimumSize = new Size(480, 306);
         AutoScaleMode = AutoScaleMode.Dpi;
         ShowInTaskbar = false;
         var layout = Ui.Vertical(SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize);
         layout.Padding = new Padding(16);
-        var heading = Ui.Label(target.GatewayHost.Length == 0 ? $"{target.Name}　{target.Address}"
-            : $"{target.Name}　RD Gateway {target.GatewayHost}（TCP 443）");
+        bool viaGateway = target.GatewayHost.Length > 0;
+        var heading = Ui.Label($"{target.Name}　{target.Address}");
         heading.Font = Ui.Bold;
-        var results = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, Padding = new Padding(0, 10, 0, 6) };
-        results.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 115));
+        var results = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = viaGateway ? 6 : 4, Padding = new Padding(0, 10, 0, 6) };
+        results.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
         results.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         AddResult("名前解決", _resolution, 0);
         AddResult("Ping", _ping, 1);
-        AddResult(target.GatewayHost.Length == 0 ? "RDPポート" : "Gatewayポート", _tcp, 2);
+        AddResult(viaGateway ? "Gatewayポート" : "RDPポート", _tcp, 2);
+        AddResult("直近の接続失敗", new TextBox { Text = latestFailure ?? "失敗の履歴なし", ReadOnly = true, Dock = DockStyle.Fill }, 3);
+        if (viaGateway)
+        {
+            AddResult("診断先", Ui.Label($"RD Gateway {target.GatewayHost}（TCP 443）"), 4);
+            AddResult("接続先PCの到達", Ui.Label("未確認（Gateway 経由）"), 5);
+        }
         var close = Ui.Button("閉じる", (_, _) => Close(), primary: true);
         close.DialogResult = DialogResult.Cancel;
         layout.Controls.Add(heading, 0, 0);
@@ -245,9 +278,9 @@ internal sealed class ConnectionDiagnosticsDialog : Form
         CancelButton = close;
         Shown += async (_, _) => await RunAsync(target, log);
 
-        void AddResult(string title, Label label, int row)
+        void AddResult(string title, Control label, int row)
         {
-            results.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 3));
+            results.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / results.RowCount));
             results.Controls.Add(Ui.Label(title), 0, row);
             results.Controls.Add(label, 1, row);
         }

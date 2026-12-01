@@ -43,8 +43,18 @@ internal sealed partial class MainForm
 
     private void Diagnose(Profile profile)
     {
+        string failure;
+        try
+        {
+            var entry = _history.LatestFailure(profile.Id);
+            failure = entry is null ? "失敗の履歴なし" : $"{entry.When.ToLocalTime():yyyy/MM/dd HH:mm}　{entry.Action}　{entry.Detail}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            failure = "接続履歴を読み込めません。";
+        }
         using var dialog = new ConnectionDiagnosticsDialog(profile, owner => ShowHistory(profile, owner),
-            detail => RecordHistory(profile.Id, "接続診断", detail));
+            detail => RecordHistory(profile.Id, "接続診断", detail), failure);
         dialog.ShowDialog(this);
     }
 

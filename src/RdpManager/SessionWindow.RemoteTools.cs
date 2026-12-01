@@ -80,12 +80,14 @@ internal sealed partial class SessionWindow
     {
         (ClipboardMode.Off, _) => ClipboardMode.Off,
         (ClipboardMode.AutomaticText, false) => ClipboardMode.ManualText,
+        (ClipboardMode.ManualText, false) => ClipboardMode.ManualText,
         (_, false) => ClipboardMode.Manual,
-        (ClipboardMode.Manual, true) => ClipboardMode.AutomaticText,
+        (ClipboardMode.Manual or ClipboardMode.ManualText, true) => ClipboardMode.AutomaticText,
         _ => global
     };
 
-    private ClipboardMode PreferredClipboardMode => ResolveClipboardMode(_preferences().Clipboard, _clipboardOverride);
+    private ClipboardMode PreferredClipboardMode => _preferences().Clipboard == ClipboardMode.Off
+        ? ClipboardMode.Off : ResolveClipboardMode(_profile.Clipboard ?? _preferences().Clipboard, _clipboardOverride);
 
     private static bool IsAutomatic(ClipboardMode mode) => mode is ClipboardMode.AutomaticText or ClipboardMode.AutomaticAll;
 
@@ -95,10 +97,10 @@ internal sealed partial class SessionWindow
             return;
         ClipboardMode current = _view?.ClipboardMode ?? PreferredClipboardMode;
         bool automatic = !IsAutomatic(current);
-        ClipboardMode selected = ResolveClipboardMode(_preferences().Clipboard, automatic);
+        ClipboardMode selected = ResolveClipboardMode(_profile.Clipboard ?? _preferences().Clipboard, automatic);
         bool SaveChoice()
         {
-            if (_saveClipboardOverride?.Invoke(ProfileId, automatic) == false)
+            if (_profile.Clipboard is null && _saveClipboardOverride?.Invoke(ProfileId, automatic) == false)
             {
                 ReportError("接続先のクリップボード設定を保存できませんでした。");
                 return false;
@@ -113,7 +115,7 @@ internal sealed partial class SessionWindow
             UpdateClipboardTools(busy: false);
     }
 
-    private static string DescribeClipboardMode(ClipboardMode mode) => mode switch
+    internal static string DescribeClipboardMode(ClipboardMode mode) => mode switch
     {
         ClipboardMode.AutomaticText => "常時双方向同期（テキストのみ）",
         ClipboardMode.AutomaticAll => "常時双方向同期（テキスト・画像・ファイル）",

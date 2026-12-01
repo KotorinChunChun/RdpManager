@@ -15,6 +15,12 @@ public sealed class ConnectionHistoryStore(string path)
             return Read().Where(entry => entry.ProfileId == id).Take(80).ToArray();
     }
 
+    public ConnectionHistoryEntry? LatestFailure(Guid id)
+    {
+        lock (_gate)
+            return Read().FirstOrDefault(entry => entry.ProfileId == id && entry.Action is "接続失敗" or "接続中断");
+    }
+
     public void Add(ConnectionHistoryEntry entry)
     {
         lock (_gate)

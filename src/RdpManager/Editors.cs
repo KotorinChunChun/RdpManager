@@ -87,6 +87,8 @@ internal sealed class ProfileEditor : EditorForm
     private readonly TextBox _group;
     private readonly TextBox _tags;
     private readonly CheckBox _favorite;
+    private readonly ComboBox _clipboard = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly ClipboardMode? _originalClipboard;
     private readonly NumericUpDown _port;
     private readonly OptionsFields _options;
     private readonly CheckBox _shrink = new() { Text = "縮小表示", AutoSize = true };
@@ -98,12 +100,18 @@ internal sealed class ProfileEditor : EditorForm
     internal Profile Result { get; private set; }
 
     internal ProfileEditor(Profile profile, bool lockTarget = false, Func<Profile, string?>? save = null, bool isNew = false,
-        string? importSource = null)
+        string? importSource = null, ClipboardMode globalClipboard = ClipboardMode.AutomaticAll)
         : base(importSource is null ? "接続先の設定" : "RDP取込：接続設定の確認")
     {
         Result = profile;
         _save = save;
         _isNew = isNew;
+        _originalClipboard = profile.Clipboard ?? (profile.AutomaticClipboard is { } legacy
+            ? SessionWindow.ResolveClipboardMode(globalClipboard, legacy) : null);
+        _clipboard.Items.Add("アプリ共通設定に従う");
+        foreach (ClipboardMode mode in Enum.GetValues<ClipboardMode>())
+            _clipboard.Items.Add(SessionWindow.DescribeClipboardMode(mode));
+        _clipboard.SelectedIndex = _originalClipboard is { } clipboard ? (int)clipboard + 1 : 0;
         _name = new TextBox { Text = profile.Name };
         if (isNew)
             _name.PlaceholderText = "空欄ならPC名またはIPv4の末尾";
@@ -139,6 +147,7 @@ internal sealed class ProfileEditor : EditorForm
         AddField("マイク", _options.Input);
         AddField("スピーカー", _options.Output);
         AddField("接続先の再生機器", _options.RemoteOutput.Control);
+        AddField("クリップボード", _clipboard);
         AddField("", _favorite);
         if (importSource is not null)
         {
@@ -166,6 +175,9 @@ internal sealed class ProfileEditor : EditorForm
             Favorite = _favorite.Checked, Port = (int)_port.Value,
             Options = _options.Read() with { ShrinkToFit = _shrink.Checked, EnlargeToFit = _enlarge.Checked }
         };
+        var clipboard = _clipboard.SelectedIndex > 0 ? (ClipboardMode?)(_clipboard.SelectedIndex - 1) : null;
+        if (clipboard != _originalClipboard)
+            edited = edited with { Clipboard = clipboard, AutomaticClipboard = null };
         edited.Validate();
         if (_save?.Invoke(edited) is string error)
             throw new IOException(error);

@@ -50,6 +50,10 @@ connection-history.json
 resolution-presets.json
 templates.json
 screenshots.json
+RdpManager-バックアップ-*.json
+RdpManager-接続先-*.json
+profiles-before-restore-*.json
+before-restore-*/
 *.bak
 *.db
 *.db-wal

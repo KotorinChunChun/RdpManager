@@ -60,6 +60,8 @@ public sealed record Profile
     public bool Favorite { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? AutomaticClipboard { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClipboardMode? Clipboard { get; init; }
     public DateTimeOffset? LastConnectedAt { get; init; }
     public SessionOptions Options { get; init; } = SessionOptions.Default;
 
@@ -77,6 +79,8 @@ public sealed record Profile
 
         if (Id == Guid.Empty || UserName is null || Group is null || Tags is null)
             throw new InvalidDataException("接続先データに未設定の項目があります。");
+        if (Clipboard is { } clipboard && !Enum.IsDefined(clipboard))
+            throw new InvalidDataException("クリップボードの同期方法を確認してください。");
     }
 
     public void ValidateRoute()

@@ -26,6 +26,7 @@ Source: "{#StandardInstaller}"; DestName: "rdpmanager-setup.exe"; Flags: dontcop
 
 [Code]
 #include "DesktopRuntime.iss"
+#include "LegacyMsi.iss"
 
 function InstallDesktopRuntime: String;
 var RuntimeFile: String; Code: Integer;
@@ -58,6 +59,12 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var SetupFile, Args, Dir: String; Code: Integer;
 begin
+  Result := LegacyMsiMigrationNotice;
+  if Result <> '' then
+  begin
+    Log(Result);
+    Exit;
+  end;
   Result := InstallDesktopRuntime;
   if Result <> '' then Exit;
 

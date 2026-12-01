@@ -230,6 +230,7 @@ internal sealed partial class MainForm
             EditProfiles(targets);
         }).Enabled = _loadError is null && _profiles.Count > 1;
         menu.Items.Add("複製", null, (_, _) => DuplicateProfile(profile));
+        AddProfileClipboardCommands(menu, owner, profile);
         menu.Items.Add(profile.Favorite ? "お気に入りから外す" : "お気に入りに追加", null,
             (_, _) => SaveProfile(profile with { Favorite = !profile.Favorite }));
         if (managed is not null)

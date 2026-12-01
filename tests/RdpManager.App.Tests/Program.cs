@@ -34,6 +34,13 @@ internal static partial class Program
         Directory.CreateDirectory(directory);
         try
         {
+            if (args is ["--feature-013"])
+            {
+                VerifyProfileClipboard(directory);
+                VerifyGatewayDiagnosis();
+                Console.WriteLine("PASS Catalog clipboard and gateway diagnostics");
+                return 0;
+            }
             var store = new ProfileStore(Path.Combine(directory, "profiles.json"));
             store.Save(CreateProfiles());
             using var manager = new MainForm(store) { Size = new Size(1180, 700) };
@@ -95,6 +102,10 @@ internal static partial class Program
             Console.WriteLine("PASS Storage info identifies the edition and a failed save preserves input for retry");
             VerifyDuplicateProfile(manager, store);
             Console.WriteLine("PASS Duplicate preserves settings and assigns a new identity without connection history");
+            VerifyProfileClipboard(directory);
+            Console.WriteLine("PASS Catalog clipboard shortcuts and menus preserve settings, identity and history");
+            VerifyGatewayDiagnosis();
+            Console.WriteLine("PASS Gateway diagnostics separates the remote PC and latest failure from the gateway probe");
             VerifyTreeGroupDrop(directory);
             Console.WriteLine("PASS Tree drops move profiles into groups and keep the catalog and thumbnails in sync");
             VerifyFullScreenBar();
@@ -145,9 +156,7 @@ internal static partial class Program
         }
         finally
         {
-            foreach (string file in Directory.EnumerateFiles(directory))
-                File.Delete(file);
-            Directory.Delete(directory);
+            Directory.Delete(directory, recursive: true);
         }
     }
 
@@ -1101,13 +1110,13 @@ internal static partial class Program
         {
             UseModal<ProfileEditor>(() => UseToolbarMenu(manager, "追加", "複製"), editor =>
             {
-                Require(ControlOf<TextBox>(editor, control => control.AccessibleName == "表示名").Text == $"{original.Name}2",
+                Require(ControlOf<TextBox>(editor, control => control.AccessibleName == "表示名").Text == $"{original.Name}_2",
                     "The editor did not open with a copy name.");
                 ButtonNamed(editor, "保存").PerformClick();
             });
             UseModal<ProfileEditor>(() => UseToolbarMenu(manager, "追加", "複製"), editor =>
             {
-                Require(ControlOf<TextBox>(editor, control => control.AccessibleName == "表示名").Text == $"{original.Name}3",
+                Require(ControlOf<TextBox>(editor, control => control.AccessibleName == "表示名").Text == $"{original.Name}_3",
                     "The second copy did not use the next available number.");
                 ButtonNamed(editor, "キャンセル").PerformClick();
             });
@@ -1116,7 +1125,7 @@ internal static partial class Program
         {
             filter.SelectedIndex = 0;
         }
-        var copy = store.Load().Single(item => item.Name == $"{original.Name}2");
+        var copy = store.Load().Single(item => item.Name == $"{original.Name}_2");
         Require(copy.Id != original.Id && copy.LastConnectedAt is null &&
             copy with { Id = original.Id, Name = original.Name, LastConnectedAt = original.LastConnectedAt } == original,
             "Duplicating a profile changed its settings or copied its identity/history.");
@@ -1657,6 +1666,8 @@ internal static partial class Program
         second.Show();
         ShowWindow(first.Handle, showMinimizedWithoutActivation);
         Application.DoEvents();
+        if (first.WindowState != FormWindowState.Minimized)
+            first.WindowState = FormWindowState.Minimized;
         var firstTile = new SessionTile
         {
             Caption = first.Text, Handle = first.Handle, ProcessId = (uint)Environment.ProcessId
@@ -1774,7 +1785,7 @@ internal static partial class Program
                 "The common Add menu moved when switching views.");
             var menu = OpenToolbarMenu(manager, "追加");
             Require(menu.Items.OfType<ToolStripMenuItem>().Select(item => item.Text)
-                .SequenceEqual(new[] { "新規", "複製", "RDP取込", "RDPファイル登録", "CSV一括取込" }),
+                .SequenceEqual(new[] { "新規", "複製", "接続先をコピー", "接続先を貼り付け", "RDP取込", "RDPファイル登録", "CSV一括取込" }),
                 "The Add commands or their order differ from the requested menu.");
             menu.Close();
             UseModal<ListPicker<ExternalWindow>>(() => UseToolbarMenu(manager, "追加", "RDP取込"), dialog =>

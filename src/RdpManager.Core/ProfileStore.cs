@@ -83,7 +83,7 @@ public sealed class ProfileStore(string path)
         }
     }
 
-    private static Profile[] Validate(IEnumerable<Profile?> profiles)
+    internal static Profile[] Validate(IEnumerable<Profile?> profiles)
     {
         var entries = new List<Profile>();
         var usedIds = new HashSet<Guid>();

@@ -149,7 +149,7 @@ internal static partial class Program
             preferences: preferences.Load);
         typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(window, true);
         window.Show();
-        window.WindowState = FormWindowState.Maximized;
+        ShowWindow(window.Handle, 3); // SW_MAXIMIZE
         While(() => !window.IsFullScreen, 1200);
         Require(window.IsFullScreen && window.Bounds == Screen.FromControl(window).Bounds,
             "Maximizing a detached session did not activate full-screen mode.");
@@ -161,7 +161,7 @@ internal static partial class Program
         using var group = new SessionGroupWindow(isTest: true, () => true);
         group.Show();
         Rectangle normal = group.Bounds;
-        group.WindowState = FormWindowState.Maximized;
+        ShowWindow(group.Handle, 3); // SW_MAXIMIZE
         While(() => group.FormBorderStyle != FormBorderStyle.None, 1200);
         Require(group.FormBorderStyle == FormBorderStyle.None && group.Bounds == Screen.FromControl(group).Bounds,
             "A detached group did not enter full screen.");

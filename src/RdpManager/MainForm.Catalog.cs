@@ -36,20 +36,26 @@ internal sealed partial class MainForm
                     session.RefreshResolutionChoices();
             });
             if (editor.ShowDialog(ActiveForm ?? this) == DialogResult.OK)
-            {
-                _global = editor.Settings;
-                Color background = Ui.DesktopBackground(_global.DesktopBackgroundRgb);
-                foreach (SessionWindow session in _active.Values)
-                    session.SetDesktopBackground(background);
-                foreach (ExternalRdpPage page in _externalPages.Values)
-                    page.SetDesktopBackground(background);
-                if (_globalLoadFailure is not null && _failureDetails == _globalLoadFailure)
-                    DismissFailure();
-                _globalLoadFailure = null;
-            }
+                ApplyGlobalSettings(editor.Settings);
         });
-        if (dialog.ShowDialog(this) == DialogResult.Retry)
+        DialogResult result = dialog.ShowDialog(this);
+        if (result == DialogResult.Retry)
             RestoreCatalog();
+        else if (result == DialogResult.Yes)
+            SaveSettingsBackup();
+    }
+
+    private void ApplyGlobalSettings(GlobalPreferences settings)
+    {
+        _global = settings;
+        Color background = Ui.DesktopBackground(settings.DesktopBackgroundRgb);
+        foreach (SessionWindow session in _active.Values)
+            session.SetDesktopBackground(background);
+        foreach (ExternalRdpPage page in _externalPages.Values)
+            page.SetDesktopBackground(background);
+        if (_globalLoadFailure is not null && _failureDetails == _globalLoadFailure)
+            DismissFailure();
+        _globalLoadFailure = null;
     }
 
     private void ShowFailure(string message)
@@ -629,18 +635,13 @@ internal sealed partial class MainForm
             return;
         using var editor = new ProfileEditor(profile, IsProfileInUse(profile.Id), value =>
             SaveProfile(value) ? null : _catalogSaveError ?? "接続先を保存できませんでした。",
-            isNew: !_profiles.Any(item => item.Id == profile.Id));
+            isNew: !_profiles.Any(item => item.Id == profile.Id), globalClipboard: _global.Clipboard);
         editor.ShowDialog(this);
     }
 
     private void DuplicateProfile(Profile profile)
     {
-        var names = _profiles.Select(item => item.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        int ordinal = 2;
-        string name;
-        do
-            name = FormattableString.Invariant($"{profile.Name}{ordinal++}");
-        while (names.Contains(name));
+        string name = ProfileClipboard.AvailableDuplicateName(profile.Name, _profiles.Select(item => item.Name), _profiles.Count + 2)!;
         EditProfile(profile with { Id = Guid.NewGuid(), Name = name, LastConnectedAt = null });
     }
 
@@ -754,6 +755,7 @@ internal sealed partial class MainForm
             Options = _global.NewConnectionOptions ?? SessionOptions.Default
         })).Enabled = _loadError is null;
         menu.Items.Add("複製", null, (_, _) => WithProfile(DuplicateProfile)).Enabled = SelectedProfile() is not null;
+        AddProfileClipboardCommands(menu, _catalog.Visible ? _catalog : _board, SelectedProfile());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("RDP取込", null, async (_, _) => await AttachExternalAsync())
         {
@@ -814,7 +816,7 @@ internal sealed partial class MainForm
         }
     }
 
-    private bool CanRestoreCatalog() => _opening.Count == 0 && _active.Count == 0 &&
+    private bool CanRestoreCatalog() => _opening.Count == 0 && _active.Count == 0 && _launchingOfficial.Count == 0 &&
         !_tiles.Any(tile => tile.Managed is null && tile.ProfileId.HasValue && tile.IsAlive);
 
     private void RestoreCatalog()
@@ -829,17 +831,17 @@ internal sealed partial class MainForm
             return;
         try
         {
+            if (SettingsBackup.Read(editor.SelectedPath, _store.DataDirectory) is { } backup)
+            {
+                RestoreSettingsBackup(backup);
+                return;
+            }
             var profiles = ProfileStore.ReadBackup(editor.SelectedPath);
             if (!NoticeDialog.Confirm(this, $"登録一覧を {profiles.Count:N0} 件のバックアップに置き換えますか？\n現在の一覧は自動で退避します。") ||
                 !CanRestoreCatalog())
                 return;
             string? preserved = _store.Restore(profiles);
-            _loadError = null;
-            _profiles.Clear();
-            _profiles.AddRange(profiles);
-            RefreshGroups();
-            RefreshCatalog();
-            ReportCatalogSaved();
+            ApplyRestoredCatalog(profiles);
             _status.Text = preserved is null ? $"{profiles.Count:N0} 件を復元しました。" :
                 $"{profiles.Count:N0} 件を復元しました。退避ファイル　{Path.GetFileName(preserved)}";
         }
@@ -847,6 +849,18 @@ internal sealed partial class MainForm
         {
             ShowFailure($"復元できません。{ex.Message}");
         }
+    }
+
+    private void ApplyRestoredCatalog(IReadOnlyList<Profile> profiles)
+    {
+        if (_loadError is not null && _failureDetails == _loadError)
+            DismissFailure();
+        _loadError = null;
+        _profiles.Clear();
+        _profiles.AddRange(profiles);
+        RefreshGroups();
+        RefreshCatalog();
+        ReportCatalogSaved();
     }
 
     private void ShowTemplateCommands(Control anchor)

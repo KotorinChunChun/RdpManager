@@ -43,6 +43,18 @@ try
             history.Add(last);
             True(new ConnectionHistoryStore(historyPath).ForProfile(id).SequenceEqual([last, first]),
                 "History included another profile or reordered its entries.");
+            history.Add(last with { Action = "ログオン成功" });
+            Equal(last, history.LatestFailure(id));
+        }),
+        ("Profile clipboard round trips portable text without the connection date", () =>
+        {
+            var profile = Entry("端末", 1) with { Clipboard = ClipboardMode.AutomaticText, LastConnectedAt = DateTimeOffset.UtcNow };
+            string clipboard = ProfileClipboard.Format([profile]).Replace("\n", "\r\n");
+            Equal(profile with { LastConnectedAt = null }, ProfileClipboard.Parse(clipboard).Single());
+            Equal("端末_3", ProfileClipboard.AvailableDuplicateName(profile.Name, ["端末_2"], 9));
+            Equal<string?>(null, ProfileClipboard.AvailableDuplicateName(profile.Name, Enumerable.Range(2, 8).Select(i => $"端末_{i}"), 9));
+            Throws<InvalidDataException>(() => ProfileClipboard.Parse("普通のテキスト"));
+            Throws<InvalidDataException>(() => (profile with { Clipboard = (ClipboardMode)42 }).Validate());
         }),
         ("Settings templates round trip and reject duplicate or damaged data", () =>
         {
@@ -85,6 +97,37 @@ try
             True(preserved is not null, "Previous file was not retained.");
             Equal("{damaged", File.ReadAllText(preserved!));
             Equal(profile, store.Load().Single());
+        }),
+        ("Settings backup restores selected items and preserves replaced data", () =>
+        {
+            string source = Path.Combine(testDirectory.FullName, "backup-source");
+            string target = Path.Combine(testDirectory.FullName, "backup-target");
+            string archive = Path.Combine(testDirectory.FullName, "full-backup.json");
+            var profile = Entry("Portable", 1);
+            var preference = new GlobalPreferences(Clipboard: ClipboardMode.Manual);
+            var history = new ConnectionHistoryEntry(profile.Id, DateTimeOffset.UtcNow, "接続失敗", "試験用");
+            new ProfileStore(Path.Combine(source, "profiles.json")).Save([profile]);
+            new GlobalPreferenceStore(Path.Combine(source, "application-settings.json")).Save(preference);
+            new ConnectionHistoryStore(Path.Combine(source, "connection-history.json")).Add(history);
+            SettingsBackup.Save(archive, source, SettingsBackup.Items.Keys);
+            var backup = SettingsBackup.Read(archive, target)!;
+            Equal(3, backup.Included.Count);
+            var replaced = new GlobalPreferences(Clipboard: ClipboardMode.Off);
+            var preferences = new GlobalPreferenceStore(Path.Combine(target, "application-settings.json"));
+            preferences.Save(replaced);
+            var destination = new ProfileStore(Path.Combine(target, "profiles.json"));
+            File.WriteAllText(destination.FilePath, "invalid previous data");
+            string saved = backup.Restore(target, ["profiles.json", "connection-history.json"]);
+            Equal("invalid previous data", File.ReadAllText(Path.Combine(saved, "profiles.json")));
+            Equal(profile, destination.Load().Single());
+            Equal(replaced, preferences.Load());
+            Equal(history, new ConnectionHistoryStore(Path.Combine(target, "connection-history.json")).LatestFailure(profile.Id));
+            backup.Restore(target, ["application-settings.json"]);
+            Equal(preference, preferences.Load());
+            string invalid = Path.Combine(testDirectory.FullName, "bad-full-backup.json");
+            File.WriteAllText(invalid, "{\"version\":1,\"files\":{\"../profiles.json\":[]}}");
+            Throws<InvalidDataException>(() => SettingsBackup.Read(invalid, target));
+            Equal(profile, destination.Load().Single());
         }),
         ("Diagnostics reports the selected TCP endpoint independently of Ping", () =>
         {

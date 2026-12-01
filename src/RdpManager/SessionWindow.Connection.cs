@@ -180,7 +180,7 @@ internal sealed partial class SessionWindow
             DisconnectAndClose();
             return;
         }
-        _recordHistory?.Invoke(wasConnected ? "切断" : "接続失敗", detail);
+        _recordHistory?.Invoke(info.IsServerReboot ? "接続先の再起動" : wasConnected ? "接続中断" : "接続失敗", detail);
         if (info.IsServerReboot && !IsRestarting)
         {
             _restartDeadline = Environment.TickCount64 + RestartWaitMilliseconds;
