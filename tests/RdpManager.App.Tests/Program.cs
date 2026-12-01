@@ -1650,11 +1650,12 @@ internal static partial class Program
         const int leftDown = 0x0201;
         const int leftUp = 0x0202;
         const int rightDown = 0x0204;
+        const int showMinimizedWithoutActivation = 7;
         using var first = new PreviewSource { Text = "切り替え先" };
         using var second = new PreviewSource { Text = "隣のウィンドウ" };
         first.Show();
         second.Show();
-        first.WindowState = FormWindowState.Minimized;
+        ShowWindow(first.Handle, showMinimizedWithoutActivation);
         Application.DoEvents();
         var firstTile = new SessionTile
         {
@@ -1682,10 +1683,12 @@ internal static partial class Program
         {
             SendMessage(manager.Handle, GlobalHotKey.WmHotKey, 1, 0);
             Require(board.Visible, "The dashboard did not open through its shortcut message.");
+            Require(firstTile.IsMinimized, $"The preview fixture did not minimize ({first.WindowState}).");
             var tilePoint = new Point(board.LogicalToDeviceUnits(16), board.LogicalToDeviceUnits(17));
             SendMouse(board, leftDown, Point.Empty);
             SendMouse(board, leftUp, tilePoint);
-            Require(raised.Count == 0 && firstTile.IsMinimized, "A press outside the tile selected it on release.");
+            Require(raised.Count == 0 && firstTile.IsMinimized,
+                $"A press outside the tile changed the source on release (activations={raised.Count}, state={first.WindowState}).");
 
             SendMouse(board, leftDown, tilePoint);
             Require(raised.Count == 0 && firstTile.IsMinimized, "The tile activated before release.");
@@ -1735,6 +1738,10 @@ internal static partial class Program
             SelectView(manager, "リスト");
         }
     }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(nint window, int command);
 
     private static void SendMouse(Control control, int message, Point point)
     {

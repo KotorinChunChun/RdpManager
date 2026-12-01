@@ -11,7 +11,7 @@ dotnet publish ./src/RdpManager/RdpManager.csproj -c Release -r win-x64 --self-c
 ./artifacts/release/v0.1.2/RdpManager.exe
 ```
 
-フレームワーク依存で発行した `RdpManager.exe` のランタイム検索先は、環境変数で明示した場所とシステムの .NET インストール先です。通常起動では管理画面を表示し、同じ配置のプロセスが稼働中ならその画面を表示します。`--startup` は無表示起動です。`--test` を指定すると設定の保存先と管理窓口が検証用に分かれ、データは `%LOCALAPPDATA%\RdpManager.Test\` を使います。
+フレームワーク依存で発行した `RdpManager.exe` と同梱メンテナンスは、Windows に導入された x64 の共有 .NET ランタイムを参照します。標準セットアップと Full も同じ導入先を確認します。通常起動では管理画面を表示し、同じ配置のプロセスが稼働中ならその画面を表示します。`--startup` は無表示起動です。`--test` を指定すると設定の保存先と管理窓口が検証用に分かれ、データは `%LOCALAPPDATA%\RdpManager.Test\` を使います。
 
 ## KotorinToys の管理契約
 
@@ -27,13 +27,17 @@ dotnet publish ./src/RdpManager/RdpManager.csproj -c Release -r win-x64 --self-c
 .\tools\Build-ManagedInstaller.ps1 -KotorinToysRoot '<KotorinToys のソースフォルダー>'
 ```
 
-Inno Setup 7.1.0 のコンパイラーは固定 SHA-256 で確認されます。RdpManager と共通メンテナンスはフレームワーク依存で発行し、セットアップ開始前に x64 の `Microsoft.NETCore.App` と `Microsoft.WindowsDesktop.App` の 10.0 系を確認します。候補には本体、音声補助、`tool.json`、説明書、両方の MIT ライセンス表記が入ります。
+Inno Setup 7.1.0 のコンパイラーは固定 SHA-256 で確認されます。RdpManager と共通メンテナンスはフレームワーク依存で発行し、標準セットアップは開始前に x64 の `Microsoft.NETCore.App` と `Microsoft.WindowsDesktop.App` の 10.0 系を確認します。候補には本体、音声補助、`tool.json`、説明書、両方の MIT ライセンス表記が入ります。
+
+Full セットアップは標準セットアップと Microsoft 公式の Desktop Runtime x64 インストーラーを同梱します。生成時に公式メタデータの SHA-512 と Microsoft の Authenticode 署名を照合し、実行時に同梱ファイルの SHA-256 を確認します。Full はランタイムが必要な場合にだけ共有ランタイムの導入を要求します。続く標準セットアップは元のユーザーで実行します。
 
 成果物は `dev/history/vX.Y.Z/logs/<実行識別子>/` に生成されます。
 
-- `RdpManager-X.Y.Z-setup.exe`
-- `RdpManager-packages.json`
-- `SHA256SUMS`
+- `RdpManager-X.Y.Z-win-x64.zip` — 展開して直接起動
+- `RdpManager-X.Y.Z-setup.exe` — KotorinToys 対応の標準セットアップ
+- `RdpManager-X.Y.Z-full-setup.exe` — Desktop Runtime インストーラー同梱
+- `RdpManager-packages.json` — 標準セットアップ1件の配布台帳
+- `SHA256SUMS` — 3種類の配布物の照合用
 
 ## 公開前後の確認
 

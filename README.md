@@ -4,15 +4,15 @@ RdpManager は、複数の Windows PC へのリモートデスクトップ接続
 
 ## 利用の準備
 
-- **操作する PC** は Windows 11 x64 が対象です。v0.1.2 以降を導入する場合は、事前に .NET 10 デスクトップ ランタイム（Windows x64）をインストールしてください。[Microsoft の .NET 10 ダウンロード](https://dotnet.microsoft.com/ja-jp/download/dotnet/10.0)
+- **操作する PC** は Windows 11 x64 が対象です。標準セットアップと ZIP 版には .NET 10 デスクトップ ランタイム（Windows x64）が必要です。未導入の場合は Full セットアップを使えます。[Microsoft の .NET 10 ダウンロード](https://dotnet.microsoft.com/ja-jp/download/dotnet/10.0)
 - **接続先の PC** は Windows Pro、Enterprise、Education、Windows Server などの RDP ホスト対応エディションが必要です。「設定」→「システム」→「リモート デスクトップ」で接続を許可します。[Windows の接続許可の設定](https://learn.microsoft.com/ja-jp/windows-server/remote/remote-desktop-services/remotepc/remote-desktop-allow-access)
 
 ## インストール
 
-1. KotorinToys 0.1.25 以降で「状態を更新」を押し、RdpManager を選んで「インストール」を押します。単体で導入する場合は、GitHub Releases で公開されている `RdpManager-<版>-setup.exe` を使用します。[KotorinToys](https://github.com/KotorinChunChun/KotorinToys) · [RdpManager の公開版](https://github.com/KotorinChunChun/RdpManager/releases)
+1. KotorinToys 0.1.25 以降で「状態を更新」を押し、RdpManager を選んで「インストール」を押します。単体で導入する場合は、GitHub Releases で標準または Full セットアップを選びます。[KotorinToys](https://github.com/KotorinChunChun/KotorinToys) · [RdpManager の公開版](https://github.com/KotorinChunChun/RdpManager/releases)
 2. KotorinToys の一覧またはスタートメニューから RdpManager を起動します。
 
-旧版からの移行と自動起動の設定は、利用ガイドを参照してください。[インストール・更新と自動起動](docs/user-guide.md#インストール更新と自動起動)
+配布物の選び方、旧版からの移行、自動起動は利用ガイドを参照してください。[インストール・更新と自動起動](docs/user-guide.md#インストール更新と自動起動)
 
 ## 最初の接続
 

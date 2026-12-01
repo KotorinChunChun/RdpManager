@@ -11,6 +11,7 @@ internal sealed class BulkProfileEditor : EditorForm
     private readonly ComboBox _speaker = Choices("再生しない", "Windowsの既定", AudioChoice.RemotePlayback.Name);
     private readonly ComboBox _shrink = Choices("オフ", "オン");
     private readonly ComboBox _enlarge = Choices("オフ", "オン");
+    private readonly ToolTip _applyHint = new();
     private readonly CheckBox _changeGroup;
     private readonly CheckBox _changeSize;
     private readonly CheckBox _changeMic;
@@ -27,7 +28,6 @@ internal sealed class BulkProfileEditor : EditorForm
         foreach (var profile in profiles)
             _targets.Items.Add(new Target(profile.Id, $"{profile.Name}　{profile.Address}"), selected.Contains(profile.Id));
         AddField("対象の接続先", _targets);
-        AddField("", Ui.Label("チェックした項目を次回の接続から適用します。"));
         _size.SetChoices(resolutions);
         _size.Text = new ResolutionPreset(SessionOptions.Default.Width, SessionOptions.Default.Height).ToString();
         _changeGroup = AddOption("グループ", _group);
@@ -46,11 +46,21 @@ internal sealed class BulkProfileEditor : EditorForm
     private CheckBox AddOption(string name, Control input)
     {
         var apply = new CheckBox { Text = "変更", AutoSize = true, AccessibleName = $"{name}を変更" };
+        const string hint = "チェックした項目を次回の接続から適用します。";
+        apply.AccessibleDescription = hint;
+        _applyHint.SetToolTip(apply, hint);
         input.AccessibleName = name;
         input.Enabled = false;
         apply.CheckedChanged += (_, _) => input.Enabled = apply.Checked;
         AddField(name, Ui.Row(apply, input));
         return apply;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            _applyHint.Dispose();
+        base.Dispose(disposing);
     }
 
     private static ComboBox Choices(params string[] choices)

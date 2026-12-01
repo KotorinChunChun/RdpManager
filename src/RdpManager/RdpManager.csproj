@@ -9,8 +9,8 @@
     <Version>0.1.2</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>RdpManager.ico</ApplicationIcon>
-    <!-- In-place upgrades can leave hostfxr.dll from a formerly bundled runtime. -->
-    <AppHostDotNetSearch Condition="'$(SelfContained)' != 'true'">EnvironmentVariable;Global</AppHostDotNetSearch>
+    <!-- セットアップと起動で、Windows に導入された共有ランタイムを使う。 -->
+    <AppHostDotNetSearch Condition="'$(SelfContained)' != 'true'">Global</AppHostDotNetSearch>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../RdpManager.Core/RdpManager.Core.csproj" />

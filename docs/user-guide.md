@@ -5,7 +5,8 @@
 ## インストール・更新と自動起動
 
 - KotorinToys 0.1.25 以降で「状態を更新」を押し、RdpManager の行から公開版をインストールできます。導入済みのアプリは一覧の「更新」列で対象版を確認できます。[KotorinToys の使い方](https://github.com/KotorinChunChun/KotorinToys/blob/main/docs/USERS_GUIDE.md)
-- v0.1.2 以降のセットアップには、操作する PC に .NET 10 デスクトップ ランタイム（Windows x64）が必要です。v0.1.1 はランタイムを同梱しています。[Microsoft の .NET 10 ダウンロード](https://dotnet.microsoft.com/ja-jp/download/dotnet/10.0)
+- v0.1.2 の標準セットアップ（`-setup.exe`）と ZIP 版は .NET 10 デスクトップ ランタイム（Windows x64）を使用します。ランタイムがない PC では、Full セットアップ（`-full-setup.exe`）を通常の方法で開き、.NET の導入に必要な管理者権限を承認します。RdpManager は現在のユーザーに導入され、以後は KotorinToys や標準セットアップから更新できます。[公開版のダウンロード](https://github.com/KotorinChunChun/RdpManager/releases)
+- ZIP 版はフォルダー全体を展開し、中の `RdpManager.exe` を開きます。インストール版と同じ接続先・設定・履歴を使用します。[Microsoft の .NET 10 ダウンロード](https://dotnet.microsoft.com/ja-jp/download/dotnet/10.0)
 - v0.1.0 の MSI から移行する場合は、RdpManager を終了し、Windows の「設定」→「アプリ」→「インストールされているアプリ」から旧版をアンインストールしてから管理版を導入します。v0.1.1 から v0.1.2 以降へ移行するとき、同梱ランタイムのファイルも整理する場合は、先に .NET 10 を用意し、KotorinToys で旧版をアンインストールしてから導入し直します。接続先・設定・履歴の保存フォルダーは共通です。
 - 管理中の接続、取り込んだ Windows 標準 RDP ウィンドウ、開いているダイアログがあるときは、KotorinToys からの停止が拒否されます。更新や削除を行うときは、接続を切断し、取り込んだウィンドウを元に戻し、ダイアログを閉じてから実行します。
 - サインイン時の自動起動は初期状態で「自動起動なし」です。必要な場合は KotorinToys の「本体設定・自動起動」で設定します。自動起動時は無表示で始まり、一覧から RdpManager の画面を開けます。[KotorinToys の自動起動設定](https://github.com/KotorinChunChun/KotorinToys/blob/main/docs/startup-settings.md)

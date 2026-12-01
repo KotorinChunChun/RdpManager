@@ -4,6 +4,34 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Get-DesktopRuntimeInstaller([string]$Directory) {
+    $metadataUrl = 'https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json'
+    $metadata = Invoke-RestMethod -Uri $metadataUrl -TimeoutSec 30
+    $latest = $metadata.'latest-runtime'
+    $runtime = @($metadata.releases.windowsdesktop | Where-Object version -CEQ $latest)
+    $asset = @($runtime.files | Where-Object { $_.rid -ceq 'win-x64' -and $_.name -ceq 'windowsdesktop-runtime-win-x64.exe' })
+    $name = "windowsdesktop-runtime-$latest-win-x64.exe"
+    $url = "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/$latest/$name"
+    if ($latest -notmatch '^10\.0\.\d+$' -or $runtime.Count -ne 1 -or $asset.Count -ne 1 -or
+        $asset[0].url -cne $url -or $asset[0].hash -notmatch '^[0-9a-f]{128}$') {
+        throw 'Microsoft の配布メタデータを照合できません。'
+    }
+
+    $path = Join-Path $Directory $name
+    Invoke-WebRequest -Uri $url -OutFile $path -TimeoutSec 120 -MaximumRedirection 0
+    $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA512).Hash.ToLowerInvariant()
+    $signature = Get-AuthenticodeSignature -LiteralPath $path
+    if ($hash -cne $asset[0].hash -or $signature.Status -ne 'Valid' -or
+        $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -cne '.NET' -or
+        $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=Microsoft Corporation(?:,|$)') {
+        throw '公式 .NET インストーラーの SHA-512 または署名を確認できません。'
+    }
+    [ordered]@{ version=$latest; url=$url; sha512=$hash; publisher='Microsoft Corporation' } |
+        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Directory 'desktop-runtime.json') -Encoding utf8
+    return $path
+}
+
 $root = Split-Path -Parent $PSScriptRoot
 $hostRoot = (Resolve-Path -LiteralPath $KotorinToysRoot).Path
 $definition = Get-Content -LiteralPath (Join-Path $root 'tool.json') -Raw | ConvertFrom-Json
@@ -32,7 +60,7 @@ $publishArgs = @('-c','Release','-r','win-x64','--self-contained','false',
     '-p:DebugType=None','-p:DebugSymbols=false','--nologo','-warnaserror')
 dotnet publish $project @publishArgs -o $payload
 if ($LASTEXITCODE -ne 0) { throw 'RdpManager の発行に失敗しました。' }
-dotnet publish $maintenance @publishArgs --artifacts-path (Join-Path $output 'build') -o (Join-Path $payload 'maintenance')
+dotnet publish $maintenance @publishArgs -p:AppHostDotNetSearch=Global --artifacts-path (Join-Path $output 'build') -o (Join-Path $payload 'maintenance')
 if ($LASTEXITCODE -ne 0) { throw '共通メンテナンスの発行に失敗しました。' }
 foreach ($target in @(
     @{ File = 'RdpManager.runtimeconfig.json'; Framework = 'Microsoft.WindowsDesktop.App' },
@@ -70,7 +98,22 @@ if ($version.ProductName -ne 'RdpManager' -or
 if ($LASTEXITCODE -ne 0) { throw 'セットアップの生成に失敗しました。' }
 
 $file = "RdpManager-$projectVersion-setup.exe"
-$hash = (Get-FileHash -LiteralPath (Join-Path $output $file)).Hash.ToLowerInvariant()
+$standard = Join-Path $output $file
+$hash = (Get-FileHash -LiteralPath $standard).Hash.ToLowerInvariant()
+$zip = "RdpManager-$projectVersion-win-x64.zip"
+$portableFiles = Get-ChildItem -LiteralPath $payload | Where-Object Name -ne 'maintenance'
+Compress-Archive -LiteralPath $portableFiles.FullName -DestinationPath (Join-Path $output $zip)
+
+$runtimeDirectory = Join-Path $output 'runtime'
+New-Item -ItemType Directory -Path $runtimeDirectory | Out-Null
+$runtimeInstaller = Get-DesktopRuntimeInstaller $runtimeDirectory
+$runtimeHash = (Get-FileHash -LiteralPath $runtimeInstaller).Hash.ToLowerInvariant()
+& $compiler '--quiet-progress' "--define=ProductVersion=$projectVersion" "--define=OutputDirectory=$output" `
+    "--define=RuntimeInstaller=$runtimeInstaller" "--define=RuntimeSha256=$runtimeHash" `
+    "--define=StandardInstaller=$standard" "--define=StandardSha256=$hash" `
+    (Join-Path $PSScriptRoot 'RdpManagerFullSetup.iss')
+if ($LASTEXITCODE -ne 0) { throw 'Full セットアップの生成に失敗しました。' }
+
 $package = [ordered]@{
     id = $definition.id
     name = $definition.name
@@ -82,5 +125,9 @@ $package = [ordered]@{
 }
 [ordered]@{schemaVersion=1;distributionStatus='published';packages=@($package)} |
     ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $output 'RdpManager-packages.json') -Encoding utf8
-"$hash  $file" | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS') -Encoding ascii
+$checksums = foreach ($name in $file,"RdpManager-$projectVersion-full-setup.exe",$zip) {
+    $checksum = (Get-FileHash -LiteralPath (Join-Path $output $name)).Hash.ToLowerInvariant()
+    "$checksum  $name"
+}
+$checksums | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS') -Encoding ascii
 Write-Output $output
