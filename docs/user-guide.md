@@ -1,6 +1,14 @@
 # RdpManager 利用ガイド
 
-初回のビルド、起動、接続先の登録手順は [README](../README.md) にあります。
+初回の導入、起動、接続先の登録手順は [README](../README.md) にあります。
+
+## インストール・更新と自動起動
+
+- KotorinToys 0.1.25 以降で「状態を更新」を押し、RdpManager の行から公開版をインストールできます。導入済みのアプリは一覧の「更新」列で対象版を確認できます。[KotorinToys の使い方](https://github.com/KotorinChunChun/KotorinToys/blob/main/docs/USERS_GUIDE.md)
+- v0.1.2 以降のセットアップには、操作する PC に .NET 10 デスクトップ ランタイム（Windows x64）が必要です。v0.1.1 はランタイムを同梱しています。[Microsoft の .NET 10 ダウンロード](https://dotnet.microsoft.com/ja-jp/download/dotnet/10.0)
+- v0.1.0 の MSI から移行する場合は、RdpManager を終了し、Windows の「設定」→「アプリ」→「インストールされているアプリ」から旧版をアンインストールしてから管理版を導入します。v0.1.1 から v0.1.2 以降へ移行するとき、同梱ランタイムのファイルも整理する場合は、先に .NET 10 を用意し、KotorinToys で旧版をアンインストールしてから導入し直します。接続先・設定・履歴の保存フォルダーは共通です。
+- 管理中の接続、取り込んだ Windows 標準 RDP ウィンドウ、開いているダイアログがあるときは、KotorinToys からの停止が拒否されます。更新や削除を行うときは、接続を切断し、取り込んだウィンドウを元に戻し、ダイアログを閉じてから実行します。
+- サインイン時の自動起動は初期状態で「自動起動なし」です。必要な場合は KotorinToys の「本体設定・自動起動」で設定します。自動起動時は無表示で始まり、一覧から RdpManager の画面を開けます。[KotorinToys の自動起動設定](https://github.com/KotorinChunChun/KotorinToys/blob/main/docs/startup-settings.md)
 
 ## 接続先を探す・まとめて登録する
 
@@ -143,11 +151,8 @@ RdpManager の独立ウィンドウを右上の×で閉じると、「メイン�
 
 管理画面の下に出た失敗通知は、検索や表示を切り替えても残ります。「詳細」で内容を確認し、「通知を閉じる」で消せます。共通設定を読み込めなかった場合は、対象ファイルと理由を通知の詳細と「アプリ共通設定」に表示します。
 
-| 起動方法 | データフォルダー |
-| --- | --- |
-| 通常の起動 | `%LOCALAPPDATA%\RdpManager\` |
-| `RdpManager.exe --test` | `%LOCALAPPDATA%\RdpManager.Test\` |
+通常のデータフォルダーは `%LOCALAPPDATA%\RdpManager\` です。
 
 **接続先一覧をバックアップする**には、管理画面左側の「出力」で新しい JSON ファイル名を指定します。復元するときは、管理接続を切断し、関連付けた公式 RDP を分離してから、左下の「設定」→「バックアップから復元」を選びます。件数を確認して確定すると、現在の一覧を自動退避してバックアップの内容に置き換えます。
 
-**設定も含めて別の PC に移す**には、アプリを終了して該当版のデータフォルダーをコピーします。一覧は `profiles.json`、解像度候補は `resolution-presets.json`、テンプレートは `templates.json`、スクリーンショットの保存先は `screenshots.json`、アプリ共通設定は `application-settings.json` です。「出力」の対象は接続先一覧です。移行先では音声機器と PNG 保存先を選び直し、必要に応じて Windows の資格情報を入力します。
+**設定や履歴も含めて別の PC に移す**には、アプリを終了してデータフォルダーをコピーします。一覧は `profiles.json`、接続履歴は `connection-history.json`、解像度候補は `resolution-presets.json`、テンプレートは `templates.json`、スクリーンショットの保存先は `screenshots.json`、アプリ共通設定は `application-settings.json` です。「出力」の対象は接続先一覧です。移行先では音声機器と PNG 保存先を選び直し、必要に応じて Windows の資格情報を入力します。
