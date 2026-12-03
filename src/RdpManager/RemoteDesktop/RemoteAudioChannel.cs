@@ -5,6 +5,8 @@ namespace RdpManager.RemoteDesktop;
 
 public sealed record RemoteAudioSnapshot(IReadOnlyList<AudioChoice> Devices, string? DefaultId);
 
+internal enum CompressionAction { Status, Apply, Restore }
+
 // A channel belongs to one RdpView. Calls and callbacks are dispatched on its UI thread.
 internal sealed class RemoteAudioChannel(Action<string> send, TimeSpan? responseTimeout = null)
 {
@@ -39,7 +41,31 @@ internal sealed class RemoteAudioChannel(Action<string> send, TimeSpan? response
     internal Task<byte[]> FileAsync(string command, byte[]? data = null) =>
         RequestDataAsync("FILE", command, data, "接続先で補助プログラムを --file-drop 付きで起動してください。");
 
-    private async Task<byte[]> RequestDataAsync(string kind, string command, byte[]? data, string timeoutMessage)
+    internal async Task<string> CompressionAsync(CompressionAction action)
+    {
+        bool readOnly = action == CompressionAction.Status;
+        string command = action switch
+        {
+            CompressionAction.Status => "PSTATUS",
+            CompressionAction.Apply => "PAPPLY",
+            CompressionAction.Restore => "PRESTORE",
+            _ => throw new ArgumentOutOfRangeException(nameof(action))
+        };
+        const string updateHelper = "接続先で最新版の補助プログラムを --rdp-compression 付きで起動してください。";
+        try
+        {
+            return Utf8.GetString(await RequestDataAsync("POLICY", command, null,
+                readOnly ? updateHelper : "接続先での承認と更新結果が時間内に届きませんでした。現在値を確認してください。",
+                readOnly ? null : TimeSpan.FromMinutes(5)));
+        }
+        catch (InvalidOperationException ex) when (ex.Message.StartsWith("未対応", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(updateHelper, ex);
+        }
+    }
+
+    private async Task<byte[]> RequestDataAsync(string kind, string command, byte[]? data, string timeoutMessage,
+        TimeSpan? timeout = null)
     {
         if (_dataRequests.Count >= MaxPending || data?.Length > MaxClipboardBytes)
             throw new InvalidOperationException("RDPのデータ転送要求が処理できません。");
@@ -52,7 +78,7 @@ internal sealed class RemoteAudioChannel(Action<string> send, TimeSpan? response
             const int chunkSize = 750;
             for (int offset = 0; offset < frame.Length; offset += chunkSize)
                 send(frame.Substring(offset, Math.Min(chunkSize, frame.Length - offset)));
-            return await reply.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            return await reply.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(3));
         }
         catch (TimeoutException ex)
         {

@@ -54,7 +54,6 @@ internal static partial class Program
                 [(Action<string>)(_ => { }), (Func<string>)(() => target), (Func<bool, bool>)(_ => allowed)], null)!;
             void Host(string method, params object[] values) => hostType.GetMethod(method, methods)!.Invoke(host, values);
             Host("Connect", true);
-            var handle = hostType.GetMethod("Handle", methods)!;
             var protocol = helperAssembly.GetType("RdpManager.RemoteAudio.AudioProtocol", throwOnError: true)!;
             var dispatch = protocol.GetMethod("Handle", BindingFlags.Static | BindingFlags.NonPublic)!;
             RemoteAudioChannel channel = null!;
@@ -64,11 +63,9 @@ internal static partial class Program
                 buffer += frame;
                 if (!buffer.EndsWith('\n'))
                     return;
-                string[] fields = buffer.TrimEnd('\n').Split('|');
+                string line = buffer.TrimEnd('\n');
                 buffer = "";
-                var reply = fields[0] == "HINFO"
-                    ? (IEnumerable<string>)dispatch.Invoke(null, [string.Join('|', fields), false, host])!
-                    : (string[])handle.Invoke(host, [fields])!;
+                var reply = (IEnumerable<string>)dispatch.Invoke(null, [line, false, host, false])!;
                 foreach (string response in reply)
                 {
                     for (int start = 0; start < response.Length; start += 400)
@@ -106,6 +103,17 @@ internal static partial class Program
             Require(progress.First() == 0 && progress.Last() == fixture.Length && progress.Count > 3,
                 "Per-file progress was not reported on the retried transfer.");
             Require(transfer.ReceiveAsync(default).GetAwaiter().GetResult() is null, "A completed file stayed queued for retry.");
+
+            Host("Offer", (object)Enumerable.Repeat(source, FileDropStorage.MaximumFiles).ToArray());
+            channel.FileAsync("FTAKE2").GetAwaiter().GetResult();
+            try
+            {
+                Host("Offer", (object)new[] { source });
+                throw new InvalidOperationException("The active download was not counted in the queue limit.");
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException) { }
+            Host("Connect", false);
+            Host("Connect", true);
 
             var unfinished = FileDropStorage.EncodeHeader("未完了.bin", 50);
             channel.FileAsync("FBEGIN", unfinished).GetAwaiter().GetResult();

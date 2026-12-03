@@ -6,7 +6,8 @@ internal sealed class ListPicker<T> : Form
     internal T Selected => ((Item)_list.SelectedItem!).Value;
     internal IReadOnlyList<T> Selection => _list.SelectedItems.Cast<Item>().Select(item => item.Value).ToArray();
 
-    internal ListPicker(string title, IEnumerable<T> items, Func<T, string> label, Func<IEnumerable<T>>? reload = null)
+    internal ListPicker(string title, IEnumerable<T> items, Func<T, string> label, Func<IEnumerable<T>>? reload = null,
+        bool multiSelect = false, string? acceptText = null)
     {
         Text = WindowTitle.Create(title);
         Font = Ui.Body;
@@ -19,8 +20,8 @@ internal sealed class ListPicker<T> : Form
         var layout = Ui.Vertical(SizeType.Percent, SizeType.AutoSize);
         layout.Padding = new Padding(14);
         _list.AccessibleName = title;
-        _list.SelectionMode = reload is null ? SelectionMode.One : SelectionMode.MultiExtended;
-        var select = Ui.Button(reload is null ? "選択" : "取り込む", primary: true);
+        _list.SelectionMode = multiSelect || reload is not null ? SelectionMode.MultiExtended : SelectionMode.One;
+        var select = Ui.Button(acceptText ?? (reload is null ? "選択" : "取り込む"), primary: true);
         _list.SelectedIndexChanged += (_, _) => select.Enabled = _list.SelectedIndex >= 0;
         LoadItems(items);
         select.Click += (_, _) => Choose();

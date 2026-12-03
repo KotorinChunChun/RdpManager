@@ -29,6 +29,15 @@ internal sealed partial class MainForm
                 UpdateProfileActions();
         };
         _tabDrag.WatchSource(tabs, point => TabAt(tabs, point)?.Tag, TearOffSessionTab);
+        tabs.MouseDoubleClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left && TabAt(tabs, e.Location) is { Tag: { } item } page)
+                BeginInvoke(() =>
+                {
+                    if (!_closing && !_exitInProgress && page.Parent == tabs)
+                        SeparateSession(item);
+                });
+        };
         tabs.MouseUp += (_, e) =>
         {
             if (e.Button == MouseButtons.Right && TabAt(tabs, e.Location) is TabPage page)
@@ -78,11 +87,14 @@ internal sealed partial class MainForm
         if (item is SessionWindow { IsDisposed: false } window)
         {
             window.PrefersTab = false;
-            window.MoveToTab(null);
-            RemoveTab(window);
-            window.ShowDetached();
-            if (position is Point point)
-                window.PlaceAt(point);
+            KeepTabPlacement(() =>
+            {
+                window.MoveToTab(null);
+                RemoveTab(window);
+                window.ShowDetached();
+                if (position is Point point)
+                    window.PlaceAt(point);
+            });
             RefreshTiles();
         }
         else if (item is SessionTile external)
@@ -192,7 +204,7 @@ internal sealed partial class MainForm
         _ => null
     };
 
-    private bool MoveSessionToHost(object item, TabControl host, TabPage? placement = null)
+    private bool MoveSessionToHost(object item, TabControl host, TabPage? placement = null) => KeepTabPlacement(() =>
     {
         if (host.IsDisposed)
             return false;
@@ -218,7 +230,7 @@ internal sealed partial class MainForm
             return true;
         }
         return item is SessionTile external && MoveExternalToHost(external, host, placement);
-    }
+    });
 
     private void WatchPageDrop(TabPage page)
     {
@@ -252,12 +264,15 @@ internal sealed partial class MainForm
         }
         else if (host.FindForm() is SessionGroupWindow group)
         {
-            if (!group.Visible)
-                group.Show();
-            if (group.WindowState == FormWindowState.Minimized)
-                group.WindowState = FormWindowState.Normal;
-            group.RefreshTitle();
-            DesktopWindows.Activate(group.Handle);
+            KeepTabPlacement(() =>
+            {
+                if (!group.Visible)
+                    group.Show();
+                if (group.WindowState == FormWindowState.Minimized)
+                    group.WindowState = FormWindowState.Normal;
+                group.RefreshTitle();
+                DesktopWindows.Activate(group.Handle);
+            });
             FocusSelectedTab(host);
         }
     }
@@ -306,6 +321,7 @@ internal sealed partial class MainForm
         _tabDrag.WatchTarget(group.Tabs, (item, point) => DropOnHost(group.Tabs, item, point));
         _tabDrag.WatchTarget(group.Panes.RightTabs, (item, point) => DropOnHost(group.Panes.RightTabs, item, point));
         group.Activated += (_, _) => FocusSelectedTab(group.Panes.ActiveTabs);
+        WatchAutomaticTabMerge(group);
         return group;
     }
 

@@ -163,8 +163,7 @@ internal sealed class NoticeDialog : Form
         string message = operation is null ? $"接続先「{name}」\n\n{question}" :
             $"接続先「{name}」\n\n{operation}\n\n{question}";
         using var dialog = new NoticeDialog(message, true, "再接続", Screen.FromHandle(owner.Handle).WorkingArea);
-        dialog.AcceptButton = dialog.CancelButton;
-        dialog.ActiveControl = (Control?)dialog.CancelButton;
+        dialog.ActiveControl = (Control?)dialog.AcceptButton;
         return dialog.ShowDialog(owner) == DialogResult.OK;
     }
 }

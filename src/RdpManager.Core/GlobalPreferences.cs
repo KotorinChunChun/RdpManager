@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace RdpManager.Core;
 
@@ -6,7 +7,58 @@ public enum ClipboardMode { Manual, AutomaticText, AutomaticAll, Off, ManualText
 
 public sealed record GlobalPreferences(ClipboardMode Clipboard = ClipboardMode.AutomaticAll, bool FullScreenOnMaximize = true,
     bool AutoReconnect = true, bool ConfirmReconnect = true, SessionOptions? NewConnectionOptions = null,
-    int? DesktopBackgroundRgb = null);
+    int? DesktopBackgroundRgb = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, GroupConnectionDefaults>? GroupDefaults { get; init; }
+
+    public GroupConnectionDefaults? DefaultsFor(string group)
+    {
+        if (GroupDefaults is null)
+            return null;
+        while (group.Length > 0)
+        {
+            var match = GroupDefaults.FirstOrDefault(pair => pair.Key.Equals(group, StringComparison.OrdinalIgnoreCase)).Value;
+            if (match is not null)
+                return match;
+            int parent = group.LastIndexOf('/');
+            if (parent < 0)
+                break;
+            group = group[..parent];
+        }
+        return null;
+    }
+}
+
+[Flags]
+public enum InheritedSettings { None = 0, Resolution = 1, Microphone = 2, Speaker = 4, Scaling = 8, Clipboard = 16, All = 31 }
+
+public sealed record GroupConnectionDefaults(SessionOptions Options, bool AutomaticResolution, ClipboardMode Clipboard)
+{
+    internal bool IsValid => Options?.IsValid == true && Enum.IsDefined(Clipboard);
+
+    public (Profile Profile, bool AutomaticResolution) Apply(Profile profile)
+    {
+        var selected = profile.InheritFromGroup;
+        var saved = profile.Options;
+        bool size = selected.HasFlag(InheritedSettings.Resolution);
+        bool speaker = selected.HasFlag(InheritedSettings.Speaker);
+        bool scaling = selected.HasFlag(InheritedSettings.Scaling);
+        var effective = saved with
+        {
+            Width = size ? Options.Width : saved.Width,
+            Height = size ? Options.Height : saved.Height,
+            Microphone = selected.HasFlag(InheritedSettings.Microphone) ? Options.Microphone : saved.Microphone,
+            Speaker = speaker ? Options.Speaker : saved.Speaker,
+            RemoteSpeaker = speaker ? null : saved.RemoteSpeaker,
+            ShrinkToFit = scaling ? Options.ShrinkToFit : saved.ShrinkToFit,
+            EnlargeToFit = scaling ? Options.EnlargeToFit : saved.EnlargeToFit
+        };
+        bool clipboard = selected.HasFlag(InheritedSettings.Clipboard);
+        return (profile with { Options = effective, Clipboard = clipboard ? Clipboard : profile.Clipboard,
+            AutomaticClipboard = clipboard ? null : profile.AutomaticClipboard }, size && AutomaticResolution);
+    }
+}
 
 public sealed class GlobalPreferenceStore(string path)
 {
@@ -30,7 +82,10 @@ public sealed class GlobalPreferenceStore(string path)
     private static GlobalPreferences Validate(GlobalPreferences? settings) =>
         settings is not null && settings.Clipboard is >= ClipboardMode.Manual and <= ClipboardMode.Off &&
         settings.NewConnectionOptions is not { IsValid: false } &&
-        settings.DesktopBackgroundRgb is null or (>= 0 and <= 0xFFFFFF)
+        settings.DesktopBackgroundRgb is null or (>= 0 and <= 0xFFFFFF) &&
+        (settings.GroupDefaults is not { } groups ||
+            groups.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() == groups.Count &&
+            groups.All(pair => pair.Key.Length > 0 && pair.Value?.IsValid == true))
             ? settings
             : throw new InvalidDataException("アプリ共通設定に無効な値があります。");
 }

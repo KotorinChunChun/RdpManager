@@ -52,7 +52,8 @@ namespace RdpManager.RemoteAudio
                 if (!connected)
                     throw new InvalidOperationException("先に RdpManager から接続してください。");
                 VerifyPolicy(false);
-                if (files.Length == 0 || files.Length + offered.Count > FileDropStorage.MaximumFiles)
+                int pending = offered.Count + (outgoing == null ? 0 : 1);
+                if (files.Length == 0 || files.Length > FileDropStorage.MaximumFiles - pending)
                     throw new InvalidOperationException("一度に受け付けるファイルは32件までです。");
                 var batch = new List<FileOffer>(files.Length);
                 try

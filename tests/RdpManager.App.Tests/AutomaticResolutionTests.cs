@@ -104,7 +104,7 @@ internal static partial class Program
             (Size)targetFor.Invoke(null, [new Size(170, 9000)])! == new Size(200, 8192),
             "Automatic resolution did not respect RDP's legal dimensions.");
         Select(automatic);
-        Require(autoTimer.Enabled && resolution.Text == automatic && !ButtonNamed(window, "画面に合わせる").Enabled &&
+        Require(autoTimer.Enabled && resolution.Text == automatic && !ButtonNamed(window, "原寸表示（1:1）").Enabled &&
             !ButtonNamed(window, "縮小表示").Enabled && !(bool)client.AdvancedSettings9.SmartSizing,
             "Automatic resolution did not keep 1:1 scaling and schedule the current viewport.");
 
@@ -147,7 +147,7 @@ internal static partial class Program
         void PendingResize(Size size)
         {
             var request = Activator.CreateInstance(requestType,
-                profile.Options with { Width = size.Width, Height = size.Height }, false, true);
+                profile.Options with { Width = size.Width, Height = size.Height }, false, true, null, null);
             pending.SetValue(window, request);
             status.Invoke(window, ["解像度を変更中", null, false]);
         }

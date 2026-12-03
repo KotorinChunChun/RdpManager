@@ -17,7 +17,25 @@ internal static partial class Program
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        if (args.Contains("--loopback", StringComparer.Ordinal))
+        if (args is ["--webrtc"])
+            return WebRtcTests.Run();
+        if (args is ["--webrtc-catalog-preview"])
+            return WebRtcTests.RunCatalogPreview();
+        if (args is ["--monitor-probe" or "--monitor-probe-check", var probe])
+            return MonitorProbeForm.Run(probe, args[0] == "--monitor-probe-check");
+        if (args is ["--embedded-monitor-check", var server])
+            return DualMonitorTest.Run(server);
+        if (args is ["--system-monitor-map"])
+        {
+            var monitors = DesktopMonitorMap.Read();
+            var ids = DesktopMonitorMap.StandardIds(monitors);
+            foreach (var monitor in monitors)
+                Console.WriteLine($"{monitor.Caption}: {monitor.Bounds} -> mstsc {ids[monitor.DeviceName]}");
+            return 0;
+        }
+        if (args is ["--physical-monitor-fullscreen"])
+            return DualMonitorTest.CheckPhysicalOutputs();
+        if (args is ["--loopback"])
             return LoopbackRdpTests.Run();
         if (args is ["--live-import", var host, var user])
             return VerifyLiveImport(host, user);
@@ -30,134 +48,7 @@ internal static partial class Program
         if (args is ["--live-reconnect-qa", var retryHost, var retryUser, var retryMarker])
             return VerifyLanFileTransfer(retryHost, retryUser, retryMarker, verifyTransfers: false);
 
-        string directory = Path.Combine(Path.GetTempPath(), $"RdpManager.App.Tests.{Guid.NewGuid():N}");
-        Directory.CreateDirectory(directory);
-        try
-        {
-            if (args is ["--feature-013"])
-            {
-                VerifyProfileClipboard(directory);
-                VerifyGatewayDiagnosis();
-                Console.WriteLine("PASS Catalog clipboard and gateway diagnostics");
-                return 0;
-            }
-            var store = new ProfileStore(Path.Combine(directory, "profiles.json"));
-            store.Save(CreateProfiles());
-            using var manager = new MainForm(store) { Size = new Size(1180, 700) };
-            manager.CreateControl();
-            manager.PerformLayout();
-            if (args.Contains("--layout"))
-            {
-                VerifyLayout(manager);
-                Console.WriteLine("PASS Main catalog docking");
-                VerifySessionLayout();
-                Console.WriteLine("PASS Session desktop layout, proportional fit and original-size mode without connecting");
-                manager.Show();
-                Application.DoEvents();
-                VerifyCompactTree(manager);
-                Console.WriteLine("PASS Group and device names align and groups can be opened at minimum sidebar width");
-                VerifyResolutionPresetEditing(directory);
-                return 0;
-            }
-
-            manager.Show();
-            Application.DoEvents();
-            VerifyLayout(manager);
-            Console.WriteLine("PASS Main catalog docking");
-            VerifySessionLayout();
-            Console.WriteLine("PASS Session desktop layout, proportional fit and original-size mode without connecting");
-            VerifyRdpReachability();
-            Console.WriteLine("PASS RDP reachability tracks each TCP port and connected borders take priority");
-            VerifyQuickResolution();
-            VerifyAutomaticSessionResolution();
-            Console.WriteLine("PASS Selection-only resolution control preserves automatic, fixed and current custom sizes");
-            VerifyGroupedResolutionPopup();
-            Console.WriteLine("PASS Resolution groups have nonselectable headings and preserve keyboard navigation");
-            VerifyFileDropControls();
-            Console.WriteLine("PASS File drop controls are visible and only accept file-copy drags");
-            VerifyDisplayTogglesAndReconnect();
-            VerifyUserDisconnectIsNotFailure(manager);
-            VerifyServerRestartTab(manager);
-            VerifyStopReconnectFromManager(manager);
-            Console.WriteLine("PASS Adjacent display toggles and reconnect after a transient disconnect");
-            VerifyGlobalNewDefaultsAndWindowClose(directory);
-            VerifyPerProfileClipboard();
-            Console.WriteLine("PASS New defaults, guarded reconnect and detached-window close choices");
-            VerifySearchAndBoard(manager);
-            Console.WriteLine("PASS 1000-profile catalog, search, filters and dashboard layout");
-            VerifyLiveThumbnailLayout(manager);
-            Console.WriteLine("PASS Nine independent windows fit the dashboard and survive removal");
-            VerifyTileSelectionAndDetach(manager);
-            Console.WriteLine("PASS Tile click selects the intended window and detaching preserves it");
-            VerifyExternalPicker();
-            Console.WriteLine("PASS External window picker reloads candidates and returns multiple selections");
-            VerifyAddMenu(manager);
-            Console.WriteLine("PASS Both views offer RDP attachment and import in the same toolbar menu");
-            VerifyProfileEditor(manager, store);
-            Console.WriteLine("PASS Add and persist a profile through the editor");
-            VerifyStorageInformationAndFailedSave(directory);
-            VerifyGlobalSettingsLoadFailure(directory);
-            VerifyResolutionPresetEditing(directory);
-            VerifyBulkProfileEditor(directory);
-            Console.WriteLine("PASS Storage info identifies the edition and a failed save preserves input for retry");
-            VerifyDuplicateProfile(manager, store);
-            Console.WriteLine("PASS Duplicate preserves settings and assigns a new identity without connection history");
-            VerifyProfileClipboard(directory);
-            Console.WriteLine("PASS Catalog clipboard shortcuts and menus preserve settings, identity and history");
-            VerifyGatewayDiagnosis();
-            Console.WriteLine("PASS Gateway diagnostics separates the remote PC and latest failure from the gateway probe");
-            VerifyTreeGroupDrop(directory);
-            Console.WriteLine("PASS Tree drops move profiles into groups and keep the catalog and thumbnails in sync");
-            VerifyFullScreenBar();
-            Console.WriteLine("PASS Full-screen bar fits on either side of the pin and keeps its hover and pinned modes");
-            VerifyTabIntegration(manager);
-            Console.WriteLine("PASS Session drop handlers integrate, reorder and detach the same presentation");
-            VerifySplitAndGlobalSettings(manager, directory);
-            VerifyDesktopBackgroundSettings();
-            Console.WriteLine("PASS Split panes, added resolutions, global settings and maximum-to-full-screen");
-            VerifyWindowMerging(manager);
-            Console.WriteLine("PASS The destination menu merges sessions into existing and new windows without replacing pages");
-            VerifyNativeWindowMerging(manager);
-            Console.WriteLine("PASS A docked native window keeps its handle when moved and restores its original parent");
-            VerifyDesktopFocusGate();
-            Console.WriteLine("PASS Only Enter and a left click request remote focus from the local surface");
-            VerifyFocusRelease(manager);
-            Console.WriteLine("PASS Alt+Ctrl gesture preserves other combinations and honors the saved checkbox");
-            VerifyImport(manager, store, directory);
-            Console.WriteLine("PASS Import two RDP files through the picker");
-            VerifyRunningRdpImport(directory);
-            Console.WriteLine("PASS Running RDP settings, durable registration, cancellation, connection information and deletion");
-            VerifyTemplateCommands(manager, store);
-            Console.WriteLine("PASS Settings templates can be saved, applied to the selected profile and deleted");
-            VerifyOfficialRdpConfiguration(directory);
-            Console.WriteLine("PASS Official RDP configuration carries the target and ordinary session options without a password");
-            VerifyConnectionOptionsEditor(manager);
-            Console.WriteLine("PASS Session options editor records apply scope and device modes");
-            VerifyRemoteEndpointEditor(manager);
-            Console.WriteLine("PASS Remote output list and stored device are separate from client playback settings");
-            VerifyQuickAudioControls();
-            Console.WriteLine("PASS Toolbar audio icons show full choices and apply the selected device");
-            VerifyDisconnectConfirmation();
-            Console.WriteLine("PASS Disconnect in a tab asks for confirmation and cancellation keeps the session");
-            VerifyScreenshotPreferences(manager, directory);
-            Console.WriteLine("PASS Screenshot folder settings and optional PNG use the specified path");
-            VerifyAccountChoice(manager);
-            Console.WriteLine("PASS An unspecified connection asks for its account and can be cancelled");
-            VerifyCompactTree(manager);
-            Console.WriteLine("PASS Group and device names align and groups can be opened at minimum sidebar width");
-            manager.Close();
-            Console.WriteLine("All application checks passed.");
-            return 0;
-        }
-        catch (Exception exception)
-        {
-            Console.Error.WriteLine(exception);
-            return 1;
-        }
-        finally
-        {
-            Directory.Delete(directory, recursive: true);
-        }
+        return RunApplicationChecks(args);
     }
 
     private static Profile[] CreateProfiles() => Enumerable.Range(0, 1000).Select(index => new Profile
@@ -174,7 +65,7 @@ internal static partial class Program
         Require(catalog.RowCount == 1000, "Expected 1,000 seeded rows.");
         Require(catalog.Columns[4].MinimumWidth > TextRenderer.MeasureText("8192 × 8192", Ui.Body).Width,
             "The catalog can clip the value in its resolution column.");
-        Require(!Children(manager).OfType<Button>().Any(button => button.Text is "接続先一覧" or "接続中の画面" or "タブ表示" or "画面に合わせる" or "分離"),
+        Require(!Children(manager).OfType<Button>().Any(button => button.Text is "接続先一覧" or "接続中の画面" or "タブ表示" or "1:1" or "分離"),
             "Navigation or dock actions are still exposed as ordinary buttons.");
         var groups = ControlOf<TreeView>(manager, tree => tree.AccessibleName == "グループ");
         var listView = ViewButton(manager, "リスト");
@@ -245,7 +136,7 @@ internal static partial class Program
         var microphone = ControlOf<Button>(window, control => control.AccessibleName == "マイク");
         var speaker = ControlOf<Button>(window, control => control.AccessibleName == "スピーカー");
         var settings = ControlOf<Button>(window, control => control.AccessibleName == "設定");
-        var fit = ControlOf<Button>(window, control => control.AccessibleName == "画面に合わせる");
+        var fit = ButtonNamed(window, "原寸表示（1:1）");
         Require(microphone.Text.Length == 0 && speaker.Text.Length == 0, "The audio controls do not use icons.");
         Require(!Children(window).OfType<CheckBox>().Any(), "Display or input settings remain on the toolbar.");
         Require(!Children(window).OfType<Button>().Any(button => button.Text is "タブ表示へ" or "別ウィンドウへ" or "接続管理へ" or "音声"),
@@ -272,15 +163,16 @@ internal static partial class Program
             "The camera control is not an icon with the expected tooltip.");
         string? fitHint = hint.GetToolTip(fit);
         Require(settings.Text.Length == 0 && hint.GetToolTip(settings) == "設定" &&
-                fit.Text.Length == 0 && fitHint is not null && fitHint.Contains("原寸（1:1）", StringComparison.Ordinal) &&
+                fit is ToolbarButton { Text: "1:1", OpensMenu: false } && fitHint is not null &&
+                fitHint.Contains("原寸（1:1）", StringComparison.Ordinal) &&
                 fitHint.Contains("サイズを固定", StringComparison.Ordinal) &&
                 fit.Parent == resolution.Parent && fit.Parent!.Controls.GetChildIndex(fit) == fit.Parent.Controls.GetChildIndex(resolution) + 1,
-            "The fit or settings icon is missing, incorrectly labeled or misplaced.");
+            "The original-size label or settings icon is missing or misplaced.");
         Require(!keys.Enabled && keys.Parent == camera.Parent && hint.GetToolTip(keys) == "キー送信",
             "Key sending is enabled offline or cannot be identified in the session toolbar.");
         Require(new[] { keys, microphone, speaker, window.DockGrip }.All(button =>
                 button is ToolbarButton { OpensMenu: true } && button.Text.Length == 0) &&
-            new[] { camera, settings, fit, full, disconnect, hide }.All(button =>
+            new[] { camera, settings, full, disconnect, hide }.All(button =>
                 button is ToolbarButton { OpensMenu: false } && button.Text.Length == 0),
             "The session toolbar has missing icons or incorrect menu indicators.");
         var status = typeof(SessionWindow).GetMethod("SetStatus", privateInstance)!;
@@ -296,11 +188,11 @@ internal static partial class Program
 
         window.Size = window.MinimumSize;
         window.PerformLayout();
-        var toolbar = (FlowLayoutPanel)speaker.Parent!;
-        Require(!toolbar.WrapContents && toolbar.AutoScroll && microphone.Parent == toolbar && microphone.Left < speaker.Left &&
+        var toolbar = (SessionToolRow)speaker.Parent!;
+        Require(!toolbar.AutoScroll && !toolbar.HorizontalScroll.Visible && microphone.Parent == toolbar && microphone.Left < speaker.Left &&
                 speaker.Top == microphone.Top && speaker.Top < toolbar.Height &&
                 disconnect.Parent!.ClientRectangle.Contains(disconnect.Bounds),
-            "The session commands do not stay accessible in a single scrolling row.");
+            "The session commands do not fit in a single row.");
         Require(surface.Height > 160, "The toolbar clips the remote desktop region at the minimum window size.");
         RequireFit(surface, view, 1440, 900);
         var setting = typeof(SessionWindow).GetMethod("SetDisplayScaling", privateInstance)!;
@@ -784,7 +676,15 @@ internal static partial class Program
         Require(store.Load().Single().Name == "再試行の確認", "The preserved input could not be saved on retry.");
         UseModal<StorageInfoDialog>(() => ControlOf<Button>(manager, button => button.AccessibleName == "接続先データの設定").PerformClick(), dialog =>
         {
+            dialog.Size = dialog.MinimumSize;
+            dialog.PerformLayout();
             var field = ControlOf<TextBox>(dialog, control => control.AccessibleName == "接続先の保存先");
+            var global = ButtonNamed(dialog, "アプリ共通設定");
+            Require(field.Parent == global.Parent && field.Width > 200 && field.Right < global.Left &&
+                Math.Abs((field.Top + field.Bottom) - (global.Top + global.Bottom)) <= 2 && global.Parent!.ClientRectangle.Contains(global.Bounds),
+                "App-wide settings is not aligned next to the storage path at minimum width.");
+            Require(!Children(dialog).OfType<Button>().Any(button => button.Text.Contains("作業配置", StringComparison.Ordinal)),
+                "The storage dialog still contains the workspace button.");
             Require(field.Text == path && field.ReadOnly, "The window reports the wrong storage path.");
             Require(Children(dialog).OfType<Label>().Any(label => label.Text == "検証版　登録 1 件"), "The settings window lacks the edition or catalog count.");
             Require(ControlOf<Label>(dialog, control => control.AccessibleName == "保存結果の詳細").Text.StartsWith("保存しました", StringComparison.Ordinal),
@@ -1387,6 +1287,19 @@ internal static partial class Program
             SessionOptions.Default, false, _ => { }, (_, _) => false, () => { }, hideHost: _ => { });
     }
 
+    private static void VerifyCompressionSettingsLayout()
+    {
+        using var dialog = new CompressionSettingsWindow("検証", _ => Task.FromResult("未設定"));
+        dialog.CreateControl();
+        dialog.PerformLayout();
+        var report = ControlOf<TextBox>(dialog);
+        var actions = Children(dialog).OfType<Button>().ToArray();
+        Require(report.ReadOnly && report.ClientSize.Width > 500 && report.ClientSize.Height > 220 &&
+            actions.Select(button => button.Text).SequenceEqual(["現在値を確認", "帯域節約を適用", "変更前に戻す", "閉じる"]) &&
+            actions.All(button => button.Parent!.ClientRectangle.Contains(button.Bounds)),
+            "The remote compression report or action row is clipped.");
+    }
+
     private static void CloseFixtureTab(MainForm manager, SessionWindow window)
     {
         if (!window.IsDisposed)
@@ -1591,9 +1504,31 @@ internal static partial class Program
             !gesture.Observe(Keys.End, false) && !gesture.Observe(Keys.End, true) &&
             !gesture.Observe(Keys.RControlKey, true) && !gesture.Observe(Keys.LMenu, true),
             "Alt+Ctrl must not intercept Ctrl+Alt+End.");
-        Require(!gesture.Observe(Keys.LControlKey, false, otherModifier: true) &&
+        Require(!gesture.Observe(Keys.LControlKey, false, otherKeyDown: true) &&
             !gesture.Observe(Keys.LMenu, false) && !gesture.Observe(Keys.LMenu, true) &&
-            !gesture.Observe(Keys.LControlKey, true), "Alt+Ctrl must not intercept an existing modifier chord.");
+            !gesture.Observe(Keys.LControlKey, true), "A key already held before Ctrl must disqualify the gesture.");
+        Require(!gesture.Observe(Keys.LControlKey, false) && !gesture.Observe(Keys.LMenu, false) &&
+            !gesture.Observe(Keys.A, true) && !gesture.Observe(Keys.LMenu, true) &&
+            !gesture.Observe(Keys.LControlKey, true), "Another key's release must disqualify the gesture.");
+        Require(!gesture.Observe(Keys.LControlKey, false) && !gesture.Observe(Keys.LMenu, false) &&
+            !gesture.Observe(Keys.LMenu, true) && !gesture.Observe(Keys.B, false) &&
+            !gesture.Observe(Keys.LControlKey, true) && !gesture.Observe(Keys.B, true),
+            "A key pressed after one modifier was released must disqualify the gesture.");
+        Require(!gesture.Observe(Keys.LControlKey, false) && !gesture.Observe(Keys.LMenu, false) &&
+            !gesture.Observe(Keys.RMenu, false) && !gesture.Observe(Keys.RMenu, true) &&
+            !gesture.Observe(Keys.LControlKey, true) && !gesture.Observe(Keys.LMenu, true),
+            "The other physical Alt key counts as a third key.");
+        Require(!gesture.Observe(Keys.LControlKey, false) && !gesture.Observe(Keys.LMenu, false) &&
+            !gesture.Observe(Keys.F10, false) && !gesture.Observe(Keys.LControlKey, true) &&
+            !gesture.Observe(Keys.LMenu, true) && !gesture.Observe(Keys.F10, true),
+            "Full-screen exit must not schedule a second focus release.");
+        Require(!gesture.Observe(Keys.RControlKey, false) && !gesture.Observe(Keys.RMenu, false) &&
+            !gesture.Observe(Keys.RMenu, false) && !gesture.Observe(Keys.RControlKey, true) &&
+            gesture.Observe(Keys.RMenu, true), "A clean Ctrl+Alt gesture still works after a canceled gesture.");
+        Require(!gesture.Observe(Keys.LControlKey, false) && !gesture.Observe(Keys.LMenu, false) &&
+            !gesture.Observe(Keys.LControlKey, true) && !gesture.Observe(Keys.LControlKey, true) &&
+            gesture.Observe(Keys.LMenu, true) && !gesture.Observe(Keys.LMenu, true),
+            "Repeated modifier releases from ActiveX must lead to one focus release.");
 
         using var editor = new SessionOptionsEditor("検証用PC", SessionOptions.Default,
             display: new SessionDisplaySettings(true, false, true, SessionOptions.Default.ReleaseFocusWithAltCtrl));
@@ -1785,7 +1720,8 @@ internal static partial class Program
                 "The common Add menu moved when switching views.");
             var menu = OpenToolbarMenu(manager, "追加");
             Require(menu.Items.OfType<ToolStripMenuItem>().Select(item => item.Text)
-                .SequenceEqual(new[] { "新規", "複製", "接続先をコピー", "接続先を貼り付け", "RDP取込", "RDPファイル登録", "CSV一括取込" }),
+                .SequenceEqual(new[] { "新規", "複製", "接続先をコピー", "接続先を貼り付け", "RDP取込", "RDPファイル登録",
+                    "CSV一括取込", "RDCManファイル取込" }),
                 "The Add commands or their order differ from the requested menu.");
             menu.Close();
             UseModal<ListPicker<ExternalWindow>>(() => UseToolbarMenu(manager, "追加", "RDP取込"), dialog =>
@@ -1922,6 +1858,84 @@ internal static partial class Program
         catch (InvalidDataException)
         {
         }
+    }
+
+    private static void VerifyMonitorSelection(MainForm manager, string directory)
+    {
+        var monitors = new DesktopMonitor[]
+        {
+            new("left", new Rectangle(-1080, -320, 1080, 1920), false, 1),
+            new("main", new Rectangle(0, 0, 2560, 1440), true, 2),
+            new("right", new Rectangle(2560, 160, 1920, 1080), false, 3)
+        };
+        var favorites = new ResolutionPresetStore();
+        var preferred = new ResolutionPreset(1600, 900);
+        favorites.SaveChoices(favorites.List(), [preferred], true);
+        using var editor = new MonitorSelectionEditor(default, favorites, monitors);
+        UseModal<MonitorSelectionEditor>(() => editor.ShowDialog(manager), form =>
+        {
+            form.CreateControl();
+            form.PerformLayout();
+            var mode = ControlOf<ComboBox>(form, box => box.AccessibleName == "接続時の表示");
+            var left = ControlOf<CheckBox>(form, tile => tile.Text == "モニター 1");
+            var main = ControlOf<CheckBox>(form, tile => tile.Text == "モニター 2（主）");
+            var right = ControlOf<CheckBox>(form, tile => tile.Text == "モニター 3");
+            Require(mode.SelectedIndex == 0 && !left.Enabled && main.Checked, "Single-monitor defaults changed.");
+            foreach (var tile in new[] { left, main, right })
+                RequireInsideEditor(form, tile);
+            Require(left.Width >= 60 && left.Height >= 125 && left.Right <= main.Left &&
+                main.Right <= right.Left && left.Top < main.Top && right.Top > main.Top,
+                "Monitor tiles do not represent the negative and vertically offset coordinates.");
+            mode.SelectedIndex = (int)MonitorMode.Selected;
+            left.Checked = right.Checked = true;
+            ButtonNamed(form, "OK").PerformClick();
+            Require(form.DialogResult == DialogResult.None, "An unsupported non-adjacent standard RDP selection was accepted.");
+            mode.SelectedIndex = (int)MonitorMode.EmbeddedDual;
+            main.Checked = true;
+            right.Checked = false;
+            var leftResolution = ControlOf<ComboBox>(form, combo => combo.AccessibleName == "モニター 1の解像度");
+            var mainResolution = ControlOf<ComboBox>(form, combo => combo.AccessibleName == "モニター 2の解像度");
+            var rightResolution = ControlOf<ComboBox>(form, combo => combo.AccessibleName == "モニター 3の解像度");
+            Require(leftResolution.Visible && mainResolution.Visible && !rightResolution.Visible &&
+                leftResolution.Items.Count == 2 && leftResolution.Items.Contains(preferred.ToString()) &&
+                Children(form).OfType<Label>().Any(label => label.Text == "2枚"),
+                "Selected display count, favorite filter or independent resolution fields are incorrect.");
+            leftResolution.Text = "900x1500";
+            mainResolution.Text = preferred.ToString();
+            ButtonNamed(form, "OK").PerformClick();
+        });
+        var saved = new Profile { Name = "モニター検証", Host = "127.0.0.1", Monitors = editor.Result };
+        var store = new ProfileStore(Path.Combine(directory, "monitors", "profiles.json"));
+        store.Save([saved]);
+        var reloaded = store.Load().Single();
+        Require(reloaded.Monitors.Matches(saved.Monitors) && saved.Monitors.Displays!.SequenceEqual(
+            [new MonitorDisplay("main", preferred), new MonitorDisplay("left", new(900, 1500))]),
+            "Independent resolution and primary-monitor order were not saved.");
+        using var reopened = new MonitorSelectionEditor(reloaded.Monitors, favorites, monitors);
+        UseModal<MonitorSelectionEditor>(() => reopened.ShowDialog(manager), form =>
+        {
+            Require(ControlOf<CheckBox>(form, tile => tile.Text == "モニター 1").Checked &&
+                ControlOf<ComboBox>(form, combo => combo.AccessibleName == "モニター 1の解像度").Text == "900 × 1500",
+                "Reopening lost an independently configured resolution.");
+            ButtonNamed(form, "キャンセル").PerformClick();
+        });
+        var standardIds = DesktopMonitorMap.MatchStandardIds(monitors,
+            "7: 1080 x 1920; (-1080, -320, -1, 1599)\r\n4: 2560 x 1440; (0, 0, 2559, 1439)\r\n8: 1920 x 1080; (2560, 160, 4479, 1239)");
+        Require(standardIds["left"] == 7 && standardIds["main"] == 4 && standardIds["right"] == 8,
+            "Standard RDP IDs were not matched via physical bounds.");
+        foreach (var selection in new[] { default(MonitorSelection), new(MonitorMode.All), MonitorSelection.FromSelectedIds("2,1,0") })
+        {
+            string document = OfficialRdpLaunch.MakeConfiguration(saved with { Monitors = selection });
+            var fields = document.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+            Require(fields.Contains(selection.UsesStandardFullScreen ? "use multimon:i:1" : "use multimon:i:0") &&
+                fields.SingleOrDefault(field => field.StartsWith("selectedmonitors:", StringComparison.Ordinal)) ==
+                    (selection.Mode == MonitorMode.Selected ? $"selectedmonitors:s:{selection.Ids}" : null),
+                "Legacy profile generated incorrect standard RDP settings.");
+            string path = Path.Combine(directory, $"monitor-{selection.Mode}.rdp");
+            File.WriteAllText(path, document);
+            Require(RdpImport.Read(path).Monitors.Matches(selection), "Importing the RDP file lost its monitor selection.");
+        }
+        Console.WriteLine("PASS Physical monitor diagram, mixed resolutions, count, favorites, persistence and standard RDP compatibility");
     }
 
     private static void VerifyConnectionOptionsEditor(MainForm manager)
@@ -2125,7 +2139,7 @@ internal static partial class Program
         Require(preferences.Folder() == "", "Clearing the folder did not restore clipboard-only mode.");
     }
 
-    private static void UseModal<T>(Action open, Action<T> use) where T : Form
+    internal static void UseModal<T>(Action open, Action<T> use) where T : Form
     {
         Exception? error = null;
         bool seen = false;

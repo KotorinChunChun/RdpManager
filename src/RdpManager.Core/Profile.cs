@@ -62,8 +62,12 @@ public sealed record Profile
     public bool? AutomaticClipboard { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ClipboardMode? Clipboard { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public InheritedSettings InheritFromGroup { get; init; }
     public DateTimeOffset? LastConnectedAt { get; init; }
     public SessionOptions Options { get; init; } = SessionOptions.Default;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public MonitorSelection Monitors { get; init; }
 
     public void Validate()
     {
@@ -73,6 +77,7 @@ public sealed record Profile
         if (!IsValidHost(Host) || Port is < 1 or > 65535)
             throw new InvalidDataException("有効なPC名またはIPアドレスとポートを指定してください。");
         ValidateRoute();
+        Monitors.Validate();
 
         if (Options?.IsValid != true)
             throw new InvalidDataException($"解像度は縦横ともに {SessionOptions.MinDimension}～{SessionOptions.MaxDimension} ピクセルで指定してください。音声機器の指定も確認してください。");
@@ -81,6 +86,8 @@ public sealed record Profile
             throw new InvalidDataException("接続先データに未設定の項目があります。");
         if (Clipboard is { } clipboard && !Enum.IsDefined(clipboard))
             throw new InvalidDataException("クリップボードの同期方法を確認してください。");
+        if ((InheritFromGroup & ~InheritedSettings.All) != InheritedSettings.None)
+            throw new InvalidDataException("グループから継承する項目を確認してください。");
     }
 
     public void ValidateRoute()

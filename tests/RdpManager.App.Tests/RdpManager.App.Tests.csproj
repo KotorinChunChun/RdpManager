@@ -9,4 +9,5 @@
   <ItemGroup>
     <ProjectReference Include="../../src/RdpManager/RdpManager.csproj" />
   </ItemGroup>
+  <Import Project="../../src/RdpManager/Sharing/WebView2.WinForms.targets" />
 </Project>

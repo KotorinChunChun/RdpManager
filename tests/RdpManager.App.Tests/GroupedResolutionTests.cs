@@ -46,9 +46,12 @@ internal static partial class Program
             "The native popup did not reserve room for the heading after the automatic option.");
         Require(SendResolutionMessage(list.Handle, 0x0198, firstPreset, out TestRect row) != -1, "The heading row could not be located.");
         nint headingPoint = (row.Top + 4) << 16 | 8;
+        // Opening the native list can highlight the row underneath the current pointer.
+        object? highlighted = input.SelectedItem;
         SendResolutionMessage(list.Handle, 0x0201, 1, headingPoint);
         SendResolutionMessage(list.Handle, 0x0202, 0, headingPoint);
-        Require(input.DroppedDown && applied is null && Equals(input.SelectedItem, first), "Clicking the heading selected an item.");
+        Require(input.DroppedDown && applied is null && Equals(input.SelectedItem, highlighted),
+            "Clicking the heading changed the highlighted row or committed a resolution.");
 
         nint optionPoint = (row.Bottom - 4) << 16 | 8;
         SendResolutionMessage(list.Handle, 0x0201, 1, optionPoint);

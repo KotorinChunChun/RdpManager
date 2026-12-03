@@ -175,6 +175,31 @@ internal static class LoopbackRdpTests
                 view.Handle != handle || view.IsDisposed || listener.Pending() || window.Status != "接続処理中")
                 throw new InvalidOperationException("Returning to the manager failed to keep the original connection.");
 
+            manager.WindowState = FormWindowState.Maximized;
+            Rectangle header = tabs.GetTabRect(tabs.SelectedIndex);
+            var doubleClick = typeof(Control).GetMethod("OnMouseDoubleClick", privateInstance)!;
+            var onHeader = new MouseEventArgs(MouseButtons.Left, 2, header.Left + header.Width / 2, header.Top + header.Height / 2, 0);
+            doubleClick.Invoke(tabs, [onHeader]);
+            Application.DoEvents();
+            if (!window.Visible || tabs.TabCount != 0 ||
+                view.Handle != handle || view.IsDisposed || listener.Pending() || window.Status != "接続処理中")
+                throw new InvalidOperationException("Double-clicking the tab did not separate the original ActiveX control and TCP transport.");
+            Console.WriteLine("PASS Double-clicking a session tab detaches it without replacing its connection");
+            typeof(MainForm).GetMethod("ActivateSession", privateInstance)!.Invoke(manager, [window]);
+            if (manager.WindowState != FormWindowState.Maximized || tabs.SelectedTab?.Tag != window || window.Visible ||
+                view.Handle != handle || view.IsDisposed || listener.Pending() || window.Status != "接続処理中")
+                throw new InvalidOperationException("Automatic app activation did not tab the same transport into the maximized window.");
+            Console.WriteLine("PASS Automatic tab merging keeps the maximized manager and the original ActiveX transport");
+
+            Program.UseModal<NoticeDialog>(manager.Close, dialog =>
+            {
+                if (!Descendants(dialog).OfType<Label>().Any(label => label.Text.Contains(profile.Name, StringComparison.Ordinal)))
+                    throw new InvalidOperationException("The exit confirmation did not list the in-flight RDP session.");
+                Descendants(dialog).OfType<Button>().Single(button => button.Text == "キャンセル").PerformClick();
+            });
+            if (!manager.Visible || view.IsDisposed || view.Handle != handle || window.Status != "接続処理中")
+                throw new InvalidOperationException("Cancelling app exit disturbed the in-flight RDP session.");
+
             transport.Close();
             WaitForDisconnect(window, accepted, timeout.Token);
             window.DisconnectAndClose();

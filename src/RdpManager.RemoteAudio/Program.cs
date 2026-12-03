@@ -17,12 +17,15 @@ namespace RdpManager.RemoteAudio
             Console.OutputEncoding = new UTF8Encoding(false);
             if (args.Length == 1 && args[0] == "--list")
                 return ListLocally();
+            if (args.Length > 0 && args[0].StartsWith("--compression-", StringComparison.Ordinal))
+                return RunCompression(args);
 
             bool clipboard = Array.IndexOf(args, "--clipboard-text") >= 0;
             bool fileDrop = Array.IndexOf(args, "--file-drop") >= 0;
-            if (Array.Exists(args, arg => arg != "--clipboard-text" && arg != "--file-drop"))
+            bool compression = Array.IndexOf(args, "--rdp-compression") >= 0;
+            if (Array.Exists(args, arg => arg != "--clipboard-text" && arg != "--file-drop" && arg != "--rdp-compression"))
             {
-                Console.Error.WriteLine("使用方法: RdpManager.RemoteAudio.exe [--list | --clipboard-text] [--file-drop]");
+                Console.Error.WriteLine("使用方法: RdpManager.RemoteAudio.exe [--list | --clipboard-text] [--file-drop] [--rdp-compression]");
                 return 2;
             }
 
@@ -46,13 +49,13 @@ namespace RdpManager.RemoteAudio
                     if (clipboard)
                         Console.WriteLine("テキストのクリップボード同期を許可しました。");
                     if (!fileDrop)
-                        RunChannel(clipboard, null);
+                        RunChannel(clipboard, null, compression);
                     else
                     {
                         Application.EnableVisualStyles();
                         using (var window = new FileDropHostWindow())
                         {
-                            var worker = new Thread(() => RunChannel(clipboard, window.Transfer)) { IsBackground = true };
+                            var worker = new Thread(() => RunChannel(clipboard, window.Transfer, compression)) { IsBackground = true };
                             worker.SetApartmentState(ApartmentState.STA);
                             window.Shown += delegate { worker.Start(); };
                             using (var timer = new System.Windows.Forms.Timer { Interval = 400 })
@@ -76,7 +79,35 @@ namespace RdpManager.RemoteAudio
             return 0;
         }
 
-        private static void RunChannel(bool clipboard, FileDropHost files)
+        private static int RunCompression(string[] args)
+        {
+            try
+            {
+                if (args.Length == 1 && args[0] == "--compression-status")
+                {
+                    Console.WriteLine(CompressionPolicy.Status());
+                    return 0;
+                }
+                string report;
+                Guid operation;
+                if (args.Length == 1 && (args[0] == "--compression-apply" || args[0] == "--compression-restore"))
+                    report = CompressionPolicy.Change(args[0] == "--compression-restore");
+                else if (args.Length == 2 && (args[0] == "--compression-worker-apply" || args[0] == "--compression-worker-restore") &&
+                    Guid.TryParseExact(args[1], "N", out operation))
+                    report = CompressionPolicy.Execute(args[0] == "--compression-worker-restore", operation);
+                else
+                    return 2;
+                Console.WriteLine(report);
+                return report.Contains("\n結果　成功") ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex.Message);
+                return 1;
+            }
+        }
+
+        private static void RunChannel(bool clipboard, FileDropHost files, bool compression)
         {
             while (running)
             {
@@ -85,7 +116,7 @@ namespace RdpManager.RemoteAudio
                     if (channel != null)
                     {
                         if (files != null) files.Connect(true);
-                        try { Receive(channel, clipboard, files); }
+                        try { Receive(channel, clipboard, files, compression); }
                         finally { if (files != null) files.Connect(false); }
                     }
                 }
@@ -114,7 +145,7 @@ namespace RdpManager.RemoteAudio
             }
         }
 
-        private static void Receive(VirtualChannel channel, bool clipboard, FileDropHost files)
+        private static void Receive(VirtualChannel channel, bool clipboard, FileDropHost files, bool compression)
         {
             var parser = new LineParser();
             var buffer = new byte[1608];
@@ -126,7 +157,7 @@ namespace RdpManager.RemoteAudio
 
                 foreach (string line in parser.Push(buffer, count))
                 {
-                    foreach (string reply in AudioProtocol.Handle(line, clipboard, files))
+                    foreach (string reply in AudioProtocol.Handle(line, clipboard, files, compression))
                     {
                         if (!channel.Write(reply, () => running))
                             return;
@@ -173,13 +204,24 @@ namespace RdpManager.RemoteAudio
     {
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
-        internal static IEnumerable<string> Handle(string line, bool clipboard, FileDropHost files)
+        internal static IEnumerable<string> Handle(string line, bool clipboard, FileDropHost files, bool compression = false)
         {
             var parts = line.Split('|');
             if (parts.Length < 2 || !IsRequestId(parts[1]))
                 return new string[0];
 
             string request = parts[1];
+            if (parts.Length == 2 && (parts[0] == "PSTATUS" || parts[0] == "PAPPLY" || parts[0] == "PRESTORE"))
+            {
+                if (!compression)
+                    return Error(request, "接続先で最新版の補助プログラムを --rdp-compression 付きで起動してください。");
+                try
+                {
+                    string report = parts[0] == "PSTATUS" ? CompressionPolicy.Status() : CompressionPolicy.Change(parts[0] == "PRESTORE");
+                    return new[] { "POLICY|" + request + "|" + Encode(report) + "\n" };
+                }
+                catch (Exception ex) { return Error(request, ex.Message); }
+            }
             if (parts[0] == "HINFO" && parts.Length == 2)
             {
                 string status = string.Join(",", new[] { "1",

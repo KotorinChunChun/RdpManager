@@ -18,18 +18,22 @@ internal sealed partial class MainForm
     private void WatchConnectionMenu(Button button, object session, Action<ContextMenuStrip> configure)
     {
         _tabDrag.WatchSource(button, _ => session, TearOffSessionTab);
-        button.Click += (_, _) => Open(new Point(0, button.Height));
+        button.Click += (_, _) =>
+        {
+            Control anchor = (button as ToolbarButton)?.CommandAnchor ?? button;
+            Open(anchor, new Point(0, anchor.Height));
+        };
         button.MouseUp += (_, e) =>
         {
             if (e.Button == MouseButtons.Right)
-                Open(e.Location);
+                Open(button, e.Location);
         };
 
-        void Open(Point point)
+        void Open(Control anchor, Point point)
         {
             var menu = NewMenu();
             configure(menu);
-            menu.Show(button, point);
+            menu.Show(anchor, point);
         }
     }
 
@@ -116,8 +120,10 @@ internal sealed partial class MainForm
         {
             menu.Items.Add("再接続", null, async (_, _) =>
             {
-                if (profile is not null)
-                    await OpenManagedAsync(profile, reconnect: true);
+                if ((profile ?? _profiles.Find(item => item.Id == window.ProfileId)) is { } saved &&
+                    (profile is not null || saved.Monitors.UsesStandardFullScreen ||
+                     !saved.Monitors.Matches(window.Target.Monitors)))
+                    await OpenManagedAsync(saved, reconnect: true);
                 else
                 {
                     ActivateSession(window);
@@ -126,15 +132,25 @@ internal sealed partial class MainForm
             });
         }
         menu.Items.Add("公式RDPで開く", null, (_, _) => OpenOfficial(window.OfficialProfile));
-        if (window.HasConnection)
+        if (window.HasConnection && !window.UsesDualMonitor)
         {
             SeparateMenuItems(menu);
+            menu.Items.Add(window.IsWebRtcSharing ? "WebRTC画面共有を管理" : "WebRTC画面共有", null, (_, _) =>
+            {
+                ActivateSession(window);
+                window.ShowWebRtcShare();
+            });
             menu.Items.Add("ファイルのドロップコピー", null, (_, _) =>
             {
                 ActivateSession(window);
                 window.ShowFileDropWindow();
             });
             menu.Items.Add("補助プログラムの状態", null, async (_, _) => await window.ShowRemoteHelperStatusAsync());
+            menu.Items.Add("RDP通信の圧縮", null, (_, _) =>
+            {
+                ActivateSession(window);
+                window.ShowCompressionSettings();
+            });
         }
         if (window.CanTransferClipboard)
         {
@@ -172,6 +188,8 @@ internal sealed partial class MainForm
 
     private void AddHostCommands(ContextMenuStrip menu, object item)
     {
+        if (item is SessionTile external && external.Monitors.UsesStandardFullScreen)
+            return;
         var current = FindSessionPage(item)?.Parent as TabControl;
         if (current is not null)
             menu.Items.Add("分離", null, (_, _) => SeparateSession(item));
@@ -188,7 +206,8 @@ internal sealed partial class MainForm
             destinations.DropDownItems.Add(group.GroupName, null, (_, _) => MoveSessionToHost(item, group.Panes.ActiveTabs));
         foreach (var window in _active.Values.Where(window => window != item && !window.IsDisposed && !_pages.ContainsKey(window)))
             destinations.DropDownItems.Add(window.ProfileName, null, (_, _) => MergeWithSession(item, window));
-        foreach (var tile in _tiles.Where(tile => tile != item && tile.Managed is null && tile.IsAlive && !_externalPages.ContainsKey(tile)))
+        foreach (var tile in _tiles.Where(tile => tile != item && tile.Managed is null && tile.IsAlive &&
+            !tile.Monitors.UsesStandardFullScreen && !_externalPages.ContainsKey(tile)))
             destinations.DropDownItems.Add(tile.Caption, null, (_, _) => MergeWithSession(item, tile));
         menu.Items.Add(destinations);
         if (current?.Parent?.Parent is SessionPanes panes && panes.Count > 1)
@@ -215,13 +234,17 @@ internal sealed partial class MainForm
             menu.Items.Add("接続", null, async (_, _) => await OpenManagedAsync(profile));
             if (profile.WakeMac.Length > 0 && profile.GatewayHost.Length == 0)
                 menu.Items.Add("起動して接続", null, async (_, _) => await WakeAndConnectAsync(profile));
-            menu.Items.Add("公式RDPで開く", null, (_, _) => OpenOfficial(profile)).Enabled = !_launchingOfficial.ContainsKey(Endpoint(profile));
+            menu.Items.Add("公式RDPで開く", null, (_, _) => OpenOfficial(EffectiveConnection(profile).Profile)).Enabled = !_launchingOfficial.ContainsKey(Endpoint(profile));
             SeparateMenuItems(menu);
             menu.Items.Add("接続情報", null, (_, _) => ShowConnectionInfo(profile));
             menu.Items.Add("接続履歴", null, (_, _) => ShowHistory(profile));
             menu.Items.Add("接続診断", null, (_, _) => Diagnose(profile));
         }
         SeparateMenuItems(menu);
+        if (owner == _catalog)
+            AddBatchCommands(menu, SelectedCatalogEntries());
+        if (owner != _catalog || _catalog.SelectedRows.Count < 2)
+            AddBatchPickerCommands(menu, profile);
         menu.Items.Add("編集", null, (_, _) => EditProfile(profile));
         menu.Items.Add("一括編集", null, (_, _) =>
         {

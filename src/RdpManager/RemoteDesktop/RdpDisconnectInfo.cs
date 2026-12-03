@@ -1,6 +1,6 @@
 namespace RdpManager.RemoteDesktop;
 
-internal sealed record RdpDisconnectInfo(int Reason, int Extended, string? Description)
+internal sealed record RdpDisconnectInfo(int Reason, int Extended, string? Description, bool LogonUnconfirmed = false)
 {
     // ERRINFO_SERVER_REBOOT from the server's Set Error Info PDU.
     internal bool IsServerReboot => Extended == 0x1a;

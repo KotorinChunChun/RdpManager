@@ -1,0 +1,26 @@
+diff --git a/crates/ironrdp-acceptor/src/connection.rs b/crates/ironrdp-acceptor/src/connection.rs
+--- a/crates/ironrdp-acceptor/src/connection.rs
++++ b/crates/ironrdp-acceptor/src/connection.rs
+@@ -1750,11 +1750,15 @@ impl Sequence for Acceptor {
+             AcceptorState::MonitorLayoutSend { channels } => {
+                 let monitor_layout =
+                     rdp::headers::ShareDataPdu::MonitorLayout(rdp::finalization_messages::MonitorLayoutPdu {
+-                        monitors: vec![gcc::Monitor {
+-                            left: 0,
+-                            top: 0,
+-                            right: i32::from(self.desktop_size.width) - 1,
+-                            bottom: i32::from(self.desktop_size.height) - 1,
+-                            flags: gcc::MonitorFlags::PRIMARY,
+-                        }],
++                        monitors: if self.client_monitors.is_empty() {
++                            vec![gcc::Monitor {
++                                left: 0,
++                                top: 0,
++                                right: i32::from(self.desktop_size.width) - 1,
++                                bottom: i32::from(self.desktop_size.height) - 1,
++                                flags: gcc::MonitorFlags::PRIMARY,
++                            }]
++                        } else {
++                            self.client_monitors.clone()
++                        },
+                     });

@@ -80,7 +80,9 @@ internal sealed record RunningRdpSettings(Profile Profile, string Source)
         {
             Name = fileProfile is not null && file is not null && !Guid.TryParseExact(fileProfile.Name, "N", out _)
                 ? fileProfile.Name : target?.Host ?? "",
-            Host = target?.Host ?? "", Port = target?.Port ?? 3389, Options = options
+            Host = target?.Host ?? "", Port = target?.Port ?? 3389, Options = options,
+            Monitors = !profile.Monitors.UsesStandardFullScreen && args.Contains("/multimon", StringComparer.OrdinalIgnoreCase)
+                ? new MonitorSelection(MonitorMode.All) : profile.Monitors
         }, source);
     }
 

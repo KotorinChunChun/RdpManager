@@ -75,6 +75,19 @@ internal static partial class Program
             Require(saved == 2 && reloaded.List().Contains(builtIn) && reloaded.List().Contains(added) &&
                     !reloaded.List().Contains(legacy) && !File.Exists(global.FilePath),
                 "Restoring built-in sizes changed a custom choice or an unrelated preference.");
+            Edit(form =>
+            {
+                ControlOf<ListBox>(form).SelectedItem = added;
+                ButtonNamed(form, "★ お気に入り").PerformClick();
+                Require(ControlOf<ListBox>(form).GetItemText(added)?.StartsWith("★", StringComparison.Ordinal) == true,
+                    "The favorite was not marked in the list.");
+                ControlOf<CheckBox>(form, control => control.Text == "候補にお気に入りだけ表示").Checked = true;
+                ButtonNamed(form, "候補を保存").PerformClick();
+            });
+            Require(saved == 3 && reloaded.ListForSelection().SequenceEqual([added]) && reloaded.List().Contains(builtIn) &&
+                quick.Input.Items.Contains(added) && quick.Input.Items.Contains("自動") &&
+                quick.Input.Items.Contains(builtIn) && !quick.Input.Items.Contains(new ResolutionPreset(1920, 1080)),
+                "Favorite filtering hid the current resolution or automatic choice, or discarded existing presets.");
             ButtonNamed(editor, "キャンセル").PerformClick();
 
             void Edit(Action<ResolutionPresetsEditor> steps) =>

@@ -9,15 +9,17 @@ internal static class SessionCapture
     private const uint ExtendedFrameBounds = 9;
     private const uint Cloaked = 14;
 
-    internal static Bitmap Capture(Control view)
+    internal static Bitmap Capture(Control view) => Capture(view, out _);
+
+    internal static Bitmap Capture(Control view, out (nint Window, Rectangle Area) viewport, bool sharing = false)
     {
-        var viewport = GetUnobstructedViewport(view);
+        viewport = GetUnobstructedViewport(view, sharing);
         var image = new Bitmap(viewport.Area.Width, viewport.Area.Height, PixelFormat.Format24bppRgb);
         try
         {
             using var graphics = Graphics.FromImage(image);
             graphics.CopyFromScreen(viewport.Area.Location, Point.Empty, viewport.Area.Size);
-            if (GetUnobstructedViewport(view) != viewport)
+            if (GetUnobstructedViewport(view, sharing) != viewport)
                 throw new InvalidOperationException("撮影中にリモート画面の位置が変わりました。");
             return image;
         }
@@ -59,7 +61,7 @@ internal static class SessionCapture
         }
     }
 
-    private static (nint Window, Rectangle Area) GetUnobstructedViewport(Control view)
+    internal static (nint Window, Rectangle Area) GetUnobstructedViewport(Control view, bool sharing = false)
     {
         var host = view.FindForm();
         while (host is { TopLevel: false })
@@ -81,9 +83,26 @@ internal static class SessionCapture
             if (!parent.RectangleToScreen(parent.ClientRectangle).Contains(area))
                 throw new InvalidOperationException("リモート画面全体を表示してから撮影してください。");
         }
+        if (sharing && HasOverlappingControls(view, host, area))
+            throw new InvalidOperationException("リモート画面に重なっている操作パネルを閉じてください。");
         if (IsObstructed(host.Handle, area))
             throw new InvalidOperationException("リモート画面に重なるウィンドウを閉じてから撮影してください。");
         return (host.Handle, area);
+    }
+
+    private static bool HasOverlappingControls(Control view, Form host, Rectangle area)
+    {
+        for (Control node = view; node != host && node.Parent is Control parent; node = parent)
+        {
+            int front = parent.Controls.GetChildIndex(node);
+            for (int i = 0; i < front; i++)
+            {
+                Control over = parent.Controls[i];
+                if (over.Visible && area.IntersectsWith(parent.RectangleToScreen(over.Bounds)))
+                    return true;
+            }
+        }
+        return false;
     }
 
     private static bool IsObstructed(nint host, Rectangle area)

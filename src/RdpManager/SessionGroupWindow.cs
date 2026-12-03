@@ -14,6 +14,8 @@ internal sealed class SessionGroupWindow : Form
     internal TabControl Tabs { get; } = new() { Dock = DockStyle.Fill, AccessibleName = "結合した接続" };
     internal SessionPanes Panes { get; }
     internal bool IsFullScreen => _fullScreen;
+    internal Rectangle WorkspaceBounds => _fullScreen ? _normalBounds :
+        WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
     internal string GroupName
     {
         get
@@ -58,16 +60,22 @@ internal sealed class SessionGroupWindow : Form
         BeginInvoke(() =>
         {
             _maximizeQueued = false;
-            if (IsDisposed || !Visible || WindowState != FormWindowState.Maximized)
-                return;
-            Rectangle screen = Screen.FromControl(this).Bounds;
-            _normalBounds = RestoreBounds;
-            _fullScreen = true;
-            WindowState = FormWindowState.Normal;
-            FormBorderStyle = FormBorderStyle.None;
-            Bounds = screen;
-            _fullScreenBar.Enter();
+            if (!IsDisposed && Visible && WindowState == FormWindowState.Maximized &&
+                !(Panes.ActiveTabs.SelectedTab?.Tag is SessionWindow session && session.TryMaximizeAcrossMonitors()))
+                EnterFullScreen(Screen.FromControl(this).Bounds);
         });
+    }
+
+    internal void EnterFullScreen(Rectangle screen)
+    {
+        if (_fullScreen)
+            return;
+        _normalBounds = WorkspaceBounds;
+        _fullScreen = true;
+        WindowState = FormWindowState.Normal;
+        FormBorderStyle = FormBorderStyle.None;
+        Bounds = screen;
+        _fullScreenBar.Enter();
     }
 
     internal void LeaveFullScreen()

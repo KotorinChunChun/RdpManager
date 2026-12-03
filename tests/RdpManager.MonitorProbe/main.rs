@@ -1,0 +1,325 @@
+use std::io::{self, BufRead, BufWriter, Write};
+use std::num::{NonZeroU16, NonZeroUsize};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use anyhow::{Context as _, ensure};
+use ironrdp_client::config::{ConfigBuilder, Destination};
+use ironrdp_client::output_channel::output_channel;
+use ironrdp_client::rdp::{RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent};
+use ironrdp_input::{Database, MouseButton, MousePosition, Operation};
+use ironrdp_pdu::gcc::{ClientMonitorData, Monitor, MonitorFlags};
+use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
+use ironrdp_server::{
+    BitmapUpdate, ConnectionHandler, ConnectionInfo, DesktopSize, DisplayContext, DisplayUpdate,
+    KeyboardEvent, MouseEvent, PixelFormat, RdpServer, RdpServerDisplay, RdpServerDisplayUpdates,
+    RdpServerInputHandler, ServerResult,
+};
+use sha2::{Digest, Sha256};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio_rustls::rustls::{self, pki_types::PrivatePkcs8KeyDer};
+
+const MONITOR_WIDTH: u16 = 800;
+const HEIGHT: u16 = 600;
+const WIDTH: u16 = MONITOR_WIDTH * 2;
+const LEFT: [u8; 4] = [0x70, 0x68, 0x14, 0];
+const RIGHT: [u8; 4] = [0x7b, 0x36, 0x92, 0];
+
+fn monitor_layout() -> Vec<Monitor> {
+    [0, MONITOR_WIDTH]
+        .into_iter()
+        .map(|x| Monitor {
+            left: i32::from(x),
+            top: 0,
+            right: i32::from(x + MONITOR_WIDTH - 1),
+            bottom: i32::from(HEIGHT - 1),
+            flags: if x == 0 {
+                MonitorFlags::PRIMARY
+            } else {
+                MonitorFlags::empty()
+            },
+        })
+        .collect()
+}
+
+struct Fixture {
+    connections: Arc<AtomicU32>,
+    clicks: mpsc::UnboundedSender<(u16, u16)>,
+    layout: Vec<Monitor>,
+}
+
+impl ConnectionHandler for Fixture {
+    fn on_connection_info(&mut self, info: &ConnectionInfo) {
+        if self.layout.len() == 1 {
+            assert!(
+                info.client_monitors.is_empty(),
+                "single-screen desktop must omit Client Monitor Data"
+            );
+        } else {
+            assert_eq!(
+                info.client_monitors, self.layout,
+                "received Client Monitor Data"
+            );
+        }
+        self.connections.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl RdpServerInputHandler for Fixture {
+    fn keyboard(&mut self, _event: KeyboardEvent) {}
+
+    fn mouse(&mut self, event: MouseEvent) {
+        if let MouseEvent::Button {
+            x,
+            y,
+            pressed: true,
+            ..
+        } = event
+        {
+            let _ = self.clicks.send((x, y));
+        }
+    }
+}
+
+struct FixtureDisplay(Vec<Monitor>);
+
+struct FixtureUpdates(std::vec::IntoIter<DisplayUpdate>);
+
+#[async_trait::async_trait]
+impl RdpServerDisplay for FixtureDisplay {
+    async fn size(&mut self) -> DesktopSize {
+        let left = self.0.iter().map(|monitor| monitor.left).min().unwrap();
+        DesktopSize {
+            width: u16::try_from(
+                self.0.iter().map(|monitor| monitor.right).max().unwrap() - left + 1,
+            )
+            .unwrap(),
+            height: u16::try_from(self.0.iter().map(|monitor| monitor.bottom).max().unwrap() + 1)
+                .unwrap(),
+        }
+    }
+
+    async fn updates(
+        &mut self,
+        _context: DisplayContext,
+    ) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
+        let left = self.0.iter().map(|monitor| monitor.left).min().unwrap();
+        let updates = self
+            .0
+            .iter()
+            .zip([LEFT, RIGHT].into_iter().cycle())
+            .map(|(monitor, pixel)| {
+                let width = u16::try_from(monitor.right - monitor.left + 1).unwrap();
+                let height = u16::try_from(monitor.bottom - monitor.top + 1).unwrap();
+                DisplayUpdate::Bitmap(BitmapUpdate {
+                    x: u16::try_from(monitor.left - left).unwrap(),
+                    y: u16::try_from(monitor.top).unwrap(),
+                    width: NonZeroU16::new(width).unwrap(),
+                    height: NonZeroU16::new(height).unwrap(),
+                    format: PixelFormat::BgrX32,
+                    data: pixel
+                        .repeat(usize::from(width) * usize::from(height))
+                        .into(),
+                    stride: NonZeroUsize::new(usize::from(width) * pixel.len()).unwrap(),
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(Box::new(FixtureUpdates(updates.into_iter())))
+    }
+}
+
+#[async_trait::async_trait]
+impl RdpServerDisplayUpdates for FixtureUpdates {
+    async fn next_update(&mut self) -> ServerResult<Option<DisplayUpdate>> {
+        match self.0.next() {
+            Some(update) => Ok(Some(update)),
+            None => std::future::pending().await,
+        }
+    }
+}
+
+fn read_clicks(sender: RdpInputSender) -> anyhow::Result<()> {
+    let mut input = Database::new();
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        let Some((x, y)) = line.split_once(' ') else {
+            break;
+        };
+        let (x, y) = (x.parse::<u16>()?, y.parse::<u16>()?);
+        ensure!(x < WIDTH && y < HEIGHT, "input outside desktop");
+        let events = input.apply([
+            Operation::MouseMove(MousePosition { x, y }),
+            Operation::MouseButtonPressed(MouseButton::Left),
+            Operation::MouseButtonReleased(MouseButton::Left),
+        ]);
+        sender
+            .try_send(RdpInputEvent::FastPath(events))
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+    }
+    sender.request_graceful_close();
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let mode = std::env::args().nth(1);
+    tokio::task::LocalSet::new()
+        .run_until(run_probe(mode.as_deref()))
+        .await
+}
+
+async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
+    let fixture_only = matches!(
+        mode,
+        Some("--serve" | "--serve-mixed" | "--serve-single" | "--serve-four")
+    );
+    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])?;
+    let certificate = identity.cert.der().clone();
+    let key = PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(vec![certificate.clone()], key.into())?;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let address = listener.local_addr()?;
+    let (clicks, mut click_events) = mpsc::unbounded_channel();
+    let connections = Arc::new(AtomicU32::new(0));
+    let mut layout = monitor_layout();
+    match mode {
+        Some("--serve-mixed") => {
+            layout[1] = Monitor {
+                left: -640,
+                top: 0,
+                right: -1,
+                bottom: 799,
+                flags: MonitorFlags::empty(),
+            }
+        }
+        Some("--serve-single") => layout.truncate(1),
+        Some("--serve-four") => layout.extend((2..4).map(|index| Monitor {
+            left: index * i32::from(MONITOR_WIDTH),
+            top: 0,
+            right: (index + 1) * i32::from(MONITOR_WIDTH) - 1,
+            bottom: i32::from(HEIGHT) - 1,
+            flags: MonitorFlags::empty(),
+        })),
+        _ => (),
+    }
+    let fixture = || Fixture {
+        clicks: clicks.clone(),
+        connections: connections.clone(),
+        layout: layout.clone(),
+    };
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+    let builder = RdpServer::builder().with_addr(address);
+    let builder = if fixture_only {
+        builder.with_hybrid(acceptor, identity.signing_key.public_key_raw().to_vec())
+    } else {
+        builder.with_tls(acceptor)
+    };
+    let mut server = builder
+        .with_input_handler(fixture())
+        .with_display_handler(FixtureDisplay(layout.clone()))
+        .with_connection_handler(Some(Box::new(fixture())))
+        .build();
+    if fixture_only {
+        server.set_credentials(Some(ironrdp_server::Credentials {
+            username: "monitor-fixture".to_owned(),
+            password: "fixture-test".to_owned(),
+            domain: None,
+        }));
+    }
+    let mut server_task = tokio::task::spawn_local(async move {
+        let (stream, _) = listener.accept().await?;
+        drop(listener); // This fixture serves exactly one connection.
+        server.run_connection(stream).await?;
+        Ok::<_, anyhow::Error>(())
+    });
+    if fixture_only {
+        let mut pipe = BufWriter::new(io::stdout().lock());
+        write!(pipe, "{} ", address.port())?;
+        for byte in Sha256::digest(&certificate) {
+            write!(pipe, "{byte:02x}")?;
+        }
+        writeln!(pipe)?;
+        pipe.flush()?;
+        while let Some((x, y)) = tokio::select! {
+            result = &mut server_task => { result??; None }
+            coords = click_events.recv() => coords
+        } {
+            writeln!(pipe, "{x} {y}")?;
+            pipe.flush()?;
+        }
+        return Ok(());
+    }
+
+    let config = ConfigBuilder::new()
+        .with_destination(Destination::new(address.to_string())?)
+        .with_username("monitor-fixture")
+        .with_password("")
+        .with_client_build(1)
+        .with_client_dir(r"C:\")
+        .with_platform(MajorPlatformType::WINDOWS)
+        .with_client_name("RdpManagerProbe")
+        .with_credssp(false)
+        .with_desktop_width(WIDTH)
+        .with_desktop_height(HEIGHT)
+        .with_monitor_layout(ClientMonitorData {
+            monitors: monitor_layout(),
+        })
+        .with_certificate_validation_callback(Arc::new(move |der, _, _| {
+            der == certificate.as_ref()
+        }))
+        .build()?;
+    let (output, mut events) = output_channel(16);
+    let client = RdpClient::new(config, output);
+    let input = client.input_sender();
+    std::thread::spawn(move || {
+        if let Err(error) = read_clicks(input) {
+            eprintln!("Input: {error}");
+        }
+    });
+    let client_task = tokio::task::spawn_local(client.run());
+    let mut pipe = BufWriter::new(io::stdout().lock());
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Some(RdpOutputEvent::Connected) => {
+                    pipe.write_all(b"C")?;
+                    pipe.write_all(&connections.load(Ordering::SeqCst).to_le_bytes())?;
+                }
+                Some(RdpOutputEvent::MonitorLayout(monitors)) => {
+                    ensure!(monitors == monitor_layout(), "server-reported monitor layout differs");
+                    pipe.write_all(b"L")?;
+                    pipe.write_all(&[u8::try_from(monitors.len())?])?;
+                }
+                Some(RdpOutputEvent::Image { buffer, width, height }) => {
+                    pipe.write_all(b"I")?;
+                    pipe.write_all(&width.get().to_le_bytes())?;
+                    pipe.write_all(&height.get().to_le_bytes())?;
+                    pipe.write_all(bytemuck::cast_slice(&buffer))?;
+                }
+                Some(RdpOutputEvent::ConnectionFailure(error)) => return Err(error).context("RDP connection"),
+                Some(RdpOutputEvent::Terminated(result)) => {
+                    result.context("RDP termination")?;
+                    break;
+                }
+                None => break,
+                _ => {}
+            },
+            Some((x,y)) = click_events.recv() => {
+                pipe.write_all(b"P")?;
+                pipe.write_all(&x.to_le_bytes())?;
+                pipe.write_all(&y.to_le_bytes())?;
+            }
+        }
+        pipe.flush()?;
+    }
+    client_task.await?;
+    server_task.await??;
+    Ok(())
+}

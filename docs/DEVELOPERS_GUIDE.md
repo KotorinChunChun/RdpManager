@@ -7,11 +7,17 @@
 ソースから起動するには .NET 10 SDK をインストールし、PowerShell 7 で次を実行します。
 
 ```powershell
-dotnet publish ./src/RdpManager/RdpManager.csproj -c Release -r win-x64 --self-contained false -o ./artifacts/release/v0.1.3
-./artifacts/release/v0.1.3/RdpManager.exe
+dotnet publish ./src/RdpManager/RdpManager.csproj -c Release -r win-x64 --self-contained false -o ./artifacts/release/v0.1.4
+./artifacts/release/v0.1.4/RdpManager.exe
 ```
 
 フレームワーク依存で発行した `RdpManager.exe` と同梱メンテナンスは、Windows に導入された x64 の共有 .NET ランタイムを参照します。標準セットアップと Full も同じ導入先を確認します。通常起動では管理画面を表示し、同じ配置のプロセスが稼働中ならその画面を表示します。`--startup` は無表示起動です。`--test` を指定すると設定の保存先と管理窓口が検証用に分かれ、データは `%LOCALAPPDATA%\RdpManager.Test\` を使います。
+
+アプリ内2画面モードをソースから試す場合は、Rust（Windows MSVC x64）と Visual C++ ビルドツールを用意し、発行した本体と同じフォルダーへ補助プログラムを生成します。
+
+```powershell
+.\tools\Build-DualMonitor.ps1 -OutputDirectory .\artifacts\release\v0.1.4
+```
 
 ## KotorinToys の管理契約
 
@@ -29,17 +35,17 @@ dotnet publish ./src/RdpManager/RdpManager.csproj -c Release -r win-x64 --self-c
 
 再リリースでは、製品定義とプロジェクトの版を `0.1.3.1` のように揃えます。第4セグメントには 1～65535 を使い、タグ・配布台帳・ファイル名・製品表示にも同じ版を使います。既存のタグと配布物はそのまま公開し、再リリース版には新しいタグを付けます。KotorinToys 0.1.26 以降の配布スクリプトと共通メンテナンスを使います。
 
-Inno Setup 7.1.0 のコンパイラーは固定 SHA-256 で確認されます。RdpManager と共通メンテナンスはフレームワーク依存で発行し、標準セットアップは開始前に x64 の `Microsoft.NETCore.App` と `Microsoft.WindowsDesktop.App` の 10.0 系を確認します。候補には本体、音声補助、`tool.json`、説明書、両方の MIT ライセンス表記が入ります。
+Inno Setup 7.1.0 のコンパイラーは固定 SHA-256 で確認されます。RdpManager と共通メンテナンスはフレームワーク依存で発行し、標準セットアップは開始前に x64 の `Microsoft.NETCore.App` と `Microsoft.WindowsDesktop.App` の 10.0 系を確認します。候補には本体、音声補助、2画面接続の補助プログラム、`tool.json`、説明書、各ライセンス表記が入ります。
 
-Full セットアップは標準セットアップと Microsoft 公式の Desktop Runtime x64 インストーラーを同梱します。生成時に公式メタデータの SHA-512 と Microsoft の Authenticode 署名を照合し、実行時に同梱ファイルの SHA-256 を確認します。Full はランタイムが必要な場合にだけ共有ランタイムの導入を要求します。続く標準セットアップは元のユーザーで実行します。
+通常は標準セットアップを生成します。ZIP 版が必要な場合は `-Portable` を指定します。ランタイム同梱版の依頼があった場合は `-Full` を指定します。Full は Microsoft 公式の Desktop Runtime x64 インストーラーを同梱し、生成時に公式メタデータの SHA-512 と Microsoft の Authenticode 署名を照合します。実行時は同梱ファイルの SHA-256 を確認し、必要な場合に共有ランタイムを導入します。続く標準セットアップは元のユーザーで実行します。
 
 成果物は `dev/history/vX.Y.Z/logs/<実行識別子>/` に生成されます。
 
-- `RdpManager-X.Y.Z-win-x64.zip` — 展開して直接起動
 - `RdpManager-X.Y.Z-setup.exe` — KotorinToys 対応の標準セットアップ
-- `RdpManager-X.Y.Z-full-setup.exe` — Desktop Runtime インストーラー同梱
+- `RdpManager-X.Y.Z-win-x64.zip` — `-Portable` を指定した場合の ZIP 版
+- `RdpManager-X.Y.Z-setup-full.exe` — `-Full` を指定した場合の Desktop Runtime インストーラー同梱版
 - `RdpManager-packages.json` — 標準セットアップ1件の配布台帳
-- `SHA256SUMS` — 3種類の配布物の照合用
+- `SHA256SUMS` — 生成した配布物の照合用
 
 ## 公開前後の確認
 
@@ -51,7 +57,29 @@ Full セットアップは標準セットアップと Microsoft 公式の Deskto
 
 画面と RDP クライアントの実装は `src/RdpManager`、接続先データと取込処理は `src/RdpManager.Core`、接続先で動く音声補助プログラムは `src/RdpManager.RemoteAudio` にあります。
 
-次のテストは Windows 上で実行します。画面操作を含むテストには対話デスクトップが必要です。最後のコマンドは同じ PC 上の一時 TCP ポートで接続終了・再試行・ウィンドウ移動を検証します。
+### 普段の修正を確認する
+
+画面操作を含むテストは Windows の対話デスクトップで実行します。アプリのテストをビルドしたら項目を選び、同じビルドで繰り返すときは `--no-build` を使います。
+
+```powershell
+dotnet build tests/RdpManager.App.Tests -c Release
+dotnet run --project tests/RdpManager.App.Tests -c Release --no-build -- --list-checks
+dotnet run --project tests/RdpManager.App.Tests -c Release --no-build -- --check storage-settings workspace
+```
+
+| 変更箇所 | 選ぶ項目の例 |
+| --- | --- |
+| 保存先・保存結果の設定画面 | `storage-settings` |
+| タブ・ウィンドウ配置の保存と復元 | `workspace` |
+| 接続ツールバーの表示 | `session-toolbar`。原寸表示や描画領域に影響する場合は `session-layout` も実行 |
+| 自動解像度・複数画面の設定 | `automatic-resolution` または `monitor-layout` |
+| 通信断や終了処理 | `reconnect` または `application-exit` |
+
+複数の項目は空白で区切ります。CLIに表示される `RUN` が実行対象です。`--layout` は複数の画面レイアウトをまとめて確認するときに使います。接続方式・通信・入力に変更がある場合は、該当する接続試験も実行します。
+
+### 広範な変更やリリース前の検証
+
+引数を付けないアプリテストは全項目を実行します。最後のコマンドは同じ PC 上の一時 TCP ポートで接続終了・再試行・ウィンドウ移動を検証します。
 
 ```powershell
 dotnet run --project tests/RdpManager.Core.Tests -c Release
@@ -60,6 +88,20 @@ dotnet run --project tests/RdpManager.Rdp.Tests -c Release
 dotnet run --project tests/RdpManager.App.Tests -c Release
 dotnet run --project tests/RdpManager.App.Tests -c Release -- --loopback
 ```
+
+### WebRTCとアプリ内2画面の回帰試験
+
+.NET 10 SDK、WebView2ランタイム、Rust（Windows MSVC x64）、Visual C++ ビルドツールを使います。x64のC++ビルド環境が有効なPowerShellから実行してください。試験用のウィンドウは自動で開閉します。クリックやパスワード入力は不要です。
+
+```powershell
+pwsh -NoProfile -File .\tests\Run-ScreenRegression.ps1
+```
+
+片方だけを変更した場合は `-Suite WebRTC` または `-Suite DualMonitor` を付けます。WebRTCだけを実行すると、RustとVisual C++のビルドはスキップされます。
+
+WebRTCはファイルとHTTPから開いた受信ページで、映像、許可した入力、許可の取り消し、共有停止を検証します。2画面表示は同じPC上の模擬RDPサーバーに接続し、認証、左右の映像と入力座標、切り替え中の接続維持、切断を検証します。各試験の結果は `results.json` に記録され、ログ保存先がCLIに表示されます。両試験の共通ビルドに失敗した場合は `SKIP` を記録します。失敗または未実行の試験がある場合、終了コードは1です。
+
+依存関係の取得と.NETの復元が済んだ環境では `-Offline` を指定できます。PATH上と別の.NET 10 SDKを使うには `-DotNetPath` にその `dotnet.exe` を指定します。
 
 実際の標準 RDP からの取込を試験する場合は、接続を中断してよい検証機と、Windows に資格情報を保存した検証用アカウントを指定します。標準 RDP の接続確認が表示されたら対象を確認して応答してください。試験は再生と録音を無効にし、一時的な接続先一覧を使って登録・再接続・接続情報の表示・削除を確認します。
 

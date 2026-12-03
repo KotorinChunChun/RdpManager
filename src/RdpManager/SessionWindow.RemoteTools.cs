@@ -7,7 +7,26 @@ namespace RdpManager;
 
 internal sealed partial class SessionWindow
 {
+    private CompressionSettingsWindow? _compressionSettings;
+
     internal void ResetClipboardSync() => _textClipboard.Reset();
+
+    internal void ShowCompressionSettings()
+    {
+        if (!HasConnection)
+            return;
+        if (_compressionSettings is { IsDisposed: false } open)
+        {
+            open.Activate();
+            return;
+        }
+        var window = new CompressionSettingsWindow(ProfileName, action =>
+            HasConnection && _view is { } view ? view.RemoteCompressionAsync(action) :
+                throw new InvalidOperationException("RDPの接続状態を確認してください。"));
+        _compressionSettings = window;
+        window.FormClosed += (_, _) => _compressionSettings = null;
+        window.Show(_presentation.FindForm() ?? this);
+    }
 
     internal void ShowFileDropWindow()
     {
@@ -127,9 +146,10 @@ internal sealed partial class SessionWindow
     private void UpdateClipboardTools(bool busy)
     {
         ClipboardMode mode = _view?.ClipboardMode ?? PreferredClipboardMode;
-        _clipboardToggle.SetToggle(IsAutomatic(mode));
-        _clipboardToggle.Enabled = !busy && mode != ClipboardMode.Off;
-        _clipboardSend.Visible = _clipboardReceive.Visible = mode is ClipboardMode.Manual or ClipboardMode.ManualText;
+        _clipboardToggle.SetToggle(!UsesDualMonitor && IsAutomatic(mode));
+        _clipboardToggle.Enabled = !busy && !UsesDualMonitor && mode != ClipboardMode.Off;
+        _toolbar.SetAvailable(!UsesDualMonitor && mode is (ClipboardMode.Manual or ClipboardMode.ManualText),
+            _clipboardSend, _clipboardReceive);
         _clipboardSend.Enabled = _clipboardReceive.Enabled = !busy && CanTransferClipboard;
     }
 
@@ -156,7 +176,9 @@ internal sealed partial class SessionWindow
 
     private async Task SaveScreenshotAsync()
     {
-        if (!HasConnection || _view is not RdpView view || _takingScreenshot)
+        RdpView? view = _view;
+        DualMonitorView? dual = _dualView;
+        if (!HasConnection || (view is null && dual is null) || _takingScreenshot)
             return;
         try
         {
@@ -167,9 +189,9 @@ internal sealed partial class SessionWindow
                 _fullScreenBar.SetCapturing(true);
             LayoutDesktop();
             await Task.Delay(180);
-            if (view == _view && HasConnection)
+            if (view == _view && dual == _dualView && HasConnection)
             {
-                using Bitmap image = SessionCapture.Capture(view);
+                using Bitmap image = dual?.CopyDisplayedFrame() ?? SessionCapture.Capture(view!);
                 Clipboard.SetImage(image);
                 try
                 {

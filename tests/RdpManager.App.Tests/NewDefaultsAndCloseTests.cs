@@ -127,8 +127,9 @@ internal static partial class Program
                         changes.All(change => message[..question].Contains(change, StringComparison.Ordinal)),
                         "Reconnect confirmation did not identify the target and changes before asking.");
                     var cancel = ButtonNamed(dialog, "キャンセル");
-                    Require(dialog.AcceptButton == cancel && dialog.ActiveControl == cancel && ButtonNamed(dialog, "再接続").Visible,
-                        "The reconnect choices or safe initial focus did not fit.");
+                    var reconnect = ButtonNamed(dialog, "再接続");
+                    Require(dialog.AcceptButton == reconnect && dialog.ActiveControl == reconnect && cancel.Visible,
+                        "The reconnect confirmation did not focus Reconnect or display Cancel.");
                     cancel.PerformClick();
                 });
                 Require(detached.HasConnection && ReferenceEquals(original, info.GetValue(detached)),

@@ -9,6 +9,8 @@ internal sealed class ResolutionComboBox : ComboBox
     private int RowHeight => Math.Max(Font.Height + 5, DeviceDpi * 23 / 96);
     private readonly Dictionary<ResolutionPreset, string> _headings = [];
     private readonly PopupList _popup;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal string SelectionPrefix { get; set; } = "";
 
     internal ResolutionComboBox()
     {
@@ -55,6 +57,25 @@ internal sealed class ResolutionComboBox : ComboBox
     private string? Heading(int index) => index >= 0 && index < Items.Count && Items[index] is ResolutionPreset size &&
         _headings.TryGetValue(size, out string? heading) ? heading : null;
 
+    internal void AddMenuChoices(ToolStripMenuItem menu, Action<object> apply)
+    {
+        var group = menu;
+        for (int index = 0; index < Items.Count; index++)
+        {
+            if (Heading(index) is string heading)
+            {
+                group = new ToolStripMenuItem(heading);
+                menu.DropDownItems.Add(group);
+            }
+            object choice = Items[index]!;
+            string suffix = choice is ResolutionPreset size ? PhoneLabel(size) : "";
+            string name = suffix.Length == 0 ? choice.ToString()! : $"{choice}　{suffix}";
+            var entry = new ToolStripMenuItem(name) { Checked = Equals(choice, SelectedItem) };
+            entry.Click += (_, _) => apply(choice);
+            group.DropDownItems.Add(entry);
+        }
+    }
+
     protected override void OnMeasureItem(MeasureItemEventArgs e) =>
         e.ItemHeight = Heading(e.Index) is null ? RowHeight : RowHeight * 2;
 
@@ -84,7 +105,8 @@ internal sealed class ResolutionComboBox : ComboBox
         {
             caption = "自動（ウィンドウに合わせる）";
         }
-        DrawText(caption, row, selected ? SystemColors.HighlightText : SystemColors.WindowText, list ? 15 : 2);
+        DrawText(list ? caption : SelectionPrefix + caption, row,
+            selected ? SystemColors.HighlightText : SystemColors.WindowText, list ? 15 : 2);
         if (selected && (e.State & DrawItemState.Focus) != 0)
             ControlPaint.DrawFocusRectangle(e.Graphics, row);
 

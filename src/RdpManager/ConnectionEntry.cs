@@ -10,6 +10,7 @@ internal sealed class SessionTile
     internal required string Caption { get; set; }
     internal Guid? ProfileId { get; set; }
     internal SessionWindow? Managed { get; init; }
+    internal MonitorSelection Monitors { get; set; }
     internal WindowPlacement? PlacementBeforeActivation { get; set; }
     internal bool IsHosted { get; set; }
     internal nint CurrentHandle => Managed is { IsHandleCreated: true } window ? window.Handle : Handle;

@@ -77,29 +77,54 @@ public sealed class ResolutionPresetStore(string? path = null)
     private PresetSettings _memory = new([], []);
     public string? FilePath => _path;
 
-    private sealed record PresetSettings(ResolutionPreset[] Custom, ResolutionPreset[] RemovedDefaults)
+    private sealed record PresetSettings(ResolutionPreset[] Custom, ResolutionPreset[] RemovedDefaults,
+        ResolutionPreset[]? Favorites = null, bool FavoritesOnly = false)
     {
         internal ResolutionPreset[] Choices() => Sort(DefaultSizes.Except(RemovedDefaults).Concat(Custom));
     }
 
     public IReadOnlyList<ResolutionPreset> List() => Load().Choices();
 
-    public void Add(ResolutionPreset preset)
+    public IReadOnlyList<ResolutionPreset> ListForSelection()
     {
-        var current = Load().Choices();
-        SaveChoices([.. current, preset], current);
+        var settings = Load();
+        var choices = settings.Choices();
+        return settings.FavoritesOnly ? choices.Intersect(settings.Favorites ?? []).ToArray() : choices;
     }
 
-    public void SaveChoices(IEnumerable<ResolutionPreset> choices) => SaveChoices(choices, Load().Choices());
+    public (IReadOnlyList<ResolutionPreset> Favorites, bool FavoritesOnly) GetFavorites()
+    {
+        var settings = Load();
+        return (settings.Favorites ?? [], settings.FavoritesOnly);
+    }
 
-    private void SaveChoices(IEnumerable<ResolutionPreset> choices, ResolutionPreset[] current)
+    public void Add(ResolutionPreset preset)
+    {
+        var current = Load();
+        Save([.. current.Choices(), preset], current.Favorites ?? [], current.FavoritesOnly, current);
+    }
+
+    public void SaveChoices(IEnumerable<ResolutionPreset> choices)
+    {
+        var current = Load();
+        Save(choices, current.Favorites ?? [], current.FavoritesOnly, current);
+    }
+
+    public void SaveChoices(IEnumerable<ResolutionPreset> choices, IEnumerable<ResolutionPreset> favorites,
+        bool favoritesOnly) => Save(choices, favorites, favoritesOnly, Load());
+
+    private void Save(IEnumerable<ResolutionPreset> choices, IEnumerable<ResolutionPreset> favorites, bool favoritesOnly,
+        PresetSettings current)
     {
         ResolutionPreset[] sizes = Sort(choices);
         if (sizes.Any(item => !item.IsValid))
             throw new InvalidDataException($"解像度は縦横ともに {SessionOptions.MinDimension}～{SessionOptions.MaxDimension} ピクセルで入力してください。");
-        if (sizes.SequenceEqual(current))
+        ResolutionPreset[] marked = sizes.Intersect(favorites).ToArray();
+        if (sizes.SequenceEqual(current.Choices()) && marked.SequenceEqual(current.Favorites ?? []) &&
+            current.FavoritesOnly == favoritesOnly)
             return;
-        var settings = new PresetSettings(sizes.Except(DefaultSizes).ToArray(), DefaultSizes.Except(sizes).ToArray());
+        var settings = new PresetSettings(sizes.Except(DefaultSizes).ToArray(), DefaultSizes.Except(sizes).ToArray(),
+            marked, favoritesOnly);
         if (_path is null)
             _memory = settings;
         else
@@ -123,7 +148,7 @@ public sealed class ResolutionPresetStore(string? path = null)
                 ? new(data.Deserialize<ResolutionPreset[]>(ProfileStore.JsonOptions)!, [])
                 : data.Deserialize<PresetSettings>(ProfileStore.JsonOptions);
             if (settings is not { Custom: not null, RemovedDefaults: not null } ||
-                settings.Custom.Concat(settings.RemovedDefaults).Any(item => !item.IsValid))
+                settings.Custom.Concat(settings.RemovedDefaults).Concat(settings.Favorites ?? []).Any(item => !item.IsValid))
                 throw new InvalidDataException("よく使う解像度の設定ファイルに無効な解像度があります。");
             return settings;
         }

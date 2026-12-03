@@ -1,0 +1,104 @@
+using System.Reflection;
+using RdpManager;
+using RdpManager.Core;
+using RdpManager.Windows;
+
+internal static partial class Program
+{
+    private static void VerifyAutomaticTabIntegration(string directory, bool requireForeground = false)
+    {
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        var store = new ProfileStore(Path.Combine(directory, "automatic-tabs", "profiles.json"));
+        Profile[] profiles = [
+            new() { Name = "Maximized QA", Host = "maximized.invalid" },
+            new() { Name = "Independent QA", Host = "independent.invalid" },
+            new() { Name = "New QA", Host = "new.invalid" }
+        ];
+        store.Save(profiles);
+        new GlobalPreferenceStore(Path.Combine(store.DataDirectory, "application-settings.json"))
+            .Save(new GlobalPreferences(FullScreenOnMaximize: false));
+        using var manager = new MainForm(store, isTest: true);
+        manager.Show();
+        var active = (Dictionary<Guid, SessionWindow>)typeof(MainForm).GetField("_active", flags)!.GetValue(manager)!;
+        var show = typeof(MainForm).GetMethod("ShowManaged", flags)!;
+        var separate = typeof(MainForm).GetMethod("SeparateSession", flags)!;
+        var activate = typeof(MainForm).GetMethod("ActivateSession", flags)!;
+        var pages = (Dictionary<SessionWindow, TabPage>)typeof(MainForm).GetField("_pages", flags)!.GetValue(manager)!;
+        var groups = (List<SessionGroupWindow>)typeof(MainForm).GetField("_floatingGroups", flags)!.GetValue(manager)!;
+        var tabs = ControlOf<SessionPanes>(manager).LeftTabs;
+
+        SessionWindow ShowSession(Profile profile)
+        {
+            show.Invoke(manager, [profile, profile.Options, false]);
+            var session = active[profile.Id];
+            typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(session, true);
+            return session;
+        }
+
+        try
+        {
+            var receiver = ShowSession(profiles[0]);
+            var incoming = ShowSession(profiles[1]);
+            separate.Invoke(manager, [incoming, null]);
+            manager.Activate();
+            incoming.Activate();
+            Application.DoEvents();
+            Require(incoming.Visible && !pages.ContainsKey(incoming), "An independent window merged without a maximized target.");
+
+            manager.WindowState = FormWindowState.Maximized;
+            manager.Activate();
+            Application.DoEvents();
+            if (NativeInput.GetForegroundWindow() == manager.Handle)
+            {
+                incoming.Activate();
+                Application.DoEvents();
+                Require(!incoming.Visible && tabs.SelectedTab?.Tag == incoming && manager.WindowState == FormWindowState.Maximized,
+                    "Native activation did not select the independent window as a tab in the maximized manager.");
+                Console.WriteLine("PASS Native foreground activation selects the merged RDP tab in the maximized window");
+            }
+            else
+            {
+                Require(!requireForeground, "Windows did not grant foreground activation to the test window.");
+                Console.WriteLine("SKIP Native foreground activation (Windows foreground access unavailable)");
+            }
+
+            activate.Invoke(manager, [incoming]);
+            Require(tabs.SelectedTab?.Tag == incoming && tabs.Visible && manager.WindowState == FormWindowState.Maximized,
+                "App activation did not show the detached session in the maximized manager.");
+            separate.Invoke(manager, [incoming, null]);
+            Application.DoEvents();
+            Require(incoming.Visible && !pages.ContainsKey(incoming), "Explicit separation was undone in a maximized manager.");
+
+            manager.WindowState = FormWindowState.Normal;
+            separate.Invoke(manager, [receiver, null]);
+            receiver.WindowState = FormWindowState.Maximized;
+            activate.Invoke(manager, [incoming]);
+            var maximized = groups.Single();
+            Require(maximized.WindowState == FormWindowState.Maximized && maximized.Tabs.SelectedTab?.Tag == incoming &&
+                ReferenceEquals(pages[receiver].Parent, maximized.Tabs), "A maximized detached window did not become a maximized tab host.");
+            separate.Invoke(manager, [incoming, null]);
+            separate.Invoke(manager, [receiver, null]);
+            Require(maximized.IsDisposed, "Separating both sessions left an empty group.");
+
+            // A borderless full-screen detached session needs a new host when it receives tabs.
+            typeof(SessionWindow).GetMethod("ToggleFullScreen", flags)!.Invoke(receiver, null);
+            Application.DoEvents();
+            activate.Invoke(manager, [incoming]);
+            var group = groups.Single();
+            Require(group.IsFullScreen && group.Tabs.TabPages.Cast<TabPage>().Select(page => page.Tag).SequenceEqual([receiver, incoming]) &&
+                group.Tabs.SelectedTab?.Tag == incoming && !receiver.Visible && !incoming.Visible,
+                "Merging into a full-screen independent session failed to keep both presentations and select the incoming one.");
+
+            var opened = ShowSession(profiles[2]);
+            Require(group.IsFullScreen && group.Tabs.SelectedTab?.Tag == opened && ReferenceEquals(pages[opened].Parent, group.Tabs),
+                "Opening a new connection did not reuse the existing full-screen tab host.");
+            Console.WriteLine("PASS App activation retains explicit separation and reuses maximized and full-screen tab hosts");
+        }
+        finally
+        {
+            foreach (var session in active.Values.ToArray())
+                session.DisconnectAndClose();
+            manager.Close();
+        }
+    }
+}

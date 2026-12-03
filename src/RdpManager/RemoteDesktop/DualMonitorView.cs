@@ -1,0 +1,450 @@
+using System.Buffers.Binary;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Win32;
+using RdpManager.Core;
+using RdpManager.Windows;
+
+namespace RdpManager.RemoteDesktop;
+
+internal enum DualMonitorLayout { Both, Left, Right }
+internal sealed record FullScreenOutput(Rectangle Bounds, int[] Sources);
+
+internal sealed class DualMonitorView : Control
+{
+    private readonly CancellationTokenSource _stop = new();
+    private readonly Bitmap _frame;
+    private readonly EmbeddedMonitorLayout _monitors;
+    private Process? _process;
+    private bool _hasFrame;
+    private bool _closing;
+    private int _selection = -1;
+    private FullScreenOutput[]? _outputs;
+    private int _reservedHeight;
+    private int _lastOutput;
+    private bool _shrink = true;
+    private bool _enlarge;
+    private readonly List<Viewport> _viewports = [];
+
+    internal DualMonitorView(Size monitorSize) : this(EmbeddedMonitorLayout.Legacy(monitorSize)) { }
+
+    internal DualMonitorView(EmbeddedMonitorLayout monitors)
+    {
+        _monitors = monitors;
+        _frame = new Bitmap(monitors.Frame.Width, monitors.Frame.Height, PixelFormat.Format32bppRgb);
+        Dock = DockStyle.Fill;
+        AccessibleName = "リモートの複数画面";
+        TabStop = false;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable, true);
+    }
+
+    internal EmbeddedMonitorLayout MonitorLayout => _monitors;
+    internal Size DisplayedSize => Source.Size;
+
+    internal void SetLayout(DualMonitorLayout layout) => SelectMonitor((int)layout - 1);
+
+    internal void SelectMonitor(int index)
+    {
+        _selection = index;
+        _lastOutput = 0;
+        ArrangeViewports();
+    }
+
+    internal void SetOutputs(FullScreenOutput[]? outputs, int reservedHeight)
+    {
+        if (_outputs == outputs && _reservedHeight == reservedHeight)
+            return;
+        _outputs = outputs;
+        _reservedHeight = reservedHeight;
+        _lastOutput = 0;
+        ArrangeViewports();
+    }
+
+    internal void SetScaling(bool shrink, bool enlarge)
+    {
+        if (_shrink == shrink && _enlarge == enlarge)
+            return;
+        _shrink = shrink;
+        _enlarge = enlarge;
+        ArrangeViewports();
+    }
+
+    internal Bitmap CopyDisplayedFrame() => _frame.Clone(Source, PixelFormat.Format32bppRgb);
+
+    internal static string Executable => Path.Combine(AppContext.BaseDirectory, "RdpManager.DualMonitor.exe");
+
+    internal static byte[] FindTrustedCertificate(Profile profile)
+    {
+        using var servers = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Terminal Server Client\Servers");
+        // For the default port Windows may store the pin under the server name by itself.
+        using var target = servers?.OpenSubKey(profile.Address) ??
+            (profile.Port == 3389 ? servers?.OpenSubKey(profile.Host) : null);
+        return target?.GetValue("CertHash") is byte[] { Length: 32 } pin ? pin :
+            throw new InvalidOperationException("接続先の証明書を確認できません。「公式RDPで開く」で接続先の証明書を確認してください。");
+    }
+
+    internal async Task<RdpDisconnectInfo?> RunAsync(Profile profile, byte[] pin, byte[] password, Action connected)
+    {
+        CancellationToken stopped = _stop.Token;
+        try
+        {
+            var start = new ProcessStartInfo(Executable)
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+                RedirectStandardOutput = true, RedirectStandardError = true
+            };
+            foreach (string value in new[] { profile.Address, profile.UserName, Convert.ToHexString(pin) })
+                start.ArgumentList.Add(value);
+            if (_monitors.Displays is null && _monitors.Monitors is [var first, var second] && first.Size == second.Size &&
+                second.Location == new Point(first.Width, 0))
+            {
+                start.ArgumentList.Add(FormattableString.Invariant($"{_monitors.Monitors[0].Width}"));
+                start.ArgumentList.Add(FormattableString.Invariant($"{_monitors.Monitors[0].Height}"));
+            }
+            else
+                foreach (Rectangle monitor in _monitors.Monitors)
+                    start.ArgumentList.Add(FormattableString.Invariant($"{monitor.X},{monitor.Y},{monitor.Width},{monitor.Height}"));
+            _process = Process.Start(start) ?? throw new InvalidOperationException("複数画面の接続を起動できません。");
+            _process.ErrorDataReceived += (_, _) => { };
+            _process.BeginErrorReadLine();
+            WritePassword(_process.StandardInput.BaseStream, password);
+            return await ReadFramesAsync(_process.StandardOutput.BaseStream, connected, stopped);
+        }
+        catch (OperationCanceledException) when (stopped.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Win32Exception)
+        {
+            return stopped.IsCancellationRequested ? null : new(516, 0, ex.Message);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(password);
+        }
+    }
+
+    private static void WritePassword(Stream pipe, byte[] password)
+    {
+        Span<byte> size = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(size, password.Length);
+        pipe.Write(size);
+        pipe.Write(password);
+        pipe.Flush();
+        CryptographicOperations.ZeroMemory(password);
+    }
+
+    private async Task<RdpDisconnectInfo> ReadFramesAsync(Stream pipe, Action connected, CancellationToken stopped)
+    {
+        int stride = _frame.Width * 4;
+        var image = new byte[stride * _frame.Height];
+        var code = new byte[1];
+        using var firstFrameTimeout = CancellationTokenSource.CreateLinkedTokenSource(stopped);
+        firstFrameTimeout.CancelAfter(TimeSpan.FromSeconds(40));
+        try
+        {
+            while (!stopped.IsCancellationRequested)
+            {
+                CancellationToken read = _hasFrame ? stopped : firstFrameTimeout.Token;
+                await pipe.ReadExactlyAsync(code, read);
+                switch (code[0])
+                {
+                    case (byte)'I':
+                        await pipe.ReadExactlyAsync(image, read);
+                        stopped.ThrowIfCancellationRequested();
+                        BitmapData pixels = _frame.LockBits(new Rectangle(Point.Empty, _frame.Size),
+                            ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
+                        try { Marshal.Copy(image, 0, pixels.Scan0, image.Length); }
+                        finally { _frame.UnlockBits(pixels); }
+                        if (!_hasFrame)
+                        {
+                            _hasFrame = true;
+                            connected();
+                        }
+                        Invalidate();
+                        break;
+                    case (byte)'D':
+                        return new(2, 0, null);
+                    case (byte)'T':
+                        return new(1798, 0, "Windowsに保存された証明書と一致しません。");
+                    case (byte)'N':
+                        return new(516, 0, "接続先とのネットワーク接続を確立できません。");
+                    case (byte)'L':
+                        return new(2055, 0, "リモートのWindowsが指定したモニター構成を受け付けませんでした。");
+                    case (byte)'E':
+                        return _hasFrame ? new(772, 0, "複数画面の接続が中断されました。") :
+                            new(2055, 0, "Windowsへのログオンを確認できません。アカウント、パスワード、接続先を確認してください。", LogonUnconfirmed: true);
+                    default:
+                        return new(2055, 0, "複数画面の接続で未対応の応答を受信しました。");
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!stopped.IsCancellationRequested)
+        {
+            return new(264, 0, "複数画面の応答を待っている間に時間切れになりました。");
+        }
+        return new(1, 0, null);
+    }
+
+    private Rectangle Source => _monitors.Source(_selection);
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        ArrangeViewports();
+    }
+
+    private void ArrangeViewports()
+    {
+        if (_monitors is null || IsDisposed || Disposing)
+            return;
+        int count = _outputs?.Length ?? 1;
+        while (_viewports.Count < count)
+            _viewports.Add(new Viewport(this));
+        while (_viewports.Count > count)
+        {
+            _viewports[^1].Dispose();
+            _viewports.RemoveAt(_viewports.Count - 1);
+        }
+        for (int index = 0; index < count; index++)
+        {
+            FullScreenOutput? output = _outputs?[index];
+            Rectangle area = output is null ? ClientRectangle : RectangleToClient(output.Bounds);
+            int reserve = output is not null && index == 0 ? Math.Min(_reservedHeight, area.Height) : 0;
+            area.Y += reserve;
+            area.Height -= reserve;
+            Rectangle[] sources = output is null ? [Source] : output.Sources.Select(_monitors.Source).ToArray();
+            var combined = DesktopMonitorMap.BoundsOf(sources);
+            double scale = Math.Min(area.Width / (double)combined.Width, area.Height / (double)combined.Height);
+            bool fit = scale < 1 ? _shrink || reserve > 0 : _enlarge;
+            var size = fit ? new Size((int)Math.Round(combined.Width * scale), (int)Math.Round(combined.Height * scale)) : combined.Size;
+            _viewports[index].Arrange(area, sources, combined, size);
+        }
+        Invalidate();
+    }
+
+    internal IEnumerable<(Rectangle Source, Rectangle Destination, Rectangle Clip)> Projections()
+    {
+        foreach (Viewport viewport in _viewports)
+        foreach (Rectangle source in viewport.Sources)
+        {
+            Rectangle target = viewport.Destination;
+            Rectangle combined = viewport.Combined;
+            int X(int x) => target.Left + (int)Math.Round((x - combined.Left) * (double)target.Width / combined.Width);
+            int Y(int y) => target.Top + (int)Math.Round((y - combined.Top) * (double)target.Height / combined.Height);
+            yield return (source, Rectangle.FromLTRB(X(source.Left), Y(source.Top), X(source.Right), Y(source.Bottom)), viewport.Clip);
+        }
+    }
+
+    private sealed class Viewport : IDisposable
+    {
+        private readonly HScrollBar _horizontal = new() { Visible = false, TabStop = false };
+        private readonly VScrollBar _vertical = new() { Visible = false, TabStop = false };
+        private Size _size;
+
+        internal Rectangle[] Sources { get; private set; } = [];
+        internal Rectangle Combined { get; private set; }
+        internal Rectangle Clip { get; private set; }
+        internal Rectangle Destination => new(
+            Clip.X + Math.Max(0, (Clip.Width - _size.Width) / 2) - _horizontal.Value,
+            Clip.Y + Math.Max(0, (Clip.Height - _size.Height) / 2) - _vertical.Value, _size.Width, _size.Height);
+
+        internal Viewport(Control host)
+        {
+            _horizontal.ValueChanged += (_, _) => host.Invalidate(Clip);
+            _vertical.ValueChanged += (_, _) => host.Invalidate(Clip);
+            host.Controls.AddRange([_horizontal, _vertical]);
+        }
+
+        internal void Arrange(Rectangle area, Rectangle[] sources, Rectangle combined, Size size)
+        {
+            if (!Sources.SequenceEqual(sources))
+                _horizontal.Value = _vertical.Value = 0;
+            Sources = sources;
+            Combined = combined;
+            _size = size;
+            int barWidth = Math.Min(area.Width, SystemInformation.VerticalScrollBarWidth);
+            int barHeight = Math.Min(area.Height, SystemInformation.HorizontalScrollBarHeight);
+            bool horizontal = size.Width > area.Width;
+            bool vertical = size.Height > area.Height;
+            horizontal |= vertical && size.Width > area.Width - barWidth;
+            vertical |= horizontal && size.Height > area.Height - barHeight;
+            Clip = new Rectangle(area.X, area.Y, area.Width - (vertical ? barWidth : 0), area.Height - (horizontal ? barHeight : 0));
+            ArrangeBar(_horizontal, horizontal && Clip.Width > 0, size.Width, Clip.Width,
+                new Rectangle(Clip.X, Clip.Bottom, Clip.Width, barHeight));
+            ArrangeBar(_vertical, vertical && Clip.Height > 0, size.Height, Clip.Height,
+                new Rectangle(Clip.Right, Clip.Y, barWidth, Clip.Height));
+        }
+
+        private static void ArrangeBar(ScrollBar bar, bool visible, int content, int viewport, Rectangle bounds)
+        {
+            bar.Maximum = Math.Max(0, content - 1);
+            bar.LargeChange = Math.Max(1, viewport);
+            bar.Value = visible ? Math.Min(bar.Value, Math.Max(0, content - viewport)) : 0;
+            bar.Bounds = bounds;
+            bar.Visible = visible;
+        }
+
+        public void Dispose()
+        {
+            _horizontal.Dispose();
+            _vertical.Dispose();
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        if (!_hasFrame)
+            return;
+        e.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+        e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        foreach (var projection in Projections())
+        {
+            if (!projection.Destination.IntersectsWith(projection.Clip))
+                continue;
+            GraphicsState state = e.Graphics.Save();
+            e.Graphics.SetClip(projection.Clip, CombineMode.Intersect);
+            e.Graphics.DrawImage(_frame, projection.Destination, projection.Source, GraphicsUnit.Pixel);
+            e.Graphics.Restore(state);
+        }
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (!_hasFrame || !Projections().Any(item => item.Clip.Contains(e.Location) && item.Destination.Contains(e.Location)) ||
+            !Focused && e.Button != MouseButtons.Left)
+            return;
+        Focus();
+        Pointer(e, 'B', down: true);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e) => Pointer(e, 'B', down: false, clamp: Focused);
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (Focused)
+            Pointer(e, 'M', clamp: Capture);
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if (Focused)
+            Pointer(e, 'W', down: e.Delta > 0);
+    }
+
+    private void Pointer(MouseEventArgs e, char kind, bool down = false, bool clamp = false)
+    {
+        var projections = Projections().ToArray();
+        int index = Array.FindIndex(projections, item => item.Clip.Contains(e.Location) && item.Destination.Contains(e.Location));
+        if (index < 0 && !clamp || projections.Length == 0)
+            return;
+        if (index >= 0) _lastOutput = index;
+        var (source, target, _) = projections[Math.Min(_lastOutput, projections.Length - 1)];
+        if (target.Width == 0 || target.Height == 0)
+            return;
+        int x = source.Left + Math.Clamp((e.X - target.X) * source.Width / target.Width, 0, source.Width - 1);
+        int y = source.Top + Math.Clamp((e.Y - target.Y) * source.Height / target.Height, 0, source.Height - 1);
+        int button = e.Button switch
+        {
+            MouseButtons.Middle => 1, MouseButtons.Right => 2,
+            MouseButtons.XButton1 => 3, MouseButtons.XButton2 => 4, _ => 0
+        };
+        Send(kind, x, y, button, down);
+    }
+
+    protected override bool IsInputKey(Keys keyData) => true;
+
+    protected override void WndProc(ref Message message)
+    {
+        if (Focused && message.Msg is 0x100 or 0x101 or 0x104 or 0x105)
+        {
+            int details = unchecked((int)message.LParam.ToInt64());
+            int scan = (details >> 16) & 0xff;
+            if ((details & 0x01000000) != 0)
+                scan |= 0xe000;
+            if (scan != 0)
+                Send('K', scan, down: message.Msg is 0x100 or 0x104);
+            return;
+        }
+        base.WndProc(ref message);
+    }
+
+    protected override void OnLostFocus(EventArgs e)
+    {
+        Send('R');
+        base.OnLostFocus(e);
+    }
+
+    private void Send(char action, int x = 0, int y = 0, int button = 0, bool down = false)
+    {
+        if (!_hasFrame || _closing || _process is null)
+            return;
+        Span<byte> message = [(byte)action, (byte)x, (byte)(x >> 8), (byte)y, (byte)(y >> 8), (byte)button, down ? (byte)1 : (byte)0];
+        try
+        {
+            Stream pipe = _process.StandardInput.BaseStream;
+            pipe.Write(message);
+            pipe.Flush();
+        }
+        catch (IOException) { }
+        catch (InvalidOperationException) { }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !_closing)
+        {
+            _closing = true;
+            _stop.Cancel();
+            if (_process is not null)
+            {
+                try
+                {
+                    _process.StandardInput.Close();
+                    if (!_process.WaitForExit(250))
+                        _process.Kill();
+                }
+                catch (IOException) { }
+                catch (InvalidOperationException) { }
+                catch (Win32Exception) { }
+                finally { _process.Dispose(); }
+            }
+            _stop.Dispose();
+            _frame.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}
+
+internal sealed class DualMonitorPasswordDialog : EditorForm
+{
+    private readonly TextBox _password = new() { UseSystemPasswordChar = true, MaxLength = 512, ShortcutsEnabled = false };
+    private readonly CheckBox _savePassword = new() { Text = "この接続先のパスワードを保存する", AutoSize = true };
+    internal byte[] PasswordBytes { get; private set; } = [];
+    internal bool SavePassword => _savePassword.Checked;
+
+    internal DualMonitorPasswordDialog(Profile profile, string? notice = null) : base("複数画面接続の資格情報", "接続")
+    {
+        AddField("接続先", Ui.Label(profile.Name));
+        AddField("ユーザー名", Ui.Label(profile.UserName));
+        AddField("パスワード", _password);
+        AddField("", _savePassword);
+        if (notice is not null)
+            ShowError(notice);
+        Shown += (_, _) => _password.Focus();
+    }
+
+    protected override void ReadValues()
+    {
+        if (_password.TextLength == 0)
+            throw new InvalidDataException("パスワードを入力してください。");
+        PasswordBytes = Encoding.UTF8.GetBytes(_password.Text);
+        _password.Clear();
+    }
+}

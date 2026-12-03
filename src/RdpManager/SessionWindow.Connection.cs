@@ -1,5 +1,6 @@
 using RdpManager.Core;
 using RdpManager.RemoteDesktop;
+using RdpManager.Windows;
 
 namespace RdpManager;
 
@@ -14,7 +15,7 @@ internal sealed partial class SessionWindow
     internal void ReconnectFromMenu()
     {
         if (_settings.Enabled)
-            Reconnect(new SettingsRequest(CurrentOptions, false));
+            Reconnect(_request with { Options = CurrentOptions, SaveDefault = false, MatchWindow = false });
     }
 
     internal void RequestDisconnect(Form? owner = null)
@@ -39,13 +40,25 @@ internal sealed partial class SessionWindow
     {
         if (_closing)
             return;
+        _initialStarted = true;
         _networkRetryTimer.Stop();
+        var credentials = UsesDualMonitor ? PrepareDualConnection(request) : null;
+        if (UsesDualMonitor && credentials is null)
+        {
+            if (!_closing && IsRestarting)
+            {
+                _retryAt = long.MaxValue;
+                _networkRetryTimer.Start();
+            }
+            else
+                _retryAttempt = 0;
+            return;
+        }
         if (!automatic)
         {
             _retryAttempt = 0;
             _restartDeadline = 0;
         }
-        _initialStarted = true;
         _request = request;
         _afterDisconnect = null;
         _fatalError = null;
@@ -63,11 +76,24 @@ internal sealed partial class SessionWindow
             SetStatus(automatic ? "自動再接続中" : "接続処理中",
                 automatic ? $"{_retryAttempt} / {RetryDelaysSeconds.Length} 回目" : null);
         _recordHistory?.Invoke(automatic ? "自動再接続" : "接続を開始", automatic ? $"{_retryAttempt} 回目" : "");
+        if (credentials is { } dual)
+        {
+            _ = StartDualConnectionAsync(request, dual);
+            return;
+        }
         try
         {
             var view = new RdpView { AccessibleName = "リモート画面", TabStop = false };
             _view = view;
-            view.Enter += (_, _) => _selectClipboardTarget?.Invoke(this);
+            view.Enter += (_, _) =>
+            {
+                _selectClipboardTarget?.Invoke(this);
+                view.BeginInvoke(() =>
+                {
+                    if (_view == view && HasRemoteFocus(NativeInput.FocusedWindow))
+                        RemoteInputFocused?.Invoke();
+                });
+            };
             view.LoginCompleted += (_, _) => { if (_view == view) LoginCompleted(); };
             view.Disconnected += reason => { if (_view == view) Disconnected(view.GetDisconnectInfo(reason)); };
             view.FatalError += code =>
@@ -118,6 +144,15 @@ internal sealed partial class SessionWindow
 
     private void Reconnect(SettingsRequest request, Func<bool>? beforeDisconnect = null, string? change = null)
     {
+        if (UsesDualMonitor)
+        {
+            var activeView = _dualView;
+            if ((!HasConnection || !_preferences().ConfirmReconnect || NoticeDialog.ConfirmReconnect(
+                    _presentation.FindForm() ?? this, ProfileName, change ?? DescribeSettingsChanges(CurrentOptions, request.Options))) &&
+                !_closing && _dualView == activeView && beforeDisconnect?.Invoke() != false)
+                Start(request);
+            return;
+        }
         if (!HasConnection || _view is null)
         {
             if (beforeDisconnect?.Invoke() != false)
@@ -139,6 +174,7 @@ internal sealed partial class SessionWindow
             return;
         if (beforeDisconnect?.Invoke() == false)
             return;
+        StopWebRtcShare();
         _afterDisconnect = request;
         SetStatus("再接続の準備中");
         try
@@ -159,6 +195,7 @@ internal sealed partial class SessionWindow
     {
         if (_closing)
             return;
+        StopWebRtcShare();
         bool wasConnected = HasConnection;
         HasConnection = false;
         _automaticResizeTimer.Stop();

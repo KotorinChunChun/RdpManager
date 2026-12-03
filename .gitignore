@@ -46,6 +46,7 @@ tmp/
 *.rdp
 profiles.json
 application-settings.json
+workspace-layout.json
 connection-history.json
 resolution-presets.json
 templates.json

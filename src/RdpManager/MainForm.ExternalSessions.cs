@@ -8,6 +8,8 @@ internal sealed partial class MainForm
 {
     private void OpenOfficial(Profile profile)
     {
+        if (_closing || _exitInProgress)
+            return;
         var endpoint = Endpoint(profile);
         if (_launchingOfficial.ContainsKey(endpoint) || !_opening.Add(endpoint))
             return;
@@ -26,10 +28,7 @@ internal sealed partial class MainForm
             using var launch = new OfficialRdpLaunch(_store.DataDirectory, profile);
             if (!CloseManagedAt(endpoint))
                 return;
-            _launchingOfficial.Add(endpoint, (profile, launch.Start()));
-            RecordHistory(profile.Id, "公式RDPを起動", profile.GatewayHost.Length > 0 ? $"RD Gateway　{profile.GatewayHost}" : "");
-            UpdateProfileActions();
-            _status.Text = "公式RDPを起動しました。";
+            StartOfficial(profile, launch);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or Win32Exception or InvalidOperationException)
         {
@@ -40,6 +39,14 @@ internal sealed partial class MainForm
         {
             _opening.Remove(endpoint);
         }
+    }
+
+    private void StartOfficial(Profile profile, OfficialRdpLaunch launch)
+    {
+        _launchingOfficial.Add(Endpoint(profile), (profile, launch.Start()));
+        RecordHistory(profile.Id, "公式RDPを起動", profile.GatewayHost.Length > 0 ? $"RD Gateway　{profile.GatewayHost}" : "");
+        UpdateProfileActions();
+        _status.Text = "公式RDPを起動しました。";
     }
 
     private void CollectOfficialWindows()
@@ -59,6 +66,7 @@ internal sealed partial class MainForm
                     _tiles.Add(tile);
                 }
                 tile.ProfileId ??= launch.Profile.Id;
+                tile.Monitors = launch.Profile.Monitors;
             }
             else if (DesktopWindows.IsRemoteDesktopProcess(launch.ProcessId))
             {
@@ -75,6 +83,8 @@ internal sealed partial class MainForm
 
     private async Task AttachExternalAsync()
     {
+        if (_closing || _exitInProgress)
+            return;
         IEnumerable<ExternalWindow> Candidates() => DesktopWindows.FindRdpWindows()
             .Where(window => !_tiles.Any(tile => tile.Handle == window.Handle && tile.ProcessId == window.ProcessId))
             .OrderBy(window => window.Title, StringComparer.CurrentCultureIgnoreCase);
@@ -84,12 +94,12 @@ internal sealed partial class MainForm
             return;
         foreach (ExternalWindow selected in picker.Selection)
         {
-            if (_closing || IsDisposed) return;
+            if (_closing || _exitInProgress || IsDisposed) return;
             if (!DesktopWindows.IsRdpWindow(selected.Handle, selected.ProcessId) ||
                 _tiles.Any(tile => tile.Handle == selected.Handle && tile.ProcessId == selected.ProcessId))
                 continue;
             var settings = await Task.Run(() => RunningRdpSettings.Read(selected));
-            if (!_closing && !IsDisposed)
+            if (!_closing && !_exitInProgress && !IsDisposed)
                 await ImportRunningWindowAsync(selected, settings);
         }
     }
@@ -121,7 +131,7 @@ internal sealed partial class MainForm
             saved = value;
             return null;
         }
-        using var editor = new ProfileEditor(seed, save: SaveImported, isNew: true,
+        using var editor = new ProfileEditor(seed, save: SaveImported, isNew: true, resolutions: _resolutions,
             importSource: $"{selected.Title}\n{settings.Source}\n再接続には表示した接続先と接続経路を使用します。認証は Windows が行います。");
         if (editor.ShowDialog(this) != DialogResult.OK || saved is null) return;
         if (!Available())
@@ -129,7 +139,11 @@ internal sealed partial class MainForm
             ShowFailure($"「{saved.Name}」を登録しました。元のウィンドウの状態が変わったため、一覧から接続してください。");
             return;
         }
-        var tile = new SessionTile { Handle = selected.Handle, ProcessId = selected.ProcessId, Caption = saved.Name, ProfileId = saved.Id };
+        var tile = new SessionTile
+        {
+            Handle = selected.Handle, ProcessId = selected.ProcessId, Caption = saved.Name, ProfileId = saved.Id,
+            Monitors = settings.Profile.Monitors
+        };
         _tiles.Add(tile);
         RefreshCatalog(saved.Id);
         _status.Text = $"「{saved.Name}」を登録しました。";
@@ -138,11 +152,13 @@ internal sealed partial class MainForm
     }
 
     private bool ShowExternalTab(SessionTile tile) =>
-        MoveExternalToHost(tile, FindExternalTab(tile)?.Parent as TabControl ?? _sessionTabs);
+        !tile.Monitors.UsesStandardFullScreen &&
+        (FindExternalTab(tile)?.Parent is TabControl currentHost ? MoveExternalToHost(tile, currentHost) :
+            TryAutomaticallyTab(tile) || MoveExternalToHost(tile, _sessionTabs));
 
     private bool MoveExternalToHost(SessionTile tile, TabControl host, TabPage? placement = null)
     {
-        if (host.IsDisposed || tile.Managed is not null || !_tiles.Contains(tile) ||
+        if (host.IsDisposed || tile.Managed is not null || tile.Monitors.UsesStandardFullScreen || !_tiles.Contains(tile) ||
             !DesktopWindows.IsRdpWindow(tile.Handle, tile.ProcessId))
             return false;
         ExternalRdpPage? page = FindExternalTab(tile);
@@ -247,7 +263,9 @@ internal sealed partial class MainForm
         if (profile is null)
             return;
         string user = profile.UserName.Length == 0 ? "次の画面で入力" : profile.UserName;
-        const string detail = "元の公式RDPを閉じてからアプリ管理の接続を開きます。";
+        string detail = profile.Monitors.UsesStandardFullScreen
+            ? "現在のRDPを閉じ、指定したモニターで標準RDPを開きます。"
+            : "元の公式RDPを閉じてからアプリ管理の接続を開きます。";
         using var editor = new SessionOptionsEditor($"{profile.Name}　{profile.Host}　{user}\n{detail}", profile.Options, resolutions: _resolutions);
         if (editor.ShowDialog(this) == DialogResult.OK)
             await OpenManagedAsync(profile, editor.Result, editor.SaveDefault, tile, confirmExternal: true);
@@ -293,7 +311,7 @@ internal sealed partial class MainForm
             if (managed.PrefersTab)
                 SeparateSession(managed);
             else
-                managed.ShowDetached();
+                KeepTabPlacement(managed.ShowDetached);
         }
         else if (tile.IsAlive)
         {

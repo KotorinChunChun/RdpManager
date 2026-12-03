@@ -4,15 +4,18 @@ namespace RdpManager;
 
 internal enum ToolbarIcon
 {
-    Add, Connect, Edit, Templates, Export, Menu, Camera, Keys, Fit, Microphone, Speaker,
+    None, Add, Connect, Edit, Templates, Export, Menu, Camera, Keys, Microphone, Speaker,
     Hide, FullScreen, Restore, Disconnect, Reconnect, Undo, Settings, ClipboardSend, ClipboardReceive, Shrink, Enlarge,
-    List, Thumbnails, ClipboardSync, StopReconnect
+    List, Thumbnails, ClipboardSync, StopReconnect, More, MonitorTarget, ScreenResolution
 }
 
 internal sealed class ToolbarButton : Button
 {
     private ToolbarIcon _icon;
+    private Control? _commandAnchor;
     internal bool OpensMenu { get; }
+    internal bool? ToggleState { get; private set; }
+    internal Control CommandAnchor => _commandAnchor ?? this;
 
     internal ToolbarButton(string name, ToolbarIcon icon, ToolTip hint, EventHandler? click = null,
         bool opensMenu = false, bool primary = false)
@@ -50,18 +53,22 @@ internal sealed class ToolbarButton : Button
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
+        if (_icon == ToolbarIcon.None)
+            return;
+
         var g = e.Graphics;
         GraphicsState state = g.Save();
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float scale = DeviceDpi / 96f;
-        float center = ClientSize.Width / 2f - (OpensMenu ? 6 * scale : 0);
+        bool showArrow = OpensMenu && (_icon != ToolbarIcon.More || ClientSize.Width >= 44 * scale);
+        float center = ClientSize.Width / 2f - (showArrow ? 6 * scale : 0);
         g.TranslateTransform(center - 10 * scale, (ClientSize.Height - 20 * scale) / 2f);
         g.ScaleTransform(scale, scale);
         Color color = Enabled ? ForeColor : SystemColors.GrayText;
         using var pen = new Pen(color, 1.55f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
         using var fill = new SolidBrush(color);
         DrawIcon(g, pen, fill);
-        if (OpensMenu)
+        if (showArrow)
         {
             Point[] arrow = [new(26, 8), new(33, 8), new(29, 12)];
             g.FillPolygon(fill, arrow);
@@ -71,6 +78,7 @@ internal sealed class ToolbarButton : Button
 
     internal void SetToggle(bool active)
     {
+        ToggleState = active;
         BackColor = active ? Ui.Accent : Color.White;
         ForeColor = active ? Color.White : Ui.Ink;
         AccessibleDescription = active ? "オン" : "オフ";
@@ -78,10 +86,29 @@ internal sealed class ToolbarButton : Button
         Invalidate();
     }
 
+    internal void InvokeFromMenu(Control anchor)
+    {
+        if (!Enabled || IsDisposed)
+            return;
+        _commandAnchor = anchor;
+        try
+        {
+            OnClick(EventArgs.Empty);
+        }
+        finally
+        {
+            _commandAnchor = null;
+        }
+    }
+
     private void DrawIcon(Graphics g, Pen pen, Brush fill)
     {
         switch (_icon)
         {
+            case ToolbarIcon.More:
+                for (int x = 3; x <= 15; x += 6)
+                    g.FillEllipse(fill, x, 9, 3, 3);
+                break;
             case ToolbarIcon.List:
                 for (int y = 4; y <= 16; y += 6)
                 {
@@ -157,10 +184,6 @@ internal sealed class ToolbarButton : Button
                 int shoulder = send ? 15 : 11;
                 Lines(new(shoulder, 7), new(head, 11), new(shoulder, 15));
                 break;
-            case ToolbarIcon.Fit:
-                DrawCorners(inward: false);
-                g.DrawRectangle(pen, 6, 7, 8, 6);
-                break;
             case ToolbarIcon.Shrink:
             case ToolbarIcon.Enlarge:
                 g.DrawRectangle(pen, 2, 2, 16, 16);
@@ -196,6 +219,19 @@ internal sealed class ToolbarButton : Button
                 break;
             case ToolbarIcon.FullScreen:
                 DrawCorners(inward: false);
+                break;
+            case ToolbarIcon.MonitorTarget:
+                g.DrawRectangle(pen, 1, 2, 18, 13);
+                g.DrawLine(pen, 10, 15, 10, 19);
+                g.DrawLine(pen, 6, 19, 14, 19);
+                g.DrawLine(pen, 5, 8, 15, 8);
+                Lines(new(12, 5), new(15, 8), new(12, 11));
+                break;
+            case ToolbarIcon.ScreenResolution:
+                g.DrawRectangle(pen, 1, 3, 18, 14);
+                g.DrawLine(pen, 6, 13, 14, 7);
+                Lines(new(10, 7), new(14, 7), new(14, 11));
+                Lines(new(6, 9), new(6, 13), new(10, 13));
                 break;
             case ToolbarIcon.Restore:
                 DrawCorners(inward: true);

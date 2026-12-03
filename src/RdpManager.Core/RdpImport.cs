@@ -51,6 +51,12 @@ public static class RdpImport
             GatewayHost = fields.GetValueOrDefault("gatewayusagemethod") is "1" or "2"
                 ? fields.GetValueOrDefault("gatewayhostname", "") : "",
             UserName = user,
+            Clipboard = fields.GetValueOrDefault("redirectclipboard") == "0" ? ClipboardMode.Off : null,
+            Monitors = fields.GetValueOrDefault("use multimon") == "1"
+                ? string.IsNullOrWhiteSpace(fields.GetValueOrDefault("selectedmonitors"))
+                    ? new MonitorSelection(MonitorMode.All)
+                    : MonitorSelection.FromSelectedIds(fields["selectedmonitors"])
+                : default,
             Options = defaults with
             {
                 Width = ReadDimension(fields.GetValueOrDefault("desktopwidth"), defaults.Width),
@@ -73,8 +79,8 @@ public static class RdpImport
 
     private static bool IsSupportedField(string key, char type) => (key.ToLowerInvariant(), type) switch
     {
-        ("full address" or "username" or "domain" or "gatewayhostname", 's') => true,
-        ("server port" or "desktopwidth" or "desktopheight" or "audiomode" or "audiocapturemode" or "keyboardhook" or "smart sizing" or "gatewayusagemethod", 'i') => true,
+        ("full address" or "username" or "domain" or "gatewayhostname" or "selectedmonitors", 's') => true,
+        ("server port" or "desktopwidth" or "desktopheight" or "audiomode" or "audiocapturemode" or "keyboardhook" or "smart sizing" or "gatewayusagemethod" or "use multimon" or "redirectclipboard", 'i') => true,
         _ => false
     };
 

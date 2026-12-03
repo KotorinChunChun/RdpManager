@@ -1,6 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$KotorinToysRoot,
-    [string]$InnoCompiler
+    [string]$InnoCompiler,
+    [switch]$Portable,
+    [switch]$Full
 )
 
 $ErrorActionPreference = 'Stop'
@@ -80,6 +82,7 @@ if (Get-ChildItem -LiteralPath $payload -File -Recurse | Where-Object Name -In $
     throw '発行先に .NET ランタイムのファイルが含まれています。'
 }
 & (Join-Path $PSScriptRoot 'Build-RemoteAudio.ps1') -OutputDirectory $payload | Out-Null
+& (Join-Path $PSScriptRoot 'Build-DualMonitor.ps1') -OutputDirectory $payload
 Copy-Item -LiteralPath (Join-Path $root 'tool.json'),(Join-Path $root 'README.md'),(Join-Path $root 'LICENSE'),
     (Join-Path $root 'src/RdpManager/Integration/KotorinToys-LICENSE') -Destination $payload
 New-Item -ItemType Directory -Path (Join-Path $payload 'docs') | Out-Null
@@ -100,19 +103,26 @@ if ($LASTEXITCODE -ne 0) { throw 'セットアップの生成に失敗しまし�
 $file = "RdpManager-$projectVersion-setup.exe"
 $standard = Join-Path $output $file
 $hash = (Get-FileHash -LiteralPath $standard).Hash.ToLowerInvariant()
-$zip = "RdpManager-$projectVersion-win-x64.zip"
-$portableFiles = Get-ChildItem -LiteralPath $payload | Where-Object Name -ne 'maintenance'
-Compress-Archive -LiteralPath $portableFiles.FullName -DestinationPath (Join-Path $output $zip)
+$packageFiles = @($file)
+if ($Portable) {
+    $zip = "RdpManager-$projectVersion-win-x64.zip"
+    $portableFiles = Get-ChildItem -LiteralPath $payload | Where-Object Name -ne 'maintenance'
+    Compress-Archive -LiteralPath $portableFiles.FullName -DestinationPath (Join-Path $output $zip)
+    $packageFiles += $zip
+}
 
-$runtimeDirectory = Join-Path $output 'runtime'
-New-Item -ItemType Directory -Path $runtimeDirectory | Out-Null
-$runtimeInstaller = Get-DesktopRuntimeInstaller $runtimeDirectory
-$runtimeHash = (Get-FileHash -LiteralPath $runtimeInstaller).Hash.ToLowerInvariant()
-& $compiler '--quiet-progress' "--define=ProductVersion=$projectVersion" "--define=OutputDirectory=$output" `
-    "--define=RuntimeInstaller=$runtimeInstaller" "--define=RuntimeSha256=$runtimeHash" `
-    "--define=StandardInstaller=$standard" "--define=StandardSha256=$hash" `
-    (Join-Path $PSScriptRoot 'RdpManagerFullSetup.iss')
-if ($LASTEXITCODE -ne 0) { throw 'Full セットアップの生成に失敗しました。' }
+if ($Full) {
+    $runtimeDirectory = Join-Path $output 'runtime'
+    New-Item -ItemType Directory -Path $runtimeDirectory | Out-Null
+    $runtimeInstaller = Get-DesktopRuntimeInstaller $runtimeDirectory
+    $runtimeHash = (Get-FileHash -LiteralPath $runtimeInstaller).Hash.ToLowerInvariant()
+    & $compiler '--quiet-progress' "--define=ProductVersion=$projectVersion" "--define=OutputDirectory=$output" `
+        "--define=RuntimeInstaller=$runtimeInstaller" "--define=RuntimeSha256=$runtimeHash" `
+        "--define=StandardInstaller=$standard" "--define=StandardSha256=$hash" `
+        (Join-Path $PSScriptRoot 'RdpManagerFullSetup.iss')
+    if ($LASTEXITCODE -ne 0) { throw 'Full セットアップの生成に失敗しました。' }
+    $packageFiles += "RdpManager-$projectVersion-setup-full.exe"
+}
 
 $package = [ordered]@{
     id = $definition.id
@@ -125,7 +135,7 @@ $package = [ordered]@{
 }
 [ordered]@{schemaVersion=1;distributionStatus='published';packages=@($package)} |
     ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $output 'RdpManager-packages.json') -Encoding utf8
-$checksums = foreach ($name in $file,"RdpManager-$projectVersion-full-setup.exe",$zip) {
+$checksums = foreach ($name in $packageFiles) {
     $checksum = (Get-FileHash -LiteralPath (Join-Path $output $name)).Hash.ToLowerInvariant()
     "$checksum  $name"
 }

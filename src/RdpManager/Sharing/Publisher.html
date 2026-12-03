@@ -1,0 +1,140 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'">
+<canvas width="1280" height="720"></canvas>
+<script>
+'use strict';
+const host = window.chrome.webview;
+const canvas = document.querySelector('canvas');
+const ctx = canvas.getContext('2d', { alpha: false });
+const paintBlack = () => {
+  ctx.fillStyle = '#131b29';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+};
+let peer;
+let channel;
+let track;
+let allowed = false;
+let paused = true;
+let frameEpoch = 0;
+let inputInterval = 0;
+let inputCount = 0;
+
+function sendState() {
+  if (channel?.readyState === 'open')
+    channel.send(JSON.stringify({ type: 'permissions', allowed, paused }));
+}
+
+function waitForIce(connection) {
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      if (connection.iceGatheringState !== 'complete') return;
+      clearTimeout(timer);
+      connection.removeEventListener('icegatheringstatechange', done);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      connection.removeEventListener('icegatheringstatechange', done);
+      reject(new Error('接続先アドレスの取得がタイムアウトしました。'));
+    }, 8000);
+    connection.addEventListener('icegatheringstatechange', done);
+    done();
+  });
+}
+
+async function pair(sdp) {
+  if (peer) return;
+  peer = new RTCPeerConnection({ iceServers: [] });
+  peer.onconnectionstatechange = () => host.postMessage({ type: 'state', state: peer.connectionState });
+  peer.ondatachannel = e => {
+    if (channel || e.channel.label !== 'rdp-control') {
+      e.channel.close();
+      return;
+    }
+    channel = e.channel;
+    channel.onopen = sendState;
+    channel.onclose = () => host.postMessage({ type: 'release' });
+    channel.onmessage = e => {
+      if (!allowed || paused || typeof e.data !== 'string' || e.data.length > 450) return;
+      const now = performance.now();
+      if (now - inputInterval >= 1000) {
+        inputInterval = now;
+        inputCount = 0;
+      }
+      if (++inputCount > 240) {
+        host.postMessage({ type: 'error', message: '操作が短時間に集中したため共有を終了しました。' });
+        channel.close();
+        return;
+      }
+      try {
+        const input = JSON.parse(e.data);
+        if (input && typeof input === 'object') host.postMessage({ type: 'input', input });
+      } catch {}
+    };
+  };
+  paintBlack();
+  const stream = canvas.captureStream(0);
+  track = stream.getVideoTracks()[0];
+  await peer.setRemoteDescription({ type: 'offer', sdp });
+  const video = peer.getTransceivers().find(t => t.receiver.track.kind === 'video');
+  if (!video) throw new Error('映像用の接続が申請に含まれていません。');
+  video.direction = 'sendonly';
+  await video.sender.replaceTrack(track);
+  await peer.setLocalDescription(await peer.createAnswer());
+  await waitForIce(peer);
+  host.postMessage({ type: 'answer', sdp: peer.localDescription.sdp });
+}
+
+async function frame(jpeg, width, height) {
+  const epoch = frameEpoch;
+  try {
+    const img = new Image();
+    img.src = 'data:image/jpeg;base64,' + jpeg;
+    await img.decode();
+    if (paused || epoch !== frameEpoch) return;
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    ctx.drawImage(img, 0, 0, width, height);
+    track?.requestFrame();
+  } finally {
+    host.postMessage({ type: 'frame-done' });
+  }
+}
+
+host.addEventListener('message', async ({ data }) => {
+  try {
+    switch (data.type) {
+      case 'pair':
+        await pair(data.sdp);
+        break;
+      case 'permissions':
+        allowed = data.allowed;
+        if (paused !== data.paused) {
+          frameEpoch++;
+          paused = data.paused;
+          if (paused) {
+            paintBlack();
+            track?.requestFrame();
+          }
+        }
+        sendState();
+        break;
+      case 'frame':
+        await frame(data.jpeg, data.width, data.height);
+        break;
+      case 'stop':
+        allowed = false;
+        paused = true;
+        frameEpoch++;
+        if (channel?.readyState === 'open') channel.send(JSON.stringify({ type: 'stopped' }));
+        track?.stop();
+        break;
+    }
+  } catch (error) {
+    host.postMessage({ type: 'error', message: error.message });
+  }
+});
+host.postMessage({ type: 'ready' });
+</script>

@@ -33,6 +33,8 @@ internal sealed class FullScreenBar : IDisposable
     private int _desktopTopMargin;
     private bool _automaticallyVisible;
     private bool _capturing;
+    private Rectangle? _viewport;
+    private Rectangle Viewport => _viewport ?? _presentation.ClientRectangle;
 
     internal int ReservedHeight { get; private set; }
     internal event Action<int>? ReservedHeightChanged;
@@ -164,8 +166,9 @@ internal sealed class FullScreenBar : IDisposable
         }
         var header = new Rectangle(_bar.Left + _pin.Left, _bar.Top, _connectionName.Right - _pin.Left, _pin.Height);
         bool onHeader = header.Contains(pointer);
-        bool onEdge = pointer.X >= 0 && pointer.X < _presentation.ClientSize.Width &&
-            pointer.Y >= 0 && pointer.Y < _presentation.LogicalToDeviceUnits(12);
+        Rectangle viewport = Viewport;
+        bool onEdge = pointer.X >= viewport.Left && pointer.X < viewport.Right &&
+            pointer.Y >= viewport.Top && pointer.Y < viewport.Top + _presentation.LogicalToDeviceUnits(12);
         if (!onEdge && !(_bar.Visible && _bar.Bounds.Contains(pointer)))
         {
             _outsideSince ??= time;
@@ -195,12 +198,19 @@ internal sealed class FullScreenBar : IDisposable
 
     internal void MovePin(int left)
     {
-        int width = _presentation.ClientSize.Width;
+        Rectangle viewport = Viewport;
+        int width = viewport.Width;
         if (width > 0)
         {
-            _relativeLeft = (double)Math.Clamp(left, 0, width) / width;
+            _relativeLeft = (double)Math.Clamp(left - viewport.Left, 0, width) / width;
             Position();
         }
+    }
+
+    internal void SetViewport(Rectangle? viewport)
+    {
+        _viewport = viewport;
+        Position();
     }
 
     internal void SetDesktopTopMargin(int height)
@@ -233,7 +243,8 @@ internal sealed class FullScreenBar : IDisposable
 
     private int PositionControls()
     {
-        int available = _presentation.ClientSize.Width;
+        Rectangle viewport = Viewport;
+        int available = viewport.Width;
         if (available <= 0 || _toolbar.Parent != _middle)
             return ReservedHeight;
         int pinWidth = Math.Min(available, _presentation.LogicalToDeviceUnits(44));
@@ -269,7 +280,7 @@ internal sealed class FullScreenBar : IDisposable
         int height = showTools ? expandedHeight : pinWidth;
 
         _bar.SuspendLayout();
-        _bar.SetBounds(headerLeft - headerOffset, 0, width, height);
+        _bar.SetBounds(viewport.X + headerLeft - headerOffset, viewport.Y, width, height);
         _pin.SetBounds(headerOffset, 0, pinWidth, pinWidth);
         _connectionName.SetBounds(headerOffset + pinWidth, 0, nameWidth, pinWidth);
         _middle.SetBounds(toolsOffset, 0, middleWidth, height);

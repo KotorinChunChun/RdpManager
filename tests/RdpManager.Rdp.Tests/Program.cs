@@ -33,6 +33,7 @@ internal static class Program
             ("Unavailable audio device rejected before connection", UnavailableDevice),
             ("RDP audio channel correlates segmented device replies", RemoteAudioChannelResponses),
             ("RDP audio channel times out and ignores late replies", RemoteAudioChannelLifetime),
+            ("Remote compression uses fixed commands and correlates policy reports", CompressionChannel),
         };
 
         var failures = 0;
@@ -305,6 +306,29 @@ internal static class Program
         var abandoned = channel.ListAsync();
         channel.ConnectionClosed();
         await CheckFailureAsync<InvalidOperationException>(abandoned, "RDP接続が切断されたため");
+    });
+
+    private static void CompressionChannel() => RunOnUiContext(async () =>
+    {
+        var sent = new List<string>();
+        var channel = new RemoteAudioChannel(sent.Add);
+        foreach (var (action, command) in new[]
+        {
+            (CompressionAction.Status, "PSTATUS"),
+            (CompressionAction.Apply, "PAPPLY"),
+            (CompressionAction.Restore, "PRESTORE")
+        })
+        {
+            Task<string> request = channel.CompressionAsync(action);
+            string[] frame = sent[^1].TrimEnd().Split('|');
+            Check(frame.Length == 2 && frame[0] == command && Guid.TryParseExact(frame[1], "N", out _),
+                "The compression request included more than a fixed command and request ID");
+            const string report = "変更後の有効値　MaxCompressionLevel = 3";
+            channel.Receive($"FILE|{frame[1]}|{Field(report)}\n");
+            Check(!request.IsCompleted, "A file response was accepted as a policy result");
+            channel.Receive($"POLICY|{frame[1]}|{Field(report)}\n");
+            Check(await request == report, "The compression policy response did not retain its UTF-8 text");
+        }
     });
 
     private static void RunOnUiContext(Func<Task> test)

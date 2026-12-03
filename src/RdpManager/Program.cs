@@ -19,7 +19,10 @@ internal static class Program
         if (!ownsMutex)
         {
             if (!silent && ManagementEndpoint.ShowExisting(toolId) is { } reason)
-                MessageBox.Show(reason, WindowTitle.Create(), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            {
+                using var notice = new NoticeDialog(reason) { StartPosition = FormStartPosition.CenterScreen };
+                notice.ShowDialog();
+            }
             return;
         }
 

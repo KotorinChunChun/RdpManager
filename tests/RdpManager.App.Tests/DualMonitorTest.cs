@@ -1,0 +1,455 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using RdpManager;
+using RdpManager.Core;
+using RdpManager.RemoteDesktop;
+using RdpManager.Windows;
+
+internal static class DualMonitorTest
+{
+    internal static int CheckPhysicalOutputs()
+    {
+        try
+        {
+            var current = DesktopMonitorMap.Read().OrderBy(monitor => monitor.Bounds.Left).ToArray();
+            Ensure(current.Length >= 3, "Connect three physical monitors for this test.");
+            var selected = new[] { current[0], current[^1] };
+            MonitorDisplay[] configured = [new(selected[0].DeviceName, new(640, 800)), new(selected[1].DeviceName, new(800, 600))];
+            var profile = new Profile { Host = "127.0.0.1", Name = "モニター全画面検証", Monitors = new(MonitorMode.EmbeddedDual, Displays: configured) };
+            using var session = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => true, () => { },
+                preferences: () => new GlobalPreferences(FullScreenOnMaximize: true));
+            const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+            typeof(SessionWindow).GetField("_initialStarted", privateInstance)!.SetValue(session, true);
+            session.ShowDetached();
+            using var view = new DualMonitorView(EmbeddedMonitorLayout.FromSelection(configured, current));
+            ((Panel)typeof(SessionWindow).GetField("_surface", privateInstance)!.GetValue(session)!).Controls.Add(view);
+            typeof(SessionWindow).GetField("_dualView", privateInstance)!.SetValue(session, view);
+            session.WindowState = FormWindowState.Maximized;
+            Application.DoEvents();
+            Rectangle occupied = DesktopMonitorMap.BoundsOf(selected.Select(monitor => monitor.Bounds));
+            Ensure(session.IsFullScreen && session.Bounds == occupied && session.Region is not null &&
+                selected.All(monitor => session.Region.IsVisible(session.PointToClient(Center(monitor.Bounds)))) &&
+                current.Except(selected).All(monitor => !session.Region.IsVisible(session.PointToClient(Center(monitor.Bounds)))),
+                "The fullscreen window covered an unselected monitor or missed a selected monitor.");
+            var projections = view.Projections().ToArray();
+            Ensure(projections.Length == 2 && projections.Select((item, index) =>
+                selected[index].Bounds.Contains(view.RectangleToScreen(item.Destination))).All(fits => fits),
+                "The physical output rectangles were not mapped to the chosen monitors.");
+            var choices = (ContextMenuStrip)typeof(SessionWindow).GetField("_dualLayoutMenu", privateInstance)!.GetValue(session)!;
+            choices.Items[1].PerformClick();
+            VerifySingleOutput(selected[0], 0);
+            choices.Items[2].PerformClick();
+            VerifySingleOutput(selected[1], 1);
+
+            DesktopMonitor unused = current[1];
+            MoveInDialog(1, unused);
+            VerifySingleOutput(unused, 1);
+            choices.Items[0].PerformClick();
+            Ensure(session.Bounds == Rectangle.Union(selected[0].Bounds, unused.Bounds) &&
+                !session.Region!.IsVisible(session.PointToClient(Center(selected[1].Bounds))) && view.Projections().Count() == 2,
+                "Returning to both screens occupied the released display or lost the moved assignment.");
+            MoveInDialog(0, unused);
+            var grouped = view.Projections().ToArray();
+            Ensure(session.Bounds == unused.Bounds && grouped.Length == 2 &&
+                !grouped[0].Destination.IntersectsWith(grouped[1].Destination) &&
+                grouped.All(item => unused.Bounds.Contains(view.RectangleToScreen(item.Destination))),
+                "Two screens assigned to one monitor did not fit independently.");
+            session.LeaveFullScreen();
+            Ensure(!session.IsFullScreen && session.Region is null && view.Projections().Count() == 1,
+                "Leaving fullscreen did not restore the windowed layout.");
+            session.WindowState = FormWindowState.Maximized;
+            Application.DoEvents();
+            Ensure(session.IsFullScreen && session.Bounds == unused.Bounds && view.Projections().Count() == 2,
+                "The changed destinations were lost on the next maximize.");
+            session.LeaveFullScreen();
+            Console.WriteLine($"PASS On {current.Length} physical displays: choose, move, release unselected screens, share one output, restore and maximize again");
+            return 0;
+
+            void VerifySingleOutput(DesktopMonitor monitor, int index)
+            {
+                var single = view.Projections().Single();
+                Ensure(session.Bounds == monitor.Bounds && monitor.Bounds.Contains(view.RectangleToScreen(single.Destination)) &&
+                    single.Source == view.MonitorLayout.Source(index) && current.Where(item => item != monitor).All(item =>
+                        !session.Region!.IsVisible(session.PointToClient(Center(item.Bounds)))),
+                    "Single screen mode did not release every unassigned monitor, or showed the wrong remote screen.");
+            }
+
+            void MoveInDialog(int index, DesktopMonitor destination)
+            {
+                var edit = typeof(SessionWindow).GetMethod("EditFullScreenDestination", privateInstance)!;
+                Program.UseModal<FullScreenDestinationEditor>(() => edit.Invoke(session, null), dialog =>
+                {
+                    Descendants(dialog).OfType<Button>().Single(button => button.AccessibleName == $"画面 {index + 1}").PerformClick();
+                    var tile = Descendants(dialog).OfType<Button>().Single(button =>
+                        button.AccessibleName is { } name && (name == destination.Caption || name == destination.Caption + "（主）"));
+                    Ensure(tile.Visible && tile.Width >= 40 && tile.Height >= 40 &&
+                        dialog.ClientRectangle.Contains(dialog.RectangleToClient(tile.RectangleToScreen(tile.ClientRectangle))),
+                        "The selected monitor is not a usable tile in the output diagram.");
+                    tile.PerformClick();
+                    ((Button)dialog.AcceptButton!).PerformClick();
+                });
+            }
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine(exception);
+            return 1;
+        }
+    }
+
+    private static IEnumerable<Control> Descendants(Control parent)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            yield return child;
+            foreach (var descendant in Descendants(child))
+                yield return descendant;
+        }
+    }
+
+    internal static int Run(string serverExecutable)
+    {
+        int result = 1;
+        using var form = new Form { ClientSize = new Size(1000, 600), Text = WindowTitle.Create("2画面の回帰試験") };
+        form.Shown += async (_, _) =>
+        {
+            try
+            {
+                CheckFailedRetryPreparation();
+                await CheckFixtureAsync(form, serverExecutable, mixed: false);
+                await CheckFixtureAsync(form, serverExecutable, mixed: true);
+                await CheckMonitorCountTransportAsync(form, serverExecutable, 1);
+                await CheckMonitorCountTransportAsync(form, serverExecutable, 4);
+                await CheckPasswordSaveAsync(serverExecutable, correctPassword: true);
+                await CheckPasswordSaveAsync(serverExecutable, correctPassword: false);
+                result = 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); }
+            finally { form.Close(); }
+        };
+        Application.Run(form);
+        return result;
+    }
+
+    private static void CheckFailedRetryPreparation()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var profile = new Profile { Host = "127.0.0.1", GatewayHost = "gateway.example", Monitors = new(MonitorMode.EmbeddedDual) };
+        using var session = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => true, () => { }, isTest: true);
+        var timer = (System.Windows.Forms.Timer)typeof(SessionWindow).GetField("_networkRetryTimer", flags)!.GetValue(session)!;
+        timer.Start();
+        typeof(SessionWindow).GetMethod("TickNetworkRetry", flags)!.Invoke(session, null);
+        Ensure(!timer.Enabled && session.Status == "接続できません" && !session.IsAutomaticReconnectPending,
+            "A failed retry prerequisite left an automatic retry running.");
+        Console.WriteLine("PASS A failed embedded retry prerequisite stops the timer");
+    }
+
+    private static async Task CheckMonitorCountTransportAsync(Form form, string serverExecutable, int count)
+    {
+        using var fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), count == 1 ? "--serve-single" : "--serve-four")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        })!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(22));
+        try
+        {
+            string[] ready = (await fixture.StandardOutput.ReadLineAsync(deadline.Token))!.Split(' ');
+            var profile = new Profile { Host = "127.0.0.1", Port = int.Parse(ready[0]), UserName = "monitor-fixture" };
+            var layout = EmbeddedMonitorLayout.Legacy(new Size(800, 600))
+                .WithResolutions(Enumerable.Repeat(new ResolutionPreset(800, 600), count).ToArray());
+            using var view = new DualMonitorView(layout);
+            form.Controls.Add(view);
+            var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var connection = view.RunAsync(profile, Convert.FromHexString(ready[1]), Encoding.UTF8.GetBytes("fixture-test"),
+                () => accepted.TrySetResult());
+            if (await Task.WhenAny(accepted.Task, connection).WaitAsync(deadline.Token) == connection)
+                throw new InvalidOperationException((await connection)?.Detail ?? $"{count}-screen fixture disconnected.");
+            using (Bitmap frame = view.CopyDisplayedFrame())
+                Ensure(frame.Size == new Size(800 * count, 600), "The server did not accept the new desktop size.");
+            view.SelectMonitor(count - 1);
+            var projection = view.Projections().Single();
+            Click(view, Center(projection.Destination));
+            CheckClick(await fixture.StandardOutput.ReadLineAsync(deadline.Token), new Point(800 * (count - 1) + 400, 300));
+            view.Dispose();
+            await connection.WaitAsync(deadline.Token);
+            await fixture.WaitForExitAsync(deadline.Token);
+            Ensure(fixture.ExitCode == 0, $"The {count}-screen fixture rejected the connection.");
+            Console.WriteLine($"PASS {count}-screen RDP negotiation and last-screen pointer coordinates");
+        }
+        finally
+        {
+            if (!fixture.HasExited)
+                fixture.Kill(entireProcessTree: true);
+        }
+    }
+
+    private static async Task CheckPasswordSaveAsync(string serverExecutable, bool correctPassword)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        using var fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), "--serve")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        })!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var vault = new RdpPasswordStore(isTest: true);
+        Guid profileId = Guid.NewGuid();
+        try
+        {
+            string[] ready = (await fixture.StandardOutput.ReadLineAsync(deadline.Token))!.Split(' ');
+            var profile = new Profile { Id = profileId, Name = "パスワード保存試験", Host = "127.0.0.1", Port = int.Parse(ready[0]),
+                UserName = "monitor-fixture", Monitors = new(MonitorMode.EmbeddedDual),
+                Options = new(800, 600, AudioChoice.Disabled, AudioChoice.Disabled) };
+            string? failure = null;
+            using var session = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => true, () => { },
+                recordHistory: (operation, detail) => { if (operation == "接続失敗") failure = detail; }, isTest: true);
+            typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(session, true);
+            session.ShowDetached();
+            byte[] pin = Convert.FromHexString(ready[1]);
+            var layout = EmbeddedMonitorLayout.Legacy(new Size(800, 600));
+            var read = typeof(SessionWindow).GetMethod("ReadDualConnection", flags)!;
+            object? credentials = null;
+            Program.UseModal<DualMonitorPasswordDialog>(() => credentials = read.Invoke(session, [pin, layout]), dialog =>
+            {
+                var password = Descendants(dialog).OfType<TextBox>().Single();
+                var save = Descendants(dialog).OfType<CheckBox>().Single();
+                Ensure(password.UseSystemPasswordChar && !save.Checked && save.Visible &&
+                    dialog.ClientRectangle.Contains(dialog.RectangleToClient(save.RectangleToScreen(save.ClientRectangle))),
+                    "The credential dialog did not offer a visible, opt-in save checkbox and masked entry.");
+                password.Text = correctPassword ? "fixture-test" : "fixture-test-invalid";
+                save.Checked = true;
+                ((Button)dialog.AcceptButton!).PerformClick();
+            });
+            Ensure(credentials is not null && vault.GetStatus(profile) == SavedRdpPassword.None,
+                "The credential was persisted before authentication succeeded.");
+
+            var request = typeof(SessionWindow).GetField("_request", flags)!.GetValue(session);
+            var start = typeof(SessionWindow).GetMethod("StartDualConnectionAsync", flags)!;
+            Task connection = (Task)start.Invoke(session, [request, credentials])!;
+            while (!session.HasConnection && !connection.IsCompleted)
+                await Task.Delay(60, deadline.Token);
+            if (!correctPassword)
+            {
+                Ensure(!session.HasConnection && vault.GetStatus(profile) == SavedRdpPassword.None,
+                    "A password was persisted even though the RDP logon failed.");
+                await connection.WaitAsync(deadline.Token);
+                Ensure(failure?.Contains("RDP 2055/0", StringComparison.Ordinal) == true,
+                    $"An invalid password was not reported as a logon failure: {failure}");
+                Console.WriteLine("PASS Unsuccessful NLA logon did not save the selected dummy password");
+                return;
+            }
+            Ensure(session.HasConnection && vault.GetStatus(profile) == SavedRdpPassword.CurrentTarget,
+                "A successful RDP connection did not persist the opted-in test credential.");
+            object? reused = read.Invoke(session, [pin, layout]);
+            Ensure(reused is not null && Equals(reused.GetType().GetProperty("FromStore")!.GetValue(reused), true),
+                "The same profile did not reuse the saved password without a prompt.");
+            var reusedPassword = (byte[])reused!.GetType().GetProperty("Password")!.GetValue(reused)!;
+            try { Ensure(reusedPassword.AsSpan().SequenceEqual("fixture-test"u8), "The reused dummy password was invalid."); }
+            finally { CryptographicOperations.ZeroMemory(reusedPassword); }
+            var view = (DualMonitorView)typeof(SessionWindow).GetField("_dualView", flags)!.GetValue(session)!;
+            VerifyWindowedScaling(session, view);
+            Ensure(session.HasConnection && !connection.IsCompleted, "Switching the toolbar scaling mode reconnected the session.");
+            fixture.Kill();
+            await connection.WaitAsync(deadline.Token);
+            Ensure(!session.IsDisposed && session.IsAutomaticReconnectPending && session.Status == "自動再接続待ち",
+                "An unexpected loss of the embedded transport closed the session instead of scheduling a retry.");
+            session.DisconnectAndClose();
+            using var retryView = new DualMonitorView(layout);
+            var retry = await retryView.RunAsync(profile, pin, Encoding.UTF8.GetBytes("fixture-test"),
+                () => throw new InvalidOperationException("The stopped fixture accepted a connection.")).WaitAsync(deadline.Token);
+            Ensure(retry is { Retryable: true, LogonUnconfirmed: false },
+                $"The offline endpoint was classified as a logon failure: {retry?.Detail}");
+            Console.WriteLine("PASS Saved credentials survive transport loss; a refused retry is classified as a network failure");
+        }
+        finally
+        {
+            vault.Delete(profileId);
+            if (!fixture.HasExited)
+                fixture.Kill(entireProcessTree: true);
+        }
+    }
+
+    private static void VerifyWindowedScaling(SessionWindow session, DualMonitorView view)
+    {
+        session.ClientSize = new Size(900, 550);
+        var original = Descendants(session).OfType<ToolbarButton>().Single(button => button.AccessibleName == "原寸表示（1:1）");
+        var shrink = Descendants(session).OfType<ToolbarButton>().Single(button => button.AccessibleName == "縮小表示");
+        var enlarge = Descendants(session).OfType<ToolbarButton>().Single(button => button.AccessibleName == "拡大表示");
+        Ensure(original.Enabled && shrink.Enabled && enlarge.Enabled &&
+            view.Projections().Single().Destination.Width < view.DisplayedSize.Width,
+            "The windowed two-screen view did not expose the scaling controls or shrink the content.");
+        original.InvokeFromMenu(session);
+        Ensure(original.ToggleState == true && !shrink.Enabled && !enlarge.Enabled &&
+            view.Projections().Single().Destination.Size == view.DisplayedSize && session.FormBorderStyle == FormBorderStyle.FixedSingle,
+            "The original-size toggle did not fit the detached window and display the desktop at native size.");
+        original.InvokeFromMenu(session);
+        Ensure(original.ToggleState == false && shrink.Enabled && enlarge.Enabled &&
+            view.Projections().Single().Destination.Width < view.DisplayedSize.Width,
+            "Turning off original size did not restore shrink-to-fit.");
+        shrink.InvokeFromMenu(session);
+        Ensure(view.Projections().Single().Destination.Size == view.DisplayedSize &&
+            view.Controls.OfType<HScrollBar>().Single().Visible && session.FormBorderStyle == FormBorderStyle.Sizable,
+            "Disabling shrink should show a scrollbar at native size in a resizable window.");
+        Console.WriteLine("PASS Two-screen toolbar toggles original size and shrink in the same RDP connection");
+    }
+
+    private static async Task CheckFixtureAsync(Form form, string serverExecutable, bool mixed)
+    {
+        using Process fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), mixed ? "--serve-mixed" : "--serve")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        })!;
+        Task<string> fixtureErrors = fixture.StandardError.ReadToEndAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
+        {
+            string[] ready = (await fixture.StandardOutput.ReadLineAsync(deadline.Token))!.Split(' ');
+            var profile = new Profile { Host = "127.0.0.1", Port = int.Parse(ready[0]), UserName = "monitor-fixture" };
+            var layout = mixed ? EmbeddedMonitorLayout.FromSession(new(MonitorMode.EmbeddedDual, Displays: [new("main"), new("left")]),
+                new Size(800, 600), [null, new(640, 800)],
+                [new("main", new(0, 0, 800, 600), true, 1), new("left", new(-620, 0, 620, 780), false, 2)]) :
+                EmbeddedMonitorLayout.Legacy(new Size(800, 600));
+            using var view = new DualMonitorView(layout);
+            form.Controls.Add(view);
+            var loggedIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task<RdpDisconnectInfo?> connection = view.RunAsync(profile, Convert.FromHexString(ready[1]),
+                Encoding.UTF8.GetBytes("fixture-test"), () => loggedIn.TrySetResult());
+            if (await Task.WhenAny(loggedIn.Task, connection).WaitAsync(deadline.Token) == connection)
+                throw new InvalidOperationException((await connection)?.Detail ?? "RDP fixture disconnected.");
+            Color left = Color.FromArgb(0x14, 0x68, 0x70);
+            Color right = Color.FromArgb(0x92, 0x36, 0x7b);
+            Point first = Center(layout.Source(0));
+            Point second = Center(layout.Source(1));
+            while (true)
+            {
+                using Bitmap image = view.CopyDisplayedFrame();
+                if (CloseColor(image.GetPixel(first.X, first.Y), left) && CloseColor(image.GetPixel(second.X, second.Y), right))
+                    break;
+                if (connection.IsCompleted)
+                    throw new InvalidOperationException((await connection)?.Detail ?? "RDP fixture disconnected.");
+                await Task.Delay(100, deadline.Token);
+            }
+            CheckProjection(view, 0, left);
+            CheckClick(await fixture.StandardOutput.ReadLineAsync(deadline.Token), first);
+            CheckProjection(view, 1, right);
+            CheckClick(await fixture.StandardOutput.ReadLineAsync(deadline.Token), second);
+            view.SetLayout(DualMonitorLayout.Both);
+            using (Bitmap image = view.CopyDisplayedFrame())
+                Ensure(image.Size == layout.Frame.Size && CloseColor(image.GetPixel(second.X, second.Y), right),
+                    "Both-screen view was lost.");
+            if (mixed)
+            {
+                // Two nonadjacent physical output areas with different aspect ratios inside this test window.
+                Rectangle landscape = new(460, 10, 500, 375);
+                Rectangle portrait = new(30, 45, 320, 400);
+                view.SetOutputs([new(view.RectangleToScreen(landscape), [0]), new(view.RectangleToScreen(portrait), [1])], 0);
+                var projections = view.Projections().ToArray();
+                Ensure(projections[0].Destination == landscape && projections[1].Destination == portrait,
+                    "Each monitor must fill its matching physical output and leave the gap untouched.");
+                using var painted = new Bitmap(view.Width, view.Height);
+                view.DrawToBitmap(painted, view.ClientRectangle);
+                Point primaryOutput = Center(landscape);
+                Point secondaryOutput = Center(portrait);
+                Ensure(CloseColor(painted.GetPixel(primaryOutput.X, primaryOutput.Y), left) &&
+                    CloseColor(painted.GetPixel(secondaryOutput.X, secondaryOutput.Y), right), "Mixed display pixels were swapped.");
+                Click(view, primaryOutput);
+                CheckClick(await fixture.StandardOutput.ReadLineAsync(deadline.Token), first);
+                Click(view, secondaryOutput);
+                CheckClick(await fixture.StandardOutput.ReadLineAsync(deadline.Token), second);
+                view.SetOutputs([new(view.RectangleToScreen(portrait), [0])], 0);
+                var moved = view.Projections().Single();
+                Ensure(portrait.Contains(moved.Destination) && moved.Source == layout.Source(0), "Moving a screen changed its source.");
+                Click(view, Center(moved.Destination));
+                CheckClick(await fixture.StandardOutput.ReadLineAsync(deadline.Token), first);
+                view.SetOutputs(null, 0);
+                Ensure(view.Projections().Count() == 1, "Leaving fullscreen retained the physical monitor projection.");
+
+                view.SetScaling(shrink: false, enlarge: false);
+                var horizontal = view.Controls.OfType<HScrollBar>().Single();
+                var vertical = view.Controls.OfType<VScrollBar>().Single();
+                Ensure(horizontal.Visible && vertical.Visible && view.Projections().Single().Destination.Size == layout.Frame.Size,
+                    "The two-screen native-size viewport did not expose both scrollbars.");
+                horizontal.Value = Math.Min(350, horizontal.Maximum - horizontal.LargeChange + 1);
+                vertical.Value = Math.Min(160, vertical.Maximum - vertical.LargeChange + 1);
+                var scrolled = view.Projections().Single();
+                Point click = Center(scrolled.Clip);
+                Click(view, click);
+                CheckClick(await fixture.StandardOutput.ReadLineAsync(deadline.Token),
+                    new Point(click.X + horizontal.Value, click.Y + vertical.Value));
+
+                view.SelectMonitor(0);
+                view.SetScaling(shrink: false, enlarge: true);
+                var enlargedOutput = new Rectangle(10, 15, 960, 720);
+                view.SetOutputs([new(view.RectangleToScreen(enlargedOutput), [0])], 0);
+                Ensure(view.Projections().Single().Destination == enlargedOutput && !horizontal.Visible && !vertical.Visible,
+                    "Enlarging a remote display did not fill the proportional output area.");
+                view.SetScaling(shrink: true, enlarge: false);
+                var unscaled = view.Projections().Single();
+                Ensure(unscaled.Destination.Size == layout.Source(0).Size && enlargedOutput.Contains(unscaled.Destination),
+                    "Shrink-only mode enlarged a display that already fit.");
+                view.SetScaling(shrink: false, enlarge: false);
+                view.SetOutputs([new(view.RectangleToScreen(landscape), [0]), new(view.RectangleToScreen(portrait), [1])], 0);
+                var separate = view.Projections().ToArray();
+                Ensure(separate[0].Destination.Size == layout.Source(0).Size && separate[1].Destination.Size == layout.Source(1).Size &&
+                    landscape.Contains(separate[0].Clip) && portrait.Contains(separate[1].Clip) &&
+                    view.Controls.OfType<HScrollBar>().Count(bar => bar.Visible) == 2,
+                    "Native-size fullscreen view leaked across outputs or lost individual scrolling.");
+            }
+            Ensure(!connection.IsCompleted, "Switching views closed the session.");
+            view.Dispose();
+            await connection.WaitAsync(deadline.Token);
+            await fixture.WaitForExitAsync(deadline.Token);
+            Ensure(fixture.ExitCode == 0, await fixtureErrors);
+            Console.WriteLine(mixed ? "PASS Mixed RDP layout, native size, shrink/enlarge, separate output scrolling and pointer offsets" :
+                "PASS Embedded two-monitor NLA session, distinct screen pixels, mouse mapping, persistent connection and disconnect");
+        }
+        finally
+        {
+            if (!fixture.HasExited)
+                fixture.Kill(entireProcessTree: true);
+        }
+    }
+
+    private static Point Center(Rectangle area) => new(area.X + area.Width / 2, area.Y + area.Height / 2);
+
+    private static void CheckProjection(DualMonitorView view, int index, Color expected)
+    {
+        view.SelectMonitor(index);
+        Size expectedSize = view.MonitorLayout.Source(index).Size;
+        using Bitmap snapshot = view.CopyDisplayedFrame();
+        Ensure(snapshot.Size == expectedSize && CloseColor(snapshot.GetPixel(expectedSize.Width / 2, expectedSize.Height / 2), expected),
+            "The selected view displays the wrong monitor.");
+        using var painted = new Bitmap(view.Width, view.Height);
+        view.DrawToBitmap(painted, view.ClientRectangle);
+        Ensure(CloseColor(painted.GetPixel(view.Width / 2, view.Height / 2), expected),
+            "The selected monitor is not visible in the session view.");
+        Click(view, Center(view.ClientRectangle));
+    }
+
+    private static void Click(DualMonitorView view, Point point)
+    {
+        typeof(DualMonitorView).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(view, [new MouseEventArgs(MouseButtons.Left, 1, point.X, point.Y, 0)]);
+        typeof(DualMonitorView).GetMethod("OnMouseUp", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(view, [new MouseEventArgs(MouseButtons.Left, 1, point.X, point.Y, 0)]);
+    }
+
+    private static void CheckClick(string? value, Point expected)
+    {
+        Ensure(value?.Split(' ') is [var x, var y] && int.TryParse(x, out int actualX) && int.TryParse(y, out int actualY) &&
+            Math.Abs(actualX - expected.X) <= 1 && Math.Abs(actualY - expected.Y) <= 1,
+            $"Monitor input position was {value} instead of {expected}.");
+    }
+
+    private static bool CloseColor(Color actual, Color expected) =>
+        Math.Abs(actual.R - expected.R) < 8 &&
+        Math.Abs(actual.G - expected.G) < 8 &&
+        Math.Abs(actual.B - expected.B) < 8;
+
+    private static void Ensure(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException(message);
+    }
+}

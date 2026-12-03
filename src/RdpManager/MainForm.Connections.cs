@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Net;
 using RdpManager.Core;
 using RdpManager.Windows;
@@ -25,7 +26,9 @@ internal sealed partial class MainForm
         var (managed, external) = GetSelectedConnection(entry);
         if (managed is not null)
         {
-            if (reconnect)
+            if (reconnect && entry.Profile is { } saved && saved.Monitors.UsesStandardFullScreen)
+                await OpenManagedAsync(saved, reconnect: true);
+            else if (reconnect)
                 managed.ReconnectFromMenu();
             else
                 managed.RequestDisconnect(this);
@@ -109,7 +112,10 @@ internal sealed partial class MainForm
     private async Task OpenManagedAsync(Profile profile, SessionOptions? initialOptions = null, bool saveDefault = false,
         SessionTile? external = null, bool reconnect = false, bool confirmExternal = false)
     {
+        if (_closing || _exitInProgress)
+            return;
         var endpoint = Endpoint(profile);
+        bool useStandard = profile.Monitors.UsesStandardFullScreen;
         if (_launchingOfficial.ContainsKey(endpoint))
         {
             _status.Text = "公式RDPの起動を待っています。";
@@ -117,10 +123,18 @@ internal sealed partial class MainForm
         }
         if (external is null && (reconnect ? _active.GetValueOrDefault(profile.Id) : FindManaged(profile)) is { } active)
         {
-            ActivateSession(active);
-            if (reconnect || active.Status is "切断済み" or "接続できません")
-                active.ReconnectFromMenu();
-            return;
+            bool failed = active.Status is "切断済み" or "接続できません";
+            bool sameClient = !useStandard && active.Target.Monitors.Matches(profile.Monitors);
+            if (sameClient || (!reconnect && !failed))
+            {
+                ActivateSession(active);
+                if (reconnect || failed)
+                    active.ReconnectFromMenu();
+                return;
+            }
+            string display = $"モニター　{MonitorSelectionEditor.Describe(profile.Monitors)}";
+            if (!failed && _global.ConfirmReconnect && !NoticeDialog.ConfirmReconnect(ActiveForm ?? this, profile.Name, display))
+                return;
         }
         if (external is null && !reconnect && FindExternal(profile) is { } attached)
         {
@@ -133,13 +147,15 @@ internal sealed partial class MainForm
         {
             if (confirmExternal && external is { IsAlive: true } && _global.ConfirmReconnect)
             {
-                string operation = "Windows 標準の RDP から RdpManager の接続に切り替えます。";
+                string operation = useStandard
+                    ? $"モニター　{MonitorSelectionEditor.Describe(profile.Monitors)}\n標準RDPの全画面で開きます。"
+                    : "Windows 標準の RDP から RdpManager の接続に切り替えます。";
                 if (initialOptions is not null && SessionWindow.DescribeSettingsChanges(profile.Options, initialOptions) is { } changes)
                     operation += $"\n\n登録設定からの変更\n{changes}";
                 if (!NoticeDialog.ConfirmReconnect(ActiveForm ?? this, profile.Name, operation))
                     return;
             }
-            if (profile.UserName.Length == 0)
+            if (!useStandard && profile.UserName.Length == 0)
             {
                 if (_active.TryGetValue(profile.Id, out var previous))
                 {
@@ -164,14 +180,28 @@ internal sealed partial class MainForm
                 notice.ShowDialog(this);
                 return;
             }
+            Profile launchProfile = useStandard ? EffectiveConnection(profile).Profile : profile;
+            if (useStandard && initialOptions is not null)
+                launchProfile = launchProfile with { Options = initialOptions };
+            using var official = useStandard ? new OfficialRdpLaunch(_store.DataDirectory, launchProfile) : null;
             foreach (var tile in _tiles.Where(tile => tile.Managed is null &&
                          (tile == external || _profiles.Any(item => item.Id == tile.ProfileId && Endpoint(item) == endpoint))).ToArray())
             {
-                if (!await CloseExternalAsync(tile) || _closing || IsDisposed)
+                if (!await CloseExternalAsync(tile) || _closing || _exitInProgress || IsDisposed)
                     return;
             }
-            if (CloseManagedAt(endpoint))
-                ShowManaged(profile, initialOptions ?? profile.Options, saveDefault);
+            if (!CloseManagedAt(endpoint))
+                return;
+            if (official is not null)
+                StartOfficial(launchProfile, official);
+            else
+                ShowManaged(profile, initialOptions, saveDefault);
+        }
+        catch (Exception ex) when (useStandard &&
+            ex is IOException or UnauthorizedAccessException or InvalidDataException or Win32Exception or InvalidOperationException)
+        {
+            using var notice = new NoticeDialog($"公式RDPを開けません。{ex.Message}");
+            notice.ShowDialog(this);
         }
         finally
         {
@@ -199,17 +229,22 @@ internal sealed partial class MainForm
     private SessionWindow? FindManaged(Profile profile) => _active.GetValueOrDefault(profile.Id) ??
         _active.Values.FirstOrDefault(window => Endpoint(window.Target) == Endpoint(profile));
 
-    private void ShowManaged(Profile profile, SessionOptions options, bool saveDefault)
+    private void ShowManaged(Profile profile, SessionOptions? options, bool saveDefault)
     {
-        var window = new SessionWindow(profile, options, saveDefault, MarkConnected, SaveDefaults,
+        var effective = EffectiveConnection(profile);
+        var window = new SessionWindow(effective.Profile, options ?? effective.Profile.Options, saveDefault, MarkConnected, SaveDefaults,
             WindowUpdated, _resolutions, window => MoveSessionToHost(window, _sessionTabs), _isTest, _screenshots, () => _tileMenu?.Visible == true,
             () => _global, SetClipboardTarget, current => _clipboardTarget == current,
             (action, detail) => RecordHistory(profile.Id, action, detail), ChooseDetachedClose,
             (session, point) => SeparateSession(session, point), SaveClipboardOverride) { PrefersTab = true };
+        if (options is null && effective.AutomaticResolution)
+            window.SetAutomaticResolution(true);
         WatchConnectionMenu(window.DockGrip, window, menu => AddManagedCommands(menu, window));
+        window.RemoteInputFocused += _focusRelease.Refresh;
         foreach (Control target in new[] { window, window.DockArea, window.DockGrip, window.DesktopDropArea })
             _tabDrag.WatchTarget(target, (item, _) => MergeWithSession(item, window));
         _active.Add(profile.Id, window);
+        WatchAutomaticTabMerge(window);
         window.FormClosed += (_, _) =>
         {
             _active.Remove(profile.Id);
@@ -239,12 +274,15 @@ internal sealed partial class MainForm
     {
         if (window.IsDisposed)
             return;
+        TabControl? currentHost = FindSessionPage(window)?.Parent as TabControl;
+        if (currentHost is null && TryAutomaticallyTab(window))
+            return;
         if (!window.PrefersTab || window.IsFullScreen)
         {
-            window.ShowDetached();
+            KeepTabPlacement(window.ShowDetached);
             return;
         }
-        MoveSessionToHost(window, _pages.GetValueOrDefault(window)?.Parent as TabControl ?? _sessionTabs);
+        MoveSessionToHost(window, currentHost ?? _sessionTabs);
     }
 
     private void SetClipboardTarget(SessionWindow current)
@@ -318,7 +356,8 @@ internal sealed partial class MainForm
         string mode = managed?.Status ?? (external is null ? "未接続" : "標準RDPを取り込み中");
         string settings = managed is null ? "登録設定" : "今回の接続設定";
         string route = target.GatewayHost.Length == 0 ? "" : $"\nRD Gateway　{target.GatewayHost}";
-        string details = $"{target.Name}　（{mode}）\n接続先　{target.Address}{route}\n利用アカウント　{account}\n\n{settings}\n{TemplateDetails(options)}";
+        var monitors = managed?.Target.Monitors ?? external?.Monitors ?? target.Monitors;
+        string details = $"{target.Name}　（{mode}）\n接続先　{target.Address}{route}\n利用アカウント　{account}\nモニター　{MonitorSelectionEditor.Describe(monitors)}\n\n{settings}\n{TemplateDetails(options)}";
         using var dialog = new NoticeDialog(details) { Text = WindowTitle.Create("接続情報"), ClientSize = new Size(560, 250) };
         dialog.ShowDialog(ActiveForm ?? this);
     }

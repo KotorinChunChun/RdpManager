@@ -12,6 +12,9 @@ internal sealed class OfficialRdpLaunch : IDisposable
 
     internal OfficialRdpLaunch(string dataDirectory, Profile target)
     {
+        if (target.Monitors is { Mode: MonitorMode.Selected, Displays: null } &&
+            MonitorSelection.FromSelectedIds(target.Monitors.Ids).Ids!.Split(',').Length > Screen.AllScreens.Length)
+            throw new InvalidDataException("現在のモニター枚数を超えています。配置図で選び直してください。");
         string configuration = MakeConfiguration(target);
         if (!File.Exists(_executable))
             throw new FileNotFoundException("Windows標準のリモートデスクトップ接続が見つかりません。");
@@ -53,12 +56,13 @@ internal sealed class OfficialRdpLaunch : IDisposable
             throw new InvalidDataException("利用アカウントに改行などの制御文字が含まれています。");
 
         var options = target.Options;
+        bool fullScreen = target.Monitors.UsesStandardFullScreen;
         int audioMode = options.Speaker.Id switch { "remote" => 1, "none" => 2, _ => 0 };
         var lines = new List<string>
         {
             $"full address:s:{target.Address}",
-            "screen mode id:i:1",
-            "use multimon:i:0",
+            $"screen mode id:i:{(fullScreen ? 2 : 1)}",
+            $"use multimon:i:{(fullScreen ? 1 : 0)}",
             $"desktopwidth:i:{options.Width}",
             $"desktopheight:i:{options.Height}",
             $"audiomode:i:{audioMode}",
@@ -73,6 +77,8 @@ internal sealed class OfficialRdpLaunch : IDisposable
             "redirectwebauthn:i:0",
             "devicestoredirect:s:"
         };
+        if (target.Monitors.Mode == MonitorMode.Selected)
+            lines.Add($"selectedmonitors:s:{SelectedIds(target.Monitors)}");
         if (target.UserName.Length != 0)
             lines.Add($"username:s:{target.UserName}");
         if (target.GatewayHost.Length != 0)
@@ -83,6 +89,18 @@ internal sealed class OfficialRdpLaunch : IDisposable
             lines.Add("gatewaycredentialssource:i:4");
         }
         return string.Join("\r\n", lines) + "\r\n";
+    }
+
+    private static string SelectedIds(MonitorSelection selection)
+    {
+        if (selection.Displays is not { } displays)
+            return MonitorSelection.FromSelectedIds(selection.Ids).Ids!;
+        var current = DesktopMonitorMap.Read();
+        var selected = DesktopMonitorMap.Resolve(displays, current);
+        if (!DesktopMonitorMap.IsContiguous(selected))
+            throw new InvalidDataException("標準RDPの全画面で使うモニターは、辺が接する画面を選んでください。");
+        var ids = DesktopMonitorMap.StandardIds(current);
+        return string.Join(',', selected.Select(monitor => ids[monitor.DeviceName].ToString(System.Globalization.CultureInfo.InvariantCulture)));
     }
 
     private static void TryDelete(string file)

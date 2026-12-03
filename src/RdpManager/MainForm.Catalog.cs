@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using RdpManager.Core;
 
 namespace RdpManager;
@@ -63,6 +64,14 @@ internal sealed partial class MainForm
         _failureDetails = message;
         _failureMessage.Text = message.Split('\n', 2)[0].TrimEnd();
         _failureBar.Visible = true;
+        RestartFailureDismissTimer();
+    }
+
+    private void RestartFailureDismissTimer()
+    {
+        _failureDismissTimer.Stop();
+        if (Visible && _failureDetails is not null)
+            _failureDismissTimer.Start();
     }
 
     private void ShowFailureDetails()
@@ -78,6 +87,7 @@ internal sealed partial class MainForm
 
     private void DismissFailure()
     {
+        _failureDismissTimer.Stop();
         _failureBar.Visible = false;
         _failureMessage.Text = "";
         _failureDetails = null;
@@ -606,7 +616,7 @@ internal sealed partial class MainForm
         if (_loadError is not null || _profiles.Count < 2)
             return;
         IReadOnlyList<ResolutionPreset> resolutions;
-        try { resolutions = _resolutions.List(); }
+        try { resolutions = _resolutions.ListForSelection(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             ShowFailure($"登録した解像度を読み込めません。{ex.Message}");
@@ -635,7 +645,8 @@ internal sealed partial class MainForm
             return;
         using var editor = new ProfileEditor(profile, IsProfileInUse(profile.Id), value =>
             SaveProfile(value) ? null : _catalogSaveError ?? "接続先を保存できませんでした。",
-            isNew: !_profiles.Any(item => item.Id == profile.Id), globalClipboard: _global.Clipboard);
+            isNew: !_profiles.Any(item => item.Id == profile.Id), globalClipboard: _global.Clipboard, resolutions: _resolutions,
+            passwords: _passwords);
         editor.ShowDialog(this);
     }
 
@@ -681,7 +692,14 @@ internal sealed partial class MainForm
                 if (!managed.IsDisposed) return;
             }
             if (!_closing && SaveCatalog(_profiles.Where(item => item.Id != profile.Id).ToList()))
+            {
                 _status.Text = $"「{profile.Name}」を削除しました。";
+                try { _passwords.Delete(profile.Id); }
+                catch (Win32Exception ex)
+                {
+                    ShowFailure($"「{profile.Name}」の登録は削除しました。保存したパスワードを削除できませんでした。{ex.Message}");
+                }
+            }
         }
         finally { _opening.Remove(endpoint); }
     }
@@ -763,35 +781,58 @@ internal sealed partial class MainForm
         });
         menu.Items.Add("RDPファイル登録", null, (_, _) => Import()).Enabled = _loadError is null;
         menu.Items.Add("CSV一括取込", null, (_, _) => ImportCsv()).Enabled = _loadError is null;
+        menu.Items.Add("RDCManファイル取込", null, (_, _) => ImportRdg()).Enabled = _loadError is null;
         menu.Show(anchor, new Point(0, anchor.Height));
     }
 
-    private void ImportCsv()
+    private void ImportCsv() => ImportMany("CSV一括取込", "CSV",
+        "host（必須）、name、port、username、group、tags", CsvProfileImport.Read);
+
+    private void ImportRdg() => ImportMany("RDCManファイル取込", "RDG",
+        "RDCMan の .rdg ファイル", RdgProfileImport.Read, previewEntries: true);
+
+    private void ImportMany(string title, string format, string instruction, Func<string, CsvProfileImportResult> read,
+        bool previewEntries = false)
     {
-        using var editor = new DataPathEditor("CSV一括取込", "読み込む", "", "host（必須）、name、port、username、group、tags");
+        using var editor = new DataPathEditor(title, "読み込む", "", instruction,
+            hintLabel: previewEntries ? "ファイル形式" : "CSVの列");
         if (editor.ShowDialog(this) != DialogResult.OK)
             return;
         try
         {
-            var pending = CsvProfileImport.Read(editor.SelectedPath);
+            var pending = read(editor.SelectedPath);
             var existing = _profiles.Select(ImportKey).ToHashSet();
-            var additions = pending.Profiles.Where(profile => existing.Add(ImportKey(profile))).ToArray();
-            int duplicates = pending.Profiles.Count - additions.Length;
-            string report = $"登録対象 {additions.Length:N0} 件　既存・重複 {duplicates:N0} 件　無効 {pending.Problems.Count:N0} 件";
-            string details = pending.Problems.Count == 0 ? report : $"{report}\n{string.Join('\n', pending.Problems.Take(2))}";
-            if (additions.Length == 0)
+            var skipped = new List<Profile>();
+            var additions = new List<Profile>();
+            foreach (var profile in pending.Profiles)
+                (existing.Add(ImportKey(profile)) ? additions : skipped).Add(profile);
+            int duplicates = skipped.Count;
+            string report = $"登録対象 {additions.Count:N0} 件　既存・重複 {duplicates:N0} 件　無効 {pending.Problems.Count:N0} 件";
+            string details = pending.Problems.Count == 0 ? report : $"{report}\n{string.Join('\n', pending.Problems.Take(previewEntries ? 20 : 2))}";
+            if (previewEntries)
             {
-                using var notice = new NoticeDialog(details);
-                notice.ShowDialog(this);
-                return;
+                details += Preview("追加する接続先", additions) + Preview("重複として除外", skipped);
+                details += "\n\n接続時のパスワード入力は Windows が行います。";
             }
-            if (NoticeDialog.Confirm(this, $"{details}\n\n接続先一覧へ追加しますか？") &&
+            using var dialog = new NoticeDialog(additions.Count == 0 ? details : $"{details}\n\n接続先一覧へ追加しますか？",
+                confirm: additions.Count > 0, workingArea: Screen.FromHandle(Handle).WorkingArea, defaultToCancel: additions.Count > 0);
+            if (dialog.ShowDialog(this) == DialogResult.OK && additions.Count > 0 &&
                 SaveCatalog(_profiles.Concat(additions).ToList(), additions[0].Id))
-                _status.Text = $"{additions.Length:N0} 件の接続先を追加しました。";
+                _status.Text = $"{additions.Count:N0} 件の接続先を追加しました。";
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
         {
-            ShowFailure($"CSVを読み込めません。{ex.Message}");
+            ShowFailure($"{format}を読み込めません。{ex.Message}");
+        }
+
+        static string Preview(string label, List<Profile> profiles)
+        {
+            const int limit = 50;
+            if (profiles.Count == 0)
+                return "";
+            var lines = profiles.Take(limit).Select(profile => $"・{profile.Group}　{profile.Name}　{profile.Address}");
+            string more = profiles.Count > limit ? $"\nほか {profiles.Count - limit:N0} 件" : "";
+            return $"\n\n{label}\n{string.Join('\n', lines)}{more}";
         }
     }
 

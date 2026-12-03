@@ -5,7 +5,7 @@ namespace RdpManager;
 internal sealed class QuickResolutionField : IDisposable
 {
     private readonly Action<ResolutionPreset> _apply;
-    private readonly Action _applyAutomatic;
+    private readonly Action? _applyAutomatic;
     private readonly Action<string> _report;
     private readonly ToolTip _hint = new();
     private ResolutionPreset _current;
@@ -18,24 +18,41 @@ internal sealed class QuickResolutionField : IDisposable
         AccessibleName = "解像度", Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 10, 0)
     };
 
-    internal QuickResolutionField(ResolutionPresetStore store, Action<ResolutionPreset> apply, Action applyAutomatic, Action<string> report)
+    internal QuickResolutionField(ResolutionPresetStore store, Action<ResolutionPreset> apply, Action? applyAutomatic,
+        Action<string> report, int? monitorNumber = null)
     {
         Presets = store;
         _apply = apply;
         _applyAutomatic = applyAutomatic;
         _report = report;
-        const string instructions = "「自動」または固定解像度を選択。幅と高さを指定するには歯車の「設定」を開きます。";
+        string instructions = "「自動」または固定解像度を選択。幅と高さを指定するには歯車の「設定」を開きます。";
+        if (monitorNumber is int number)
+        {
+            Input.AccessibleName = $"画面 {number} の解像度";
+            Input.SelectionPrefix = $"{number}  ";
+            instructions = $"画面 {number} の解像度を選びます。変更は再接続して反映します。";
+        }
         Input.AccessibleDescription = instructions;
         _hint.SetToolTip(Input, instructions);
         RefreshChoices(reportFailure: false);
         Input.DropDown += (_, _) => RefreshChoices();
-        Input.SelectionChangeCommitted += (_, _) =>
-        {
-            if (Equals(Input.SelectedItem, ResolutionComboBox.AutomaticChoice))
-                _applyAutomatic();
-            else if (Input.SelectedItem is ResolutionPreset choice && (_automatic || choice != _current))
-                _apply(choice);
-        };
+        Input.SelectionChangeCommitted += (_, _) => ApplyChoice(Input.SelectedItem);
+    }
+
+    private void ApplyChoice(object? selection)
+    {
+        if (Equals(selection, ResolutionComboBox.AutomaticChoice))
+            _applyAutomatic?.Invoke();
+        else if (selection is ResolutionPreset choice && (_automatic || choice != _current))
+            _apply(choice);
+    }
+
+    internal ToolStripMenuItem CreateMenuItem()
+    {
+        RefreshChoices();
+        var item = new ToolStripMenuItem($"{Input.AccessibleName}（{Input.SelectedItem}）") { Enabled = Input.Enabled };
+        Input.AddMenuChoices(item, ApplyChoice);
+        return item;
     }
 
     internal void ShowCurrent(ResolutionPreset current, bool automatic = false)
@@ -53,7 +70,7 @@ internal sealed class QuickResolutionField : IDisposable
         IReadOnlyList<ResolutionPreset> choices;
         try
         {
-            choices = Presets.List();
+            choices = Presets.ListForSelection();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -65,7 +82,7 @@ internal sealed class QuickResolutionField : IDisposable
         try
         {
             Input.SetChoices(_current.IsValid && !choices.Contains(_current) ? [.. choices, _current] : choices,
-                includeAutomatic: true);
+                includeAutomatic: _applyAutomatic is not null);
             if (_current.IsValid || _automatic)
                 ShowCurrent(_current, _automatic);
         }
@@ -75,5 +92,10 @@ internal sealed class QuickResolutionField : IDisposable
         }
     }
 
-    public void Dispose() => _hint.Dispose();
+    public void Dispose()
+    {
+        _hint.Dispose();
+        if (Input.Parent is null)
+            Input.Dispose();
+    }
 }

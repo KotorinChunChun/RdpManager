@@ -10,6 +10,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private static readonly Color NestedGroupBackground = Color.FromArgb(37, 56, 87);
     private static readonly Color GroupGuideColor = Color.FromArgb(106, 133, 169);
     private readonly ProfileStore _store;
+    private readonly RdpPasswordStore _passwords;
     private readonly ResolutionPresetStore _resolutions;
     private readonly SettingsTemplateStore _templates;
     private readonly ScreenshotPreferences _screenshots;
@@ -34,8 +35,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly Dictionary<(string Host, int Port), (Profile Profile, uint ProcessId)> _launchingOfficial = [];
     private readonly ReachabilityMonitor _reachability = new();
     private readonly System.Windows.Forms.Timer _rdpPortTimer = new() { Interval = 30000 };
-    private readonly NotifyIcon _tray = new() { Icon = Ui.AppIcon, Text = "RdpManager" };
-    private readonly ContextMenuStrip _trayMenu = new();
     private IReadOnlyList<ConnectionEntry> _entries = [];
     private readonly DataGridView _catalog = new()
     {
@@ -91,6 +90,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly FlowLayoutPanel _thumbnailTools;
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 500 };
     private readonly System.Windows.Forms.Timer _searchDelay = new() { Interval = 140 };
+    private readonly System.Windows.Forms.Timer _failureDismissTimer = new() { Interval = 10_000 };
     private GlobalHotKey? _hotkey;
     private readonly FocusReleaseShortcut _focusRelease;
     private ContextMenuStrip? _tileMenu;
@@ -105,7 +105,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private bool _closing;
     private bool _showingTabs;
     private WorkspaceView _browseView;
-    private bool _quitRequested;
+    private bool _exitInProgress;
+    private bool _exitConfirmed;
     private bool _checkingReachability;
 
     internal MainForm(ProfileStore store, ResolutionPresetStore? resolutions = null, bool isTest = false,
@@ -117,6 +118,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _focusRelease = new FocusReleaseShortcut(FocusedSessionForRelease, this, ForegroundFullScreenWindow, LeaveFullScreen);
         _board = new TileBoard(GetConnectionBorder);
         _isTest = isTest;
+        _passwords = new RdpPasswordStore(isTest);
         _resolutions = resolutions ?? new ResolutionPresetStore();
         _mainPanes = new SessionPanes(_sessionTabs) { Visible = false };
         _sessionTabs.Visible = true;
@@ -191,6 +193,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _rail.Controls.Add(dataActions, 0, 6);
         var dataSettings = Ui.Button("設定", (_, _) => ShowStorageInfo());
         dataSettings.AccessibleName = "接続先データの設定";
+        var workspaceMenu = new ContextMenuStrip { Font = Ui.Body };
+        workspaceMenu.Items.Add("タブ・ウィンドウ配置の保存・復元", null, async (_, _) => await ShowWorkspaceAsync());
+        dataSettings.ContextMenuStrip = workspaceMenu;
+        dataSettings.Disposed += (_, _) => workspaceMenu.Dispose();
         dataSettings.Dock = DockStyle.Fill;
         dataSettings.Margin = new Padding(1, 1, 1, 0);
         _rail.Controls.Add(dataSettings, 0, 7);
@@ -315,7 +321,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 2 => target?.UserName,
                 3 => target?.Tags ?? "RDP取込",
                 4 => entry.Session?.Managed is { HasConnection: true } managed ? $"{managed.DesktopSize.Width} × {managed.DesktopSize.Height}" :
-                    target is not null ? $"{target.Options.Width} × {target.Options.Height}" : "",
+                    target is not null ? CatalogResolution(target) : "",
                 _ => entry.Status
             };
         };
@@ -374,6 +380,12 @@ internal sealed partial class MainForm : Form, IMessageFilter
         };
         _query.TextChanged += (_, _) => { _searchDelay.Stop(); _searchDelay.Start(); };
         _searchDelay.Tick += (_, _) => { _searchDelay.Stop(); RefreshCatalog(); };
+        _failureDismissTimer.Tick += (_, _) => DismissFailure();
+        VisibleChanged += (_, _) =>
+        {
+            if (!Disposing)
+                RestartFailureDismissTimer();
+        };
         _toolbarHint.SetToolTip(_filters, _filters.Text);
         _filters.SelectedIndexChanged += (_, _) =>
         {
@@ -412,6 +424,11 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 _groups.SelectedNode = e.Node;
                 ShowEntryMenu(GetTreeEntry(profile), _groups, _groups.PointToScreen(e.Location));
             }
+            else if (e.Button == MouseButtons.Right && e.Node?.Tag is string groupPath)
+            {
+                _groups.SelectedNode = e.Node;
+                ShowGroupMenu(groupPath, _groups.PointToScreen(e.Location));
+            }
             else if (e.Button == MouseButtons.Left && e.Node is { Tag: not Profile } group &&
                 group == _groups.SelectedNode && !_groups.IsExpanderHit(group, e.X))
             {
@@ -446,6 +463,19 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _board.MenuRequested += (entry, point) => ShowEntryMenu(entry, _board, point);
         WatchSessionTabs(_sessionTabs);
         WatchSessionTabs(_mainPanes.RightTabs);
+        FormWindowState lastWindowState = WindowState;
+        Resize += (_, _) =>
+        {
+            bool maximized = WindowState == FormWindowState.Maximized && lastWindowState != WindowState;
+            lastWindowState = WindowState;
+            if (maximized && _global.FullScreenOnMaximize && _showingTabs && IsHandleCreated)
+                BeginInvoke(() =>
+                {
+                    if (!_closing && _showingTabs && WindowState == FormWindowState.Maximized &&
+                        _mainPanes.ActiveTabs.SelectedTab?.Tag is SessionWindow session)
+                        session.TryMaximizeAcrossMonitors();
+                });
+        };
         _rdpPortTimer.Tick += async (_, _) => await RefreshReachabilityAsync();
         _refresh.Tick += (_, _) =>
         {
@@ -458,10 +488,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 UpdateConnectionBorders();
             _board.RefreshPreviews();
         };
-        _trayMenu.Items.Add("接続管理を開く", null, (_, _) => ShowManager());
-        _trayMenu.Items.Add("管理接続を切断して終了", null, (_, _) => { _quitRequested = true; Close(); });
-        _tray.ContextMenuStrip = _trayMenu;
-        _tray.DoubleClick += (_, _) => ShowManager();
         Shown += async (_, _) =>
         {
             Application.AddMessageFilter(this);
@@ -545,7 +571,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
     {
         if (!Visible)
             Show();
-        _tray.Visible = false;
         if (WindowState == FormWindowState.Minimized)
             WindowState = FormWindowState.Normal;
         DesktopWindows.Activate(Handle);
@@ -652,7 +677,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     internal string? ManagementStopBlockReason()
     {
-        if (_opening.Count > 0 || _active.Count > 0 || _externalPages.Count > 0)
+        if (_exitInProgress || _batchInProgress || _opening.Count > 0 || _launchingOfficial.Count > 0 || _active.Count > 0 ||
+            _externalPages.Count > 0 || _tiles.Any(tile => tile.Managed is null && tile.IsAlive))
             return "接続中または取り込み中です。接続を切断し、取り込んだ画面を戻してから停止してください。";
         if (Application.OpenForms.Cast<Form>().Any(form => form.Visible && form.Modal))
             return "ダイアログを閉じてから停止してください。";
@@ -667,21 +693,20 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (!_quitRequested && _active.Count > 0 &&
-            e.CloseReason is CloseReason.UserClosing or CloseReason.TaskManagerClosing)
+        if (!_exitConfirmed && e.CloseReason is (CloseReason.UserClosing or CloseReason.TaskManagerClosing) &&
+            !ConfirmExit())
         {
             e.Cancel = true;
-            _mainPanes.CachePreviews();
-            _tray.Visible = true;
-            Hide();
             return;
         }
+        base.OnFormClosing(e);
+        if (e.Cancel)
+            return;
         foreach (ExternalRdpPage page in _externalPages.Values.ToArray())
         {
             if (!RestoreExternalTab(page.Tile))
             {
                 e.Cancel = true;
-                _quitRequested = false;
                 return;
             }
         }
@@ -690,7 +715,112 @@ internal sealed partial class MainForm : Form, IMessageFilter
             RestoreExternalPlacement(tile);
         foreach (SessionWindow window in _active.Values.ToArray())
             window.DisconnectAndClose();
-        base.OnFormClosing(e);
+    }
+
+    private bool ConfirmExit()
+    {
+        if (_exitInProgress)
+            return false;
+        if (_batchInProgress)
+        {
+            ShowFailure("一括操作の結果を確認してから終了してください。");
+            return false;
+        }
+
+        CollectOfficialWindows();
+        SessionTile[] external = TrackedExternalSessions();
+        var pending = _launchingOfficial.Values.ToArray();
+        string[] targets = _active.Values
+            .Where(window => window.HasConnection || window.HasPendingConnection)
+            .Select(window => $"・{window.ProfileName}（{window.Status}）")
+            .Concat(external.Select(tile => $"・{tile.Caption}（Windows 標準 RDP）"))
+            .Concat(pending.Select(launch => $"・{launch.Profile.Name}（Windows 標準 RDP 起動中）"))
+            .ToArray();
+        if (targets.Length == 0)
+            return true;
+
+        _exitInProgress = true;
+        bool confirmed;
+        try
+        {
+            string list = string.Join("\n", targets);
+            using var dialog = new NoticeDialog(
+                $"次の接続を切断して終了しますか？\n\n{list}\n\n接続先はシャットダウンされません。",
+                confirm: true, confirmText: "切断して終了", workingArea: Screen.FromHandle(Handle).WorkingArea, defaultToCancel: true);
+            confirmed = dialog.ShowDialog(this) == DialogResult.OK;
+        }
+        finally
+        {
+            _exitInProgress = false;
+        }
+        if (!confirmed)
+            return false;
+        var workspace = CaptureWorkspace();
+        if (external.Length == 0 && pending.Length == 0)
+        {
+            SaveWorkspace(workspace);
+            return true;
+        }
+
+        _exitInProgress = true;
+        BeginInvoke(async () => await CloseAfterExternalSessionsAsync(workspace));
+        return false;
+    }
+
+    private SessionTile[] TrackedExternalSessions() => _tiles.Where(tile => tile.Managed is null && tile.IsAlive).ToArray();
+
+    private async Task CloseAfterExternalSessionsAsync(WorkspaceLayout? workspace)
+    {
+        var closed = new List<string>();
+        try
+        {
+            long deadline = Environment.TickCount64 + 30000;
+            while (_launchingOfficial.Count > 0 && !IsDisposed && !_closing)
+            {
+                CollectOfficialWindows();
+                if (_launchingOfficial.Count == 0)
+                    break;
+                if (Environment.TickCount64 >= deadline)
+                {
+                    ShowIncompleteExit("Windows 標準 RDP の起動を待っています。接続・認証の画面を確認してください。", closed);
+                    return;
+                }
+                _status.Text = "Windows 標準 RDP の起動を待っています。";
+                await Task.Delay(150);
+            }
+            foreach (SessionTile tile in TrackedExternalSessions())
+            {
+                if (!await CloseTrackedExternalAsync(tile))
+                {
+                    if (!IsDisposed && !_closing)
+                        ShowIncompleteExit($"「{tile.Caption}」を切断できませんでした。", closed);
+                    return;
+                }
+                closed.Add(tile.Caption);
+            }
+            if (IsDisposed)
+                return;
+            SaveWorkspace(workspace);
+            _exitConfirmed = true;
+            Close();
+        }
+        finally
+        {
+            _exitConfirmed = false;
+            _exitInProgress = false;
+        }
+    }
+
+    private void ShowIncompleteExit(string message, List<string> closed)
+    {
+        string remaining = string.Join('\n', TrackedExternalSessions().Select(tile => $"・{tile.Caption}（Windows 標準 RDP）")
+            .Concat(_launchingOfficial.Values.Select(launch => $"・{launch.Profile.Name}（起動中）"))
+            .Concat(_active.Values.Where(window => window.HasConnection || window.HasPendingConnection)
+                .Select(window => $"・{window.ProfileName}（{window.Status}）")));
+        string disconnected = closed.Count == 0 ? "なし" : string.Join('\n', closed.Select(name => $"・{name}"));
+        using var dialog = new NoticeDialog($"終了を中断しました。{message}\n\n切断済み\n{disconnected}\n\n残っている接続\n{remaining}",
+            workingArea: Screen.FromHandle(Handle).WorkingArea);
+        dialog.ShowDialog(this);
     }
 
     protected override void OnActivated(EventArgs e)
@@ -708,10 +838,9 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _focusRelease.Dispose();
             _refresh.Dispose();
             _searchDelay.Dispose();
+            _failureDismissTimer.Dispose();
             _hotkey?.Dispose();
             _tileMenu?.Dispose();
-            _tray.Dispose();
-            _trayMenu.Dispose();
             _toolbarHint.Dispose();
             _groupIcons.Dispose();
             _rdpPortTimer.Dispose();

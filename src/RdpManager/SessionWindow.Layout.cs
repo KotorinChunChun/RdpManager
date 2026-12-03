@@ -7,6 +7,21 @@ namespace RdpManager;
 
 internal sealed partial class SessionWindow
 {
+    private FullScreenOutput[]? _fullScreenOutputs;
+    private string[]? _fullScreenDestinations;
+    private string? _fullScreenAnchor;
+
+    internal bool TryMaximizeAcrossMonitors()
+    {
+        if (_fullScreen || !HasConnection || _dualView is null && _fullScreenDestinations is null)
+            return false;
+        ToggleFullScreen();
+        return _fullScreen;
+    }
+
+    internal Rectangle WorkspaceBounds => _fullScreen ? _windowedBounds :
+        WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+
     private void ToggleFitWindow()
     {
         RememberResizableBounds();
@@ -153,6 +168,11 @@ internal sealed partial class SessionWindow
         if (_fullScreen)
         {
             _fullScreenBar.Exit();
+            _fullScreenBar.SetViewport(null);
+            SetFullScreenRegion(null);
+            _fullScreenOutputs = null;
+            _fullScreenAnchor = null;
+            _dualView?.SetOutputs(null, 0);
             _layout.Controls.Add(_toolbar, 0, 0);
             _fullScreen = false;
             _surface.Margin = new Padding(_surface.LogicalToDeviceUnits(WindowedDesktopMargin));
@@ -170,7 +190,7 @@ internal sealed partial class SessionWindow
         }
         else
         {
-            Rectangle screen = Screen.FromControl(_presentation).Bounds;
+            _fullScreenAnchor = Screen.FromControl(_presentation).DeviceName;
             RememberResizableBounds();
             _windowedBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             _fullScreen = true;
@@ -180,8 +200,7 @@ internal sealed partial class SessionWindow
             WindowState = FormWindowState.Normal;
             MinimumSize = Size.Empty;
             FormBorderStyle = FormBorderStyle.None;
-            Bounds = screen;
-            Show();
+            UpdateFullScreenOutputs();
             Activate();
             UpdateWindowTools();
             _fullScreenBar.Enter();
@@ -190,6 +209,118 @@ internal sealed partial class SessionWindow
         LayoutDesktop();
         FocusLocally();
         _updated();
+    }
+
+    private void EditFullScreenDestination()
+    {
+        if (!_fullScreenDestinationButton.Enabled)
+            return;
+        var monitors = DesktopMonitorMap.Read();
+        SessionOptions options = CurrentOptions;
+        EmbeddedMonitorLayout? current = CurrentMonitorLayout;
+        if (UsesDualMonitor && current is null)
+        {
+            try { current = EmbeddedMonitorLayout.FromSession(_profile.Monitors, new Size(options.Width, options.Height), null, monitors); }
+            catch (InvalidDataException ex) { ReportError(ex.Message); return; }
+        }
+        var size = _desktopSize.IsEmpty ? new ResolutionPreset(options.Width, options.Height) :
+            new ResolutionPreset(_desktopSize.Width, _desktopSize.Height);
+        using var dialog = new FullScreenDestinationEditor(monitors, ResolveFullScreenDestinations(monitors),
+            _selectedRemoteMonitor, current, size, _resolution.Presets);
+        if (_fullScreenOutputs is { Length: > 0 } outputs)
+        {
+            Rectangle area = Screen.FromRectangle(outputs[0].Bounds).WorkingArea;
+            dialog.StartPosition = FormStartPosition.Manual;
+            dialog.Load += (_, _) => dialog.Location = new Point(area.Left + Math.Max(0, (area.Width - dialog.Width) / 2),
+                area.Top + Math.Max(0, (area.Height - dialog.Height) / 2));
+        }
+        if (dialog.ShowDialog(_presentation.FindForm() ?? this) != DialogResult.OK || _closing)
+            return;
+        if (current is not null && dialog.LayoutResult is { } layout && layout != current)
+        {
+            Reconnect(_request with { Options = options, SaveDefault = false, MonitorLayout = layout, FullScreenDestinations = dialog.Result },
+                change: DescribeMonitorChanges(current.Resolutions, layout.Resolutions));
+        }
+        else
+        {
+            _request = _request with { FullScreenDestinations = null };
+            SetFullScreenDestinations(dialog.Result);
+            if (!UsesDualMonitor && dialog.SelectedResolution != size)
+                SelectFixedResolution(dialog.SelectedResolution);
+        }
+        FocusLocally();
+    }
+
+    private static string DescribeMonitorChanges(ResolutionPreset[] previous, ResolutionPreset[] next)
+    {
+        var changes = new List<string>();
+        if (previous.Length != next.Length)
+            changes.Add($"リモート画面の枚数　{previous.Length}枚 → {next.Length}枚");
+        for (int index = 0; index < next.Length; index++)
+        {
+            if (index >= previous.Length)
+                changes.Add($"画面 {index + 1} の解像度　{next[index]}（追加）");
+            else if (previous[index] != next[index])
+                changes.Add($"画面 {index + 1} の解像度　{previous[index]} → {next[index]}");
+        }
+        return string.Join("\n", changes);
+    }
+
+    private void SetFullScreenDestinations(string[] destinations)
+    {
+        _fullScreenDestinations = destinations;
+        if (_fullScreen)
+            UpdateFullScreenOutputs();
+    }
+
+    private DesktopMonitor[] ResolveFullScreenDestinations(DesktopMonitor[] monitors)
+    {
+        string anchor = _fullScreenAnchor ?? Screen.FromControl(_presentation).DeviceName;
+        DesktopMonitor? Find(string? name) => monitors.FirstOrDefault(monitor =>
+            StringComparer.OrdinalIgnoreCase.Equals(monitor.DeviceName, name));
+        DesktopMonitor fallback = Find(anchor) ?? monitors.FirstOrDefault(monitor => monitor.Primary) ?? monitors[0];
+        MonitorDisplay[]? configured = UsesDualMonitor ? CurrentMonitorLayout?.Displays ?? _profile.Monitors.Displays : null;
+        return Enumerable.Range(0, RemoteMonitorCount).Select(index =>
+            Find(_fullScreenDestinations?.ElementAtOrDefault(index)) ?? Find(configured?.ElementAtOrDefault(index).DeviceName) ?? fallback).ToArray();
+    }
+
+    private void UpdateFullScreenOutputs()
+    {
+        DesktopMonitor[] assignments = ResolveFullScreenDestinations(DesktopMonitorMap.Read());
+        int selected = _selectedRemoteMonitor >= assignments.Length ? -1 : _selectedRemoteMonitor;
+        var outputs = Enumerable.Range(0, assignments.Length)
+            .Where(index => !UsesDualMonitor || selected < 0 || index == selected)
+            .GroupBy(index => assignments[index].Bounds)
+            .Select(group => new FullScreenOutput(group.Key, group.ToArray())).ToArray();
+        _fullScreenOutputs = outputs;
+        Rectangle screen = DesktopMonitorMap.BoundsOf(outputs.Select(output => output.Bounds));
+        Bounds = screen;
+        if (!Visible)
+            Show();
+        if (Bounds != screen)
+            Bounds = screen;
+        if (UsesDualMonitor)
+        {
+            var visible = new Region();
+            visible.MakeEmpty();
+            foreach (var output in outputs)
+            {
+                Rectangle area = output.Bounds;
+                area.Offset(-screen.X, -screen.Y);
+                visible.Union(area);
+            }
+            SetFullScreenRegion(visible);
+        }
+        _fullScreenBar.SetViewport(_presentation.RectangleToClient(outputs[0].Bounds));
+        _dualView?.SetOutputs(outputs, _fullScreenBar.ReservedHeight);
+        LayoutDesktop();
+    }
+
+    private void SetFullScreenRegion(Region? region)
+    {
+        var previous = Region;
+        Region = region;
+        previous?.Dispose();
     }
 
     protected override void OnResize(EventArgs e)
@@ -212,10 +343,11 @@ internal sealed partial class SessionWindow
 
     private void UpdateWindowTools()
     {
-        _fullScreenButton.Visible = !_fullScreen;
-        _exitFullScreenButton.Visible = _fullScreen;
+        _toolbar.SetAvailable(!_fullScreen, _fullScreenButton);
+        _toolbar.SetAvailable(_fullScreen, _exitFullScreenButton);
         _fitWindowButton.Enabled = !_automaticResolution;
-        _shrinkButton.Enabled = _enlargeButton.Enabled = !_automaticResolution && _settings.Enabled && (!_fitWindow || _fullScreen);
+        _shrinkButton.Enabled = _enlargeButton.Enabled = !_automaticResolution &&
+            _settings.Enabled && (!_fitWindow || _fullScreen);
         RefreshPlacementTools();
     }
 
@@ -276,7 +408,19 @@ internal sealed partial class SessionWindow
     {
         if (_view is RdpView view)
             LayoutDesktop(view);
-        _fullScreenBar.SetDesktopTopMargin(_fullScreen && !_automaticResolution ? _view?.Top ?? 0 : 0);
+        bool allowScaling = !_fitWindow || _fullScreen;
+        _dualView?.SetScaling(_takingScreenshot || (allowScaling && _scaleToFit),
+            !_takingScreenshot && allowScaling && _scaleUp);
+        int margin = _fullScreen && !_automaticResolution ? _view?.Top ?? 0 : 0;
+        if (_fullScreenOutputs is { Length: > 0 } outputs && _dualView is { IsHandleCreated: true } dual &&
+            _fullScreenBar.ReservedHeight == 0)
+        {
+            Rectangle primary = dual.RectangleToClient(outputs[0].Bounds);
+            int desktopTop = dual.Projections().Where(item => item.Destination.Height > 0 && primary.Contains(item.Destination))
+                .Select(item => item.Destination.Top).DefaultIfEmpty(primary.Top).Min();
+            margin = Math.Max(0, desktopTop - primary.Top);
+        }
+        _fullScreenBar.SetDesktopTopMargin(margin);
     }
 
     private void LayoutDesktop(RdpView view)

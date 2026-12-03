@@ -14,8 +14,8 @@ internal sealed class QuickAudioControls : IDisposable
     private readonly ToolTip _hint = new();
     private ContextMenuStrip? _menu;
 
-    internal Button Microphone { get; }
-    internal Button Speaker { get; }
+    internal ToolbarButton Microphone { get; }
+    internal ToolbarButton Speaker { get; }
     internal bool IsOpen => _menu?.Visible == true;
 
     internal QuickAudioControls(Control desktop, Func<SessionOptions> current, Func<Task<RemoteAudioSnapshot>> listRemote, Action<SessionOptions> apply)
@@ -27,8 +27,8 @@ internal sealed class QuickAudioControls : IDisposable
         Microphone = new ToolbarButton("マイク", ToolbarIcon.Microphone, _hint, opensMenu: true);
         Speaker = new ToolbarButton("スピーカー", ToolbarIcon.Speaker, _hint, opensMenu: true);
         Microphone.AccessibleDescription = Speaker.AccessibleDescription = "機器の選択メニューを開く";
-        Microphone.Click += async (_, _) => await OpenAsync(Microphone, capture: true);
-        Speaker.Click += async (_, _) => await OpenAsync(Speaker, capture: false);
+        Microphone.Click += async (_, _) => await OpenAsync(Microphone.CommandAnchor, capture: true);
+        Speaker.Click += async (_, _) => await OpenAsync(Speaker.CommandAnchor, capture: false);
     }
 
     internal void Sync(bool enabled)
@@ -43,7 +43,7 @@ internal sealed class QuickAudioControls : IDisposable
         _hint.SetToolTip(Speaker, $"スピーカー　{speaker}");
     }
 
-    private async Task OpenAsync(Button anchor, bool capture)
+    private async Task OpenAsync(Control anchor, bool capture)
     {
         _menu?.Dispose();
         var menu = new ContextMenuStrip { Font = Ui.Body, ShowItemToolTips = true };

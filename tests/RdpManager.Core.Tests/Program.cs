@@ -13,6 +13,67 @@ try
             var store = new ProfileStore(Path.Combine(testDirectory.FullName, "new", "profiles.json"));
             Equal(0, store.Load().Count);
         }),
+        ("Group defaults are opt-in and nearest group wins without changing stored choices", () =>
+        {
+            var group = new GroupConnectionDefaults(SessionOptions.Default with { Width = 1024, Height = 768 },
+                true, ClipboardMode.ManualText);
+            var settings = new GlobalPreferences { GroupDefaults = new() { ["Lab"] = group } };
+            var store = new GlobalPreferenceStore(Path.Combine(testDirectory.FullName, "group-defaults.json"));
+            store.Save(settings);
+            var saved = Entry("Fixture", 1) with { Group = "lab/West", Clipboard = ClipboardMode.Off };
+            var defaults = store.Load().DefaultsFor(saved.Group)!;
+            Equal((saved, false), defaults.Apply(saved));
+            var inheriting = saved with { InheritFromGroup = InheritedSettings.Resolution | InheritedSettings.Clipboard };
+            var effective = defaults.Apply(inheriting);
+            Equal(1024, effective.Profile.Options.Width);
+            True(effective.AutomaticResolution, "Group automatic resolution was not applied.");
+            Equal(ClipboardMode.ManualText, effective.Profile.Clipboard);
+            Equal(ClipboardMode.Off, inheriting.Clipboard);
+            Equal(SessionOptions.Default.Width, inheriting.Options.Width);
+        }),
+        ("RDG imports nested groups and inherited public fields and rejects invalid XML", () =>
+        {
+            string path = Path.Combine(testDirectory.FullName, "rdcman-fixture.rdg");
+            File.WriteAllText(path, """
+                <RDCMan schemaVersion="3"><file>
+                  <properties><name>Fixture</name></properties>
+                  <connectionSettings inherit="None"><port>3391</port></connectionSettings>
+                  <logonCredentials inherit="None"><userName>tester</userName><domain>LAB</domain><password>NOT_IMPORTED</password></logonCredentials>
+                  <remoteDesktopSettings inherit="None"><desktopSize>1280, 960</desktopSize></remoteDesktopSettings>
+                  <group><properties><name>West</name></properties>
+                    <server><properties><name>qa.example</name><displayName>QA</displayName></properties></server>
+                    <server><properties><name>invalid host</name></properties></server>
+                  </group>
+                </file></RDCMan>
+                """);
+            var read = RdgProfileImport.Read(path);
+            var profile = read.Profiles.Single();
+            Equal("Fixture/West", profile.Group);
+            Equal("QA", profile.Name);
+            Equal("LAB\\tester", profile.UserName);
+            Equal(3391, profile.Port);
+            Equal((1280, 960), (profile.Options.Width, profile.Options.Height));
+            Equal(1, read.Problems.Count);
+            True(!System.Text.Json.JsonSerializer.Serialize(profile).Contains("NOT_IMPORTED"), "Imported a password.");
+            File.WriteAllText(path, "<!DOCTYPE RDCMan><RDCMan><file/></RDCMan>");
+            Throws<InvalidDataException>(() => RdgProfileImport.Read(path));
+        }),
+        ("Workspace persistence preserves host, split, order and bounds and rejects duplicates", () =>
+        {
+            string path = Path.Combine(testDirectory.FullName, "workspace.json");
+            var store = new WorkspaceLayoutStore(path);
+            Guid left = Guid.NewGuid(), right = Guid.NewGuid(), floating = Guid.NewGuid();
+            var host = new WorkspaceHost(WorkspaceHostKind.Main, [left], [right], 0.35);
+            var detached = new WorkspaceHost(WorkspaceHostKind.Detached, [floating], [], 0.5, new(-800, 50, 900, 560));
+            store.Save(new([host, detached]));
+            var saved = store.Load()!;
+            Equal(left, saved.Hosts[0].Left.Single());
+            Equal(right, saved.Hosts[0].Right.Single());
+            Equal(0.35, saved.Hosts[0].Split);
+            Equal(detached.Bounds, saved.Hosts[1].Bounds);
+            Throws<InvalidDataException>(() => store.Save(new([host with { Right = [left] }])));
+            Equal(right, store.Load()!.Hosts[0].Right.Single());
+        }),
         ("Wake-on-LAN packet and route settings use the recorded endpoint", () =>
         {
             byte[] packet = WakeOnLan.CreatePacket("02-11-22-33-44-55");
@@ -275,6 +336,7 @@ try
                 desktopheight:i:900
                 audiocapturemode:i:1
                 audiomode:i:2
+                redirectclipboard:i:0
                 password 51:b:{dummySecret}
                 """, Encoding.Unicode);
             byte[] originals = File.ReadAllBytes(path);
@@ -283,6 +345,7 @@ try
             Equal("2001:db8::a", imported.Host);
             Equal(3395, imported.Port);
             Equal(@"LAB\利用者", imported.UserName);
+            Equal(ClipboardMode.Off, imported.Clipboard);
             Equal(new SessionOptions(1440, 900, AudioChoice.Default, AudioChoice.Disabled), imported.Options);
             True(originals.SequenceEqual(File.ReadAllBytes(path)), "Import modified the source file");
             var savedPath = Path.Combine(testDirectory.FullName, "import.json");
@@ -299,6 +362,9 @@ try
             var imported = RdpImport.Read(input);
             Equal(AudioChoice.RemotePlayback, imported.Options.Speaker);
             Equal(AudioChoice.Disabled, imported.Options.Microphone);
+            True(imported.Clipboard is null, "Unspecified clipboard redirection should inherit the app setting.");
+            File.AppendAllText(input, "\r\nredirectclipboard:i:1", Encoding.Unicode);
+            True(RdpImport.Read(input).Clipboard is null, "Enabling RDP redirection should still respect the app clipboard setting.");
             var store = new ProfileStore(Path.Combine(testDirectory.FullName, "remote-playback.json"));
             store.Save([imported]);
             Equal(imported, store.Load().Single());

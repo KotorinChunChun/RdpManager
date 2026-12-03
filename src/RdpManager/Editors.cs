@@ -1,8 +1,10 @@
+using System.ComponentModel;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using RdpManager.Core;
 using RdpManager.RemoteDesktop;
+using RdpManager.Windows;
 
 namespace RdpManager;
 
@@ -96,11 +98,13 @@ internal sealed class ProfileEditor : EditorForm
     private readonly Func<Profile, string?>? _save;
     private readonly bool _isNew;
     private readonly CheckBox? _reconnect;
+    private readonly Dictionary<InheritedSettings, CheckBox> _inherit = new();
     internal bool ReconnectAfterImport => _reconnect?.Checked == true;
     internal Profile Result { get; private set; }
 
     internal ProfileEditor(Profile profile, bool lockTarget = false, Func<Profile, string?>? save = null, bool isNew = false,
-        string? importSource = null, ClipboardMode globalClipboard = ClipboardMode.AutomaticAll)
+        string? importSource = null, ClipboardMode globalClipboard = ClipboardMode.AutomaticAll,
+        ResolutionPresetStore? resolutions = null, RdpPasswordStore? passwords = null)
         : base(importSource is null ? "接続先の設定" : "RDP取込：接続設定の確認")
     {
         Result = profile;
@@ -140,19 +144,100 @@ internal sealed class ProfileEditor : EditorForm
         });
         AddField("接続経路・起動", route);
         AddField("利用アカウント", _user);
+        if (!isNew && passwords is not null)
+            AddSavedPasswordField(passwords);
         AddField("グループ", _group);
         AddField("タグ", _tags);
         AddField("解像度", _options.SizeInput);
+        var monitors = Ui.Button(MonitorSelectionEditor.Describe(profile.Monitors));
+        monitors.Click += (_, _) =>
+        {
+            using var editor = new MonitorSelectionEditor(Result.Monitors, resolutions);
+            if (editor.ShowDialog(this) == DialogResult.OK)
+            {
+                Result = Result with { Monitors = editor.Result };
+                monitors.Text = MonitorSelectionEditor.Describe(editor.Result);
+                _refreshPasswordStatus?.Invoke();
+            }
+        };
+        AddField("使用するモニター", monitors);
         AddField("表示", Ui.Row(_shrink, _enlarge));
         AddField("マイク", _options.Input);
         AddField("スピーカー", _options.Output);
         AddField("接続先の再生機器", _options.RemoteOutput.Control);
         AddField("クリップボード", _clipboard);
+        var inheritance = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
+        foreach (var (field, title) in new (InheritedSettings, string)[]
+        {
+            (InheritedSettings.Resolution, "解像度"), (InheritedSettings.Microphone, "マイク"),
+            (InheritedSettings.Speaker, "スピーカー"), (InheritedSettings.Scaling, "縮小・拡大"),
+            (InheritedSettings.Clipboard, "クリップボード")
+        })
+        {
+            var check = new CheckBox { Text = title, AutoSize = true, Checked = profile.InheritFromGroup.HasFlag(field),
+                AccessibleName = $"{title}はグループに従う" };
+            _inherit.Add(field, check);
+            inheritance.Controls.Add(check);
+        }
+        AddField("グループに従う", inheritance);
         AddField("", _favorite);
         if (importSource is not null)
         {
             _reconnect = new CheckBox { Text = "元の標準RDPを閉じ、保存した設定で再接続する", Checked = true, AutoSize = true };
             AddField("保存後の操作", _reconnect);
+        }
+    }
+
+    private Action? _refreshPasswordStatus;
+
+    private void AddSavedPasswordField(RdpPasswordStore passwords)
+    {
+        var state = Ui.Label("");
+        state.AccessibleName = "保存したパスワードの状態";
+        var remove = Ui.Button("保存を削除");
+        remove.Click += (_, _) =>
+        {
+            using var confirmation = new NoticeDialog($"「{Result.Name}」について、RdpManagerに保存したパスワードを削除しますか？", true, "削除");
+            confirmation.AcceptButton = confirmation.CancelButton;
+            confirmation.ActiveControl = (Control?)confirmation.CancelButton;
+            if (confirmation.ShowDialog(this) != DialogResult.OK)
+                return;
+            try
+            {
+                passwords.Delete(Result.Id);
+                Refresh();
+            }
+            catch (Win32Exception ex)
+            {
+                ShowError($"保存したパスワードを削除できませんでした。{ex.Message}");
+            }
+        };
+        AddField("保存したパスワード", Ui.Row(state, remove));
+        _host.TextChanged += (_, _) => Refresh();
+        _user.TextChanged += (_, _) => Refresh();
+        _port.ValueChanged += (_, _) => Refresh();
+        _refreshPasswordStatus = Refresh;
+        Refresh();
+
+        void Refresh()
+        {
+            try
+            {
+                var target = Result with { Host = _host.Text.Trim(), Port = (int)_port.Value, UserName = _user.Text.Trim() };
+                var status = passwords.GetStatus(target);
+                remove.Enabled = status != SavedRdpPassword.None;
+                state.Text = status switch
+                {
+                    SavedRdpPassword.CurrentTarget => "保存済み",
+                    SavedRdpPassword.OtherTarget => "以前の接続情報で保存済み",
+                    _ => target.Monitors.Mode == MonitorMode.EmbeddedDual ? "保存なし" : "Windowsで管理"
+                };
+            }
+            catch (Win32Exception)
+            {
+                state.Text = "保存状態を確認できません";
+                remove.Enabled = false;
+            }
         }
     }
 
@@ -173,7 +258,9 @@ internal sealed class ProfileEditor : EditorForm
             Name = name, Host = host, UserName = _user.Text.Trim(),
             Group = _group.Text.Trim(), Tags = _tags.Text.Trim(),
             Favorite = _favorite.Checked, Port = (int)_port.Value,
-            Options = _options.Read() with { ShrinkToFit = _shrink.Checked, EnlargeToFit = _enlarge.Checked }
+            Options = _options.Read() with { ShrinkToFit = _shrink.Checked, EnlargeToFit = _enlarge.Checked },
+            InheritFromGroup = _inherit.Where(pair => pair.Value.Checked)
+                .Aggregate(InheritedSettings.None, (fields, pair) => fields | pair.Key)
         };
         var clipboard = _clipboard.SelectedIndex > 0 ? (ClipboardMode?)(_clipboard.SelectedIndex - 1) : null;
         if (clipboard != _originalClipboard)
@@ -235,6 +322,7 @@ internal sealed record SessionDisplaySettings(bool Shrink, bool Enlarge, bool Sh
 internal sealed class SessionOptionsEditor : EditorForm
 {
     private readonly OptionsFields _fields;
+    private readonly bool _embeddedMonitor;
     private readonly ResolutionPresetStore? _resolutions;
     private readonly CheckBox _addResolution = new() { Text = "解像度の候補に追加する", AutoSize = true };
     private readonly CheckBox _save = new() { Text = "有効にすると次回もこの設定で接続します", AutoSize = true };
@@ -251,19 +339,24 @@ internal sealed class SessionOptionsEditor : EditorForm
     internal SessionDisplaySettings Display => new(_shrink.Checked, _enlarge.Checked, _shortcuts.Checked, _releaseFocus.Checked);
 
     internal SessionOptionsEditor(string target, SessionOptions options, Func<Task<RemoteAudioSnapshot>>? loadRemoteOutput = null,
-        SessionDisplaySettings? display = null, ScreenshotPreferences? screenshots = null, ResolutionPresetStore? resolutions = null)
+        SessionDisplaySettings? display = null, ScreenshotPreferences? screenshots = null, ResolutionPresetStore? resolutions = null,
+        bool embeddedMonitor = false)
         : base("現在の接続設定", "適用")
     {
         Result = options;
+        _embeddedMonitor = embeddedMonitor;
         _resolutions = resolutions;
         _fields = new OptionsFields(options, loadRemoteOutput);
         AddField("変更する接続", new Label { Text = target, AutoSize = true, MaximumSize = new Size(430, 0) });
-        AddField("解像度", _fields.SizeInput);
+        AddField(embeddedMonitor ? "各画面の解像度" : "解像度", _fields.SizeInput);
         if (_resolutions is not null)
             AddField("", _addResolution);
-        AddField("マイク", _fields.Input);
-        AddField("スピーカー", _fields.Output);
-        AddField("接続先の再生機器", _fields.RemoteOutput.Control);
+        if (!embeddedMonitor)
+        {
+            AddField("マイク", _fields.Input);
+            AddField("スピーカー", _fields.Output);
+            AddField("接続先の再生機器", _fields.RemoteOutput.Control);
+        }
         if (display is not null)
         {
             _shrink.Checked = display.Shrink;
@@ -271,8 +364,11 @@ internal sealed class SessionOptionsEditor : EditorForm
             _shortcuts.Checked = display.ShortcutsToRemote;
             _releaseFocus.Checked = display.ReleaseFocusWithAltCtrl;
             _shortcuts.AccessibleDescription = "変更するとこの接続を再接続します。";
-            AddField("画面と入力", Ui.Row(_shrink, _enlarge, _shortcuts));
-            AddField("", _releaseFocus);
+            if (embeddedMonitor)
+                AddField("画面", Ui.Row(_shrink, _enlarge));
+            else
+                AddField("画面と入力", Ui.Row(_shrink, _enlarge, _shortcuts));
+            AddField(embeddedMonitor ? "入力" : "", _releaseFocus);
         }
         if (screenshots is not null)
         {
@@ -284,13 +380,17 @@ internal sealed class SessionOptionsEditor : EditorForm
             AddField("スクリーンショット", configure);
         }
         AddField("次回からも使う", _save);
-        Shown += async (_, _) => await _fields.RemoteOutput.RefreshAsync();
+        if (!embeddedMonitor)
+            Shown += async (_, _) => await _fields.RemoteOutput.RefreshAsync();
     }
 
     protected override void ReadValues()
     {
-        _fields.CheckAvailable();
+        if (!_embeddedMonitor)
+            _fields.CheckAvailable();
         SessionOptions options = _fields.Read();
+        if (_embeddedMonitor)
+            options = Result with { Width = options.Width, Height = options.Height };
         if (_addResolution.Checked)
             _resolutions?.Add(new ResolutionPreset(options.Width, options.Height));
         Result = options;

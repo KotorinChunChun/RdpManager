@@ -52,6 +52,19 @@ public static class DesktopWindows
         return windows;
     }
 
+    internal static Form? FirstWindowInZOrder(Func<Form, bool> matches)
+    {
+        Form? found = null;
+        EnumWindows((handle, _) =>
+        {
+            if (Control.FromHandle(handle) is not Form form || !matches(form))
+                return true;
+            found = form;
+            return false;
+        }, 0);
+        return found;
+    }
+
     public static bool IsAlive(nint handle, uint processId) =>
         processId != 0 && GetProcessId(handle) == processId;
 

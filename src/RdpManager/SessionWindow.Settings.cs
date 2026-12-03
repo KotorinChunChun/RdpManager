@@ -5,7 +5,12 @@ namespace RdpManager;
 
 internal sealed partial class SessionWindow
 {
-    internal void RefreshResolutionChoices() => _resolution.RefreshChoices();
+    internal void RefreshResolutionChoices()
+    {
+        _resolution.RefreshChoices();
+        foreach (var field in _monitorResolutions)
+            field.RefreshChoices();
+    }
 
     internal void EditSettings()
     {
@@ -16,7 +21,7 @@ internal sealed partial class SessionWindow
             options.Speaker.Id == AudioChoice.RemotePlayback.Id ? view.ListRemoteAudioAsync : null;
         var currentDisplay = new SessionDisplaySettings(_scaleToFit, _scaleUp, options.ShortcutsToRemote, options.ReleaseFocusWithAltCtrl);
         using var editor = new SessionOptionsEditor($"{_profile.Name}　{_profile.Host}　{_profile.UserName}", options,
-            loadRemoteOutput, currentDisplay, _screenshots, _resolution.Presets);
+            loadRemoteOutput, currentDisplay, _screenshots, _resolution.Presets, UsesDualMonitor);
         if (editor.ShowDialog(_presentation.FindForm() ?? this) != DialogResult.OK)
             return;
         var changed = editor.Result with { ShrinkToFit = editor.Display.Shrink, EnlargeToFit = editor.Display.Enlarge,
@@ -33,6 +38,15 @@ internal sealed partial class SessionWindow
     {
         if (!_settings.Enabled)
             return;
+        var change = _request with { Options = options, SaveDefault = save, MatchWindow = false };
+        if (UsesDualMonitor)
+        {
+            if (HasConnection && CurrentOptions.Width == options.Width && CurrentOptions.Height == options.Height)
+                FinishSettings(change);
+            else
+                Reconnect(change);
+            return;
+        }
         try
         {
             RdpView.ValidateAudioDevices(options);
@@ -44,7 +58,6 @@ internal sealed partial class SessionWindow
             return;
         }
 
-        var change = new SettingsRequest(options, save);
         if (!HasConnection || _working is not SessionOptions previous)
         {
             Start(change);
@@ -98,9 +111,9 @@ internal sealed partial class SessionWindow
         ChangeSettings(CurrentOptions with { Width = preset.Width, Height = preset.Height }, false);
     }
 
-    private void SetAutomaticResolution(bool enabled)
+    internal void SetAutomaticResolution(bool enabled)
     {
-        if (_automaticResolution == enabled)
+        if (_automaticResolution == enabled || UsesDualMonitor)
             return;
         if (enabled && _fitWindow)
             ToggleFitWindow();
@@ -113,7 +126,8 @@ internal sealed partial class SessionWindow
         ScheduleAutomaticResize();
     }
 
-    private bool CanMatchWindow => _automaticResolution && HasConnection && _settings.Enabled && !_resolution.Input.DroppedDown && _surface.Visible &&
+    private bool CanMatchWindow => _automaticResolution && HasConnection && _settings.Enabled && !_resolution.Input.DroppedDown &&
+        !_toolbar.IsMenuOpen && _surface.Visible &&
         _surface.FindForm()?.WindowState != FormWindowState.Minimized && _surface.ClientSize is { Width: > 0, Height: > 0 };
 
     private void ScheduleAutomaticResize()
@@ -184,7 +198,7 @@ internal sealed partial class SessionWindow
     private void FinishSettings(SettingsRequest request)
     {
         _working = request.Options;
-        _request = request with { SaveDefault = false, MatchWindow = false };
+        _request = request with { SaveDefault = false, MatchWindow = false, FullScreenDestinations = null };
         SetDisplayScaling(request.Options.ShrinkToFit, request.Options.EnlargeToFit);
         SetStatus("接続中");
         SaveIfRequested(request);

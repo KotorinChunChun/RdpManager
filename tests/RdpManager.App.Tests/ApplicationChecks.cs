@@ -1,0 +1,165 @@
+using RdpManager;
+using RdpManager.Core;
+
+internal static partial class Program
+{
+    private sealed record ApplicationCheck(string Name, Action Run, string? Success = null);
+
+    private static int RunApplicationChecks(string[] args)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"RdpManager.App.Tests.{Guid.NewGuid():N}");
+        var store = new ProfileStore(Path.Combine(directory, "profiles.json"));
+        MainForm? manager = null;
+        bool catalogShown = false;
+
+        MainForm Catalog(bool show = true)
+        {
+            if (manager is null)
+            {
+                store.Save(CreateProfiles());
+                manager = new MainForm(store) { Size = new Size(1180, 700) };
+                manager.CreateControl();
+                manager.PerformLayout();
+            }
+            if (show && !catalogShown)
+            {
+                catalogShown = true;
+                manager.Show();
+                Application.DoEvents();
+            }
+            return manager;
+        }
+
+        ApplicationCheck[] checks =
+        [
+            new("compression-layout", VerifyCompressionSettingsLayout),
+            new("catalog-layout", () => VerifyLayout(Catalog()), "Main catalog docking"),
+            new("session-layout", VerifySessionLayout, "Session desktop layout, proportional fit and original-size mode without connecting"),
+            new("session-toolbar", VerifySessionToolbarOverflow, "Single-row toolbar overflows into a menu and keeps resolution changes in its viewport"),
+            new("rdp-reachability", VerifyRdpReachability, "RDP reachability tracks each TCP port and connected borders take priority"),
+            new("automatic-resolution", () =>
+            {
+                VerifyQuickResolution();
+                VerifyAutomaticSessionResolution();
+            }, "Selection-only resolution control preserves automatic, fixed and current custom sizes"),
+            new("resolution-groups", VerifyGroupedResolutionPopup, "Resolution groups have nonselectable headings and preserve keyboard navigation"),
+            new("file-drop", VerifyFileDropControls, "File drop controls are visible and only accept file-copy drags"),
+            new("reconnect", () =>
+            {
+                VerifyDisplayTogglesAndReconnect();
+                VerifyUserDisconnectIsNotFailure(Catalog());
+                VerifyServerRestartTab(Catalog());
+                VerifyStopReconnectFromManager(Catalog());
+            }, "Adjacent display toggles and reconnect after a transient disconnect"),
+            new("new-defaults", () => VerifyGlobalNewDefaultsAndWindowClose(directory), "New defaults, guarded reconnect and detached-window close choices"),
+            new("session-clipboard", VerifyPerProfileClipboard),
+            new("application-exit", () => VerifyApplicationExit(directory), "Main window lists connections before exiting and preserves them on cancellation"),
+            new("workspace", () => VerifyWorkspaceAndBatch(directory), "Workspace restores split, order and detached bounds, and bulk disconnect stays within its selection"),
+            new("auto-tab", () => VerifyAutomaticTabIntegration(directory, requireForeground: args is ["--auto-tab-activation"])),
+            new("rdg-import", () => VerifyRdgImportDialog(directory), "RDCMan import previews duplicates and adds only the selected new entries"),
+            new("catalog-search", () => VerifySearchAndBoard(Catalog()), "1000-profile catalog, search, filters and dashboard layout"),
+            new("thumbnail-layout", () => VerifyLiveThumbnailLayout(Catalog()), "Nine independent windows fit the dashboard and survive removal"),
+            new("thumbnail-selection", () => VerifyTileSelectionAndDetach(Catalog()), "Tile click selects the intended window and detaching preserves it"),
+            new("external-picker", VerifyExternalPicker, "External window picker reloads candidates and returns multiple selections"),
+            new("add-menu", () => VerifyAddMenu(Catalog()), "Both views offer RDP attachment and import in the same toolbar menu"),
+            new("profile-editor", () => VerifyProfileEditor(Catalog(), store), "Add and persist a profile through the editor"),
+            new("storage-settings", () => VerifyStorageInformationAndFailedSave(directory), "Storage info identifies the edition and a failed save preserves input for retry"),
+            new("failure-notice", () => VerifyFailureNoticeTimeout(directory), "Failure notice expires, renews for new errors and can be dismissed manually"),
+            new("global-settings-error", () => VerifyGlobalSettingsLoadFailure(directory), "Global settings reports its file and error"),
+            new("resolution-presets", () => VerifyResolutionPresetEditing(directory)),
+            new("bulk-profile", () => VerifyBulkProfileEditor(directory)),
+            new("duplicate-profile", () => VerifyDuplicateProfile(Catalog(), store), "Duplicate preserves settings and assigns a new identity without connection history"),
+            new("profile-clipboard", () => VerifyProfileClipboard(directory), "Catalog clipboard shortcuts and menus preserve settings, identity and history"),
+            new("gateway", VerifyGatewayDiagnosis, "Gateway diagnostics separates the remote PC and latest failure from the gateway probe"),
+            new("group-drag", () => VerifyTreeGroupDrop(directory), "Tree drops move profiles into groups and keep the catalog and thumbnails in sync"),
+            new("fullscreen-bar", VerifyFullScreenBar, "Full-screen bar fits on either side of the pin and keeps its hover and pinned modes"),
+            new("tab-integration", () => VerifyTabIntegration(Catalog()), "Session drop handlers integrate, reorder and detach the same presentation"),
+            new("global-settings", () =>
+            {
+                VerifySplitAndGlobalSettings(Catalog(), directory);
+                VerifyDesktopBackgroundSettings();
+            }, "Split panes, added resolutions, global settings and maximum-to-full-screen"),
+            new("window-merging", () => VerifyWindowMerging(Catalog()), "The destination menu merges sessions into existing and new windows without replacing pages"),
+            new("native-window-merging", () => VerifyNativeWindowMerging(Catalog()), "A docked native window keeps its handle when moved and restores its original parent"),
+            new("desktop-focus", VerifyDesktopFocusGate, "Only Enter and a left click request remote focus from the local surface"),
+            new("focus-release", () => VerifyFocusRelease(Catalog()), "Alt+Ctrl gesture preserves other combinations and honors the saved checkbox"),
+            new("rdp-file-import", () => VerifyImport(Catalog(), store, directory), "Import two RDP files through the picker"),
+            new("running-rdp-import", () => VerifyRunningRdpImport(directory), "Running RDP settings, durable registration, cancellation, connection information and deletion"),
+            new("templates", () => VerifyTemplateCommands(Catalog(), store), "Settings templates can be saved, applied to the selected profile and deleted"),
+            new("official-rdp", () => VerifyOfficialRdpConfiguration(directory), "Official RDP configuration carries the target and ordinary session options without a password"),
+            new("monitor-layout", () =>
+            {
+                VerifyMonitorSelection(Catalog(), directory);
+                VerifyMonitorResolutionTools();
+                VerifyDisplayConfigurationEditor(Catalog());
+            }),
+            new("credential-settings", () => VerifyPasswordSettings(Catalog())),
+            new("connection-options", () => VerifyConnectionOptionsEditor(Catalog()), "Session options editor records apply scope and device modes"),
+            new("remote-audio-settings", () => VerifyRemoteEndpointEditor(Catalog()), "Remote output list and stored device are separate from client playback settings"),
+            new("audio-toolbar", VerifyQuickAudioControls, "Toolbar audio icons show full choices and apply the selected device"),
+            new("disconnect", VerifyDisconnectConfirmation, "Disconnect in a tab asks for confirmation and cancellation keeps the session"),
+            new("screenshot", () => VerifyScreenshotPreferences(Catalog(), directory), "Screenshot folder settings and optional PNG use the specified path"),
+            new("account-choice", () => VerifyAccountChoice(Catalog()), "An unspecified connection asks for its account and can be cancelled"),
+            new("compact-tree", () => VerifyCompactTree(Catalog()), "Group and device names align and groups can be opened at minimum sidebar width")
+        ];
+
+        if (args is ["--list-checks"])
+        {
+            foreach (ApplicationCheck check in checks)
+                Console.WriteLine(check.Name);
+            return 0;
+        }
+
+        string[]? names = args switch
+        {
+            [] => checks.Select(check => check.Name).ToArray(),
+            ["--check", _, ..] => args[1..],
+            ["--layout"] => ["compression-layout", "catalog-layout", "session-layout", "session-toolbar", "compact-tree",
+                "resolution-presets", "monitor-layout", "credential-settings"],
+            ["--feature-013"] => ["profile-clipboard", "gateway"],
+            ["--auto-tab-activation"] => ["auto-tab"],
+            _ => null
+        };
+        if (names is null)
+        {
+            Console.Error.WriteLine("項目を指定するには --check <名前> [<名前> ...]、一覧を出すには --list-checks を使います。");
+            return 2;
+        }
+
+        var byName = checks.ToDictionary(check => check.Name, StringComparer.Ordinal);
+        var unknown = names.Where(name => !byName.ContainsKey(name)).Distinct(StringComparer.Ordinal).ToArray();
+        if (unknown.Length != 0)
+        {
+            Console.Error.WriteLine($"不明なテスト項目: {string.Join(", ", unknown)}。--list-checks で確認できます。");
+            return 2;
+        }
+
+        Directory.CreateDirectory(directory);
+        try
+        {
+            if (args.Length == 0 || args is ["--layout"])
+                Catalog(show: false);
+            foreach (string name in names.Distinct(StringComparer.Ordinal))
+            {
+                var check = byName[name];
+                Console.WriteLine($"RUN {name}");
+                check.Run();
+                if (check.Success is not null)
+                    Console.WriteLine($"PASS {check.Success}");
+            }
+            manager?.Close();
+            Console.WriteLine(args.Length == 0 ? "All application checks passed." : "Selected application checks passed.");
+            return 0;
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine(exception);
+            return 1;
+        }
+        finally
+        {
+            manager?.Dispose();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+}

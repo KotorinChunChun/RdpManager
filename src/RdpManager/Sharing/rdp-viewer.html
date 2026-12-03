@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; base-uri 'none'; form-action 'none'">
+<title>RdpManager 画面共有</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #131b29; color: #e9f0fc; }
+  body { margin: 0; min-height: 100vh; display: grid; grid-template-rows: auto 1fr; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding: .75rem; background: #1c2940; }
+  h1 { margin: 0; font-size: 1.1rem; }
+  button, textarea { font: inherit; color: inherit; }
+  button { background: #254fba; border: 1px solid #7193e3; border-radius: .3rem; padding: .35rem .7rem; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: default; }
+  #pairing { width: min(95vw, 42rem); margin: 1rem auto; }
+  label { display: block; margin: .7rem 0 .3rem; }
+  textarea { box-sizing: border-box; width: 100%; resize: vertical; background: #0d1421; padding: .5rem; }
+  video { display: block; width: 100%; height: calc(100vh - 4rem); object-fit: contain; touch-action: none; }
+  video:focus-visible { outline: 2px solid #83aaff; outline-offset: -2px; }
+  [hidden] { display: none !important; }
+</style>
+<header>
+  <h1>RdpManager 画面共有</h1>
+  <span id="status" role="status">未接続</span>
+  <button id="disconnect" disabled>切断</button>
+</header>
+<main>
+  <section id="pairing">
+    <button id="create">接続を申請</button>
+    <label for="offer">申請コード</label>
+    <textarea id="offer" rows="3" readonly spellcheck="false"></textarea>
+    <label for="answer">応答コード</label>
+    <textarea id="answer" rows="3" maxlength="65536" spellcheck="false"></textarea>
+    <button id="join" disabled>接続</button>
+  </section>
+  <video id="desktop" tabindex="0" aria-label="共有されたリモート画面" autoplay playsinline muted hidden></video>
+</main>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const status = byId('status');
+const desktop = byId('desktop');
+const offer = byId('offer');
+const answer = byId('answer');
+const create = byId('create');
+const join = byId('join');
+const disconnect = byId('disconnect');
+let peer;
+let channel;
+let canControl = false;
+let viewPaused = true;
+let latestMove;
+let moveScheduled = false;
+const pressedKeys = new Set();
+
+function release() {
+  send({ kind: 'release' });
+  pressedKeys.clear();
+  latestMove = undefined;
+}
+
+function close(message) {
+  release();
+  const oldPeer = peer;
+  peer = channel = undefined;
+  oldPeer?.close();
+  canControl = false;
+  viewPaused = true;
+  desktop.srcObject = null;
+  desktop.hidden = true;
+  byId('pairing').hidden = false;
+  create.disabled = false;
+  join.disabled = disconnect.disabled = true;
+  offer.value = answer.value = '';
+  status.textContent = message;
+}
+
+function waitForIce(connection) {
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      if (connection.iceGatheringState !== 'complete') return;
+      clearTimeout(timer);
+      connection.removeEventListener('icegatheringstatechange', done);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      connection.removeEventListener('icegatheringstatechange', done);
+      reject(new Error('接続先アドレスの取得がタイムアウトしました。'));
+    }, 8000);
+    connection.addEventListener('icegatheringstatechange', done);
+    done();
+  });
+}
+
+create.onclick = async () => {
+  let connection;
+  try {
+    connection = new RTCPeerConnection({ iceServers: [] });
+    peer = connection;
+    create.disabled = true;
+    disconnect.disabled = false;
+    status.textContent = '申請コードを作成中';
+    peer.addTransceiver('video', { direction: 'recvonly' });
+    peer.ontrack = e => {
+      if (peer === connection) desktop.srcObject = new MediaStream([e.track]);
+    };
+    peer.onconnectionstatechange = () => {
+      if (connection !== peer) return;
+      if (peer.connectionState === 'connected') {
+        byId('pairing').hidden = true;
+        desktop.hidden = false;
+        status.textContent = '閲覧のみ';
+      } else if (['failed', 'disconnected', 'closed'].includes(peer.connectionState)) {
+        close('共有が終了しました');
+      }
+    };
+    channel = peer.createDataChannel('rdp-control');
+    channel.onclose = () => { if (peer === connection) close('共有が終了しました'); };
+    channel.onmessage = ({ data }) => {
+      if (peer !== connection) return;
+      try {
+        const update = JSON.parse(data);
+        if (update.type === 'stopped') {
+          close('共有が終了しました');
+          return;
+        }
+        if (update.type !== 'permissions') return;
+        canControl = update.allowed === true;
+        viewPaused = update.paused === true;
+        if (!canControl || viewPaused) release();
+        status.textContent = viewPaused ? '共有画面が非表示' : canControl ? '操作許可済み' : '閲覧のみ';
+      } catch {}
+    };
+    const description = await connection.createOffer();
+    if (peer !== connection) return;
+    await connection.setLocalDescription(description);
+    if (peer !== connection) return;
+    await waitForIce(connection);
+    if (peer !== connection) return;
+    offer.value = btoa(peer.localDescription.sdp);
+    offer.select();
+    status.textContent = '応答コード待ち';
+    join.disabled = false;
+  } catch (error) {
+    if (peer === connection) close(error.message);
+  }
+};
+
+join.onclick = async () => {
+  const connection = peer;
+  if (!connection || connection.signalingState !== 'have-local-offer') return;
+  try {
+    join.disabled = true;
+    const sdp = atob(answer.value.trim());
+    if (!sdp.startsWith('v=0')) throw new Error('応答コードが無効です。');
+    await connection.setRemoteDescription({ type: 'answer', sdp });
+    if (peer === connection && peer.connectionState !== 'connected') status.textContent = '接続中';
+  } catch {
+    if (peer === connection) {
+      status.textContent = '応答コードを確認してください';
+      join.disabled = false;
+    }
+  }
+};
+disconnect.onclick = () => close('切断しました');
+
+function send(input) {
+  if (channel?.readyState === 'open') channel.send(JSON.stringify(input));
+}
+
+function position(event, clamp = false) {
+  const bounds = desktop.getBoundingClientRect();
+  const { videoWidth, videoHeight } = desktop;
+  if (!canControl || viewPaused || !videoWidth || !videoHeight) return;
+  const scale = Math.min(bounds.width / videoWidth, bounds.height / videoHeight);
+  const width = videoWidth * scale, height = videoHeight * scale;
+  const x = (event.clientX - bounds.left - (bounds.width - width) / 2) / width;
+  const y = (event.clientY - bounds.top - (bounds.height - height) / 2) / height;
+  if (!clamp && (x < 0 || y < 0 || x >= 1 || y >= 1)) return;
+  return { x: Math.max(0, Math.min(.999999, x)), y: Math.max(0, Math.min(.999999, y)) };
+}
+
+desktop.onpointermove = event => {
+  const point = position(event, desktop.hasPointerCapture(event.pointerId));
+  if (!point) return;
+  latestMove = point;
+  if (moveScheduled) return;
+  moveScheduled = true;
+  requestAnimationFrame(() => {
+    moveScheduled = false;
+    if (latestMove && channel?.bufferedAmount < 16384)
+      send({ kind: 'move', ...latestMove });
+    latestMove = undefined;
+  });
+};
+
+desktop.onpointerdown = event => {
+  const point = position(event);
+  if (!point || event.button > 2) return;
+  event.preventDefault();
+  desktop.focus({ preventScroll: true });
+  desktop.setPointerCapture(event.pointerId);
+  latestMove = undefined;
+  send({ kind: 'button', ...point, button: event.button, pressed: true });
+};
+
+desktop.onpointerup = event => {
+  const point = position(event, desktop.hasPointerCapture(event.pointerId));
+  latestMove = undefined;
+  if (point && event.button <= 2) send({ kind: 'button', ...point, button: event.button, pressed: false });
+  if (event.buttons === 0 && desktop.hasPointerCapture(event.pointerId)) desktop.releasePointerCapture(event.pointerId);
+};
+desktop.onpointercancel = release;
+desktop.onlostpointercapture = () => { latestMove = undefined; };
+desktop.oncontextmenu = event => event.preventDefault();
+desktop.addEventListener('wheel', event => {
+  const point = position(event);
+  if (!point) return;
+  event.preventDefault();
+  const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
+  const amount = horizontal ? event.deltaX : -event.deltaY;
+  if (amount) send({ kind: 'wheel', ...point, delta: 120 * Math.sign(amount), horizontal });
+}, { passive: false });
+
+desktop.addEventListener('keydown', event => {
+  if (!canControl || viewPaused || event.isComposing || !event.code) return;
+  event.preventDefault();
+  pressedKeys.add(event.code);
+  send({ kind: 'key', code: event.code, pressed: true });
+});
+desktop.addEventListener('keyup', event => {
+  if (!pressedKeys.delete(event.code)) return;
+  event.preventDefault();
+  send({ kind: 'key', code: event.code, pressed: false });
+});
+desktop.addEventListener('blur', release);
+window.addEventListener('blur', release);
+window.addEventListener('pagehide', () => peer?.close());
+</script>
+</html>

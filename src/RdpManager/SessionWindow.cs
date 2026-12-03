@@ -9,6 +9,7 @@ namespace RdpManager;
 internal sealed partial class SessionWindow : Form
 {
     private readonly Profile _profile;
+    private readonly RdpPasswordStore _passwords;
     private readonly Action<Guid> _markConnected;
     private readonly Func<Guid, SessionOptions, bool> _saveDefaults;
     private readonly Action _updated;
@@ -48,21 +49,28 @@ internal sealed partial class SessionWindow : Form
     private readonly ToolbarButton _shrinkButton;
     private readonly ToolbarButton _enlargeButton;
     private readonly Button _fullScreenButton;
+    private readonly Button _fullScreenDestinationButton;
     private readonly Button _exitFullScreenButton;
     private readonly Button _captureButton;
     private readonly Button _keyButton;
+    private readonly ToolbarButton _dualLayoutButton;
+    private readonly ToolbarButton? _monitorResolutionButton;
     private readonly Button _clipboardSend;
     private readonly Button _clipboardReceive;
     private readonly ToolbarButton _clipboardToggle;
     private readonly ContextMenuStrip _keyMenu = new() { Font = Ui.Body };
+    private readonly ContextMenuStrip _dualLayoutMenu = new() { Font = Ui.Body };
+    private readonly ContextMenuStrip _monitorResolutionMenu = new() { Font = Ui.Body };
     private readonly SessionToolRow _toolbar;
     private readonly TableLayoutPanel _layout;
     private readonly FullScreenBar _fullScreenBar;
     private readonly QuickResolutionField _resolution;
+    private readonly QuickResolutionField[] _monitorResolutions;
     private readonly QuickAudioControls _audio;
     private readonly System.Windows.Forms.Timer _resizeTimer = new() { Interval = 3000 };
     private readonly System.Windows.Forms.Timer _automaticResizeTimer = new() { Interval = 300 };
     private RdpView? _view;
+    private DualMonitorView? _dualView;
     private FileDropWindow? _fileDrop;
     private Size _desktopSize;
     private bool _scaleToFit = true;
@@ -100,6 +108,9 @@ internal sealed partial class SessionWindow : Form
     internal Profile OfficialProfile => _profile with { Options = CurrentOptions };
     internal string? DisconnectDetail { get; private set; }
     internal bool HasConnection { get; private set; }
+    internal bool UsesDualMonitor => _profile.Monitors.Mode == MonitorMode.EmbeddedDual;
+    internal bool HasPendingConnection => IsAutomaticReconnectPending ||
+        Status is "接続待ち" or "接続処理中" or "再接続の準備中";
     internal bool IsAutomaticReconnectPending =>
         !HasConnection && Status is ("自動再接続待ち" or "自動再接続中" or "再起動中");
     internal const string StopReconnectCommand = "再接続を中止";
@@ -128,6 +139,7 @@ internal sealed partial class SessionWindow : Form
         Func<Guid, bool, bool>? saveClipboardOverride = null)
     {
         _profile = profile;
+        _passwords = new RdpPasswordStore(isTest);
         _request = new SettingsRequest(initial, saveDefault);
         _scaleToFit = initial.ShrinkToFit;
         _scaleUp = initial.EnlargeToFit;
@@ -157,8 +169,10 @@ internal sealed partial class SessionWindow : Form
 
         _settings = new ToolbarButton("設定", ToolbarIcon.Settings, _hint, (_, _) => EditSettings());
         _dockGrip = Ui.ConnectionMenuButton(_hint);
-        _dockGrip.Visible = hideHost is not null;
-        _fitWindowButton = new ToolbarButton("画面に合わせる", ToolbarIcon.Fit, _hint, (_, _) => ToggleFitWindow());
+        _fitWindowButton = new ToolbarButton("原寸表示（1:1）", ToolbarIcon.None, _hint, (_, _) => ToggleFitWindow())
+        {
+            Text = "1:1"
+        };
         _hint.SetToolTip(_fitWindowButton, "ウィンドウ表示中にリモート画面を原寸（1:1）で表示します。\n独立ウィンドウでは接続先の解像度に合わせてサイズを固定します。\n収まらない部分はスクロールで表示します。");
         _fitWindowButton.SetToggle(false);
         _shrinkButton = new ToolbarButton("縮小表示", ToolbarIcon.Shrink, _hint, (_, _) => ApplyDisplayToggle(!_scaleToFit, _scaleUp));
@@ -168,7 +182,10 @@ internal sealed partial class SessionWindow : Form
         _enlargeButton.SetToggle(_scaleUp);
         _fullScreenButton = new ToolbarButton("全画面", ToolbarIcon.FullScreen, _hint, (_, _) => ToggleFullScreen());
         _hint.SetToolTip(_fullScreenButton, "全画面表示します。Ctrl+Alt+F10 でウィンドウ表示に戻ります。");
-        _exitFullScreenButton = new ToolbarButton("全画面解除", ToolbarIcon.Restore, _hint, (_, _) => ToggleFullScreen()) { Visible = false };
+        _fullScreenDestinationButton = new ToolbarButton("画面構成・表示先", ToolbarIcon.MonitorTarget, _hint,
+            (_, _) => EditFullScreenDestination());
+        _hint.SetToolTip(_fullScreenDestinationButton, "リモート画面の枚数・解像度と、手元のモニターへの割り当てを選びます。");
+        _exitFullScreenButton = new ToolbarButton("全画面解除", ToolbarIcon.Restore, _hint, (_, _) => ToggleFullScreen());
         _captureButton = new ToolbarButton("スクリーンショット", ToolbarIcon.Camera, _hint, async (_, _) => await SaveScreenshotAsync());
         _clipboardSend = new ToolbarButton("クリップボードを手元から接続先へ", ToolbarIcon.ClipboardSend, _hint,
             async (_, _) => await TransferClipboardAsync(toRemote: true));
@@ -177,7 +194,7 @@ internal sealed partial class SessionWindow : Form
         _clipboardToggle = new ToolbarButton("クリップボードの常時双方向同期", ToolbarIcon.ClipboardSync, _hint, (_, _) => ToggleClipboard());
         _keyButton = new ToolbarButton("キー送信", ToolbarIcon.Keys, _hint, (sender, _) =>
         {
-            var anchor = (Control)sender!;
+            var anchor = ((ToolbarButton)sender!).CommandAnchor;
             _keyMenu.Show(anchor, new Point(0, anchor.Height));
         }, opensMenu: true);
         AddShortcut("Alt+Ctrl+Delete", RemoteShortcut.SecureAttention);
@@ -185,11 +202,28 @@ internal sealed partial class SessionWindow : Form
         AddShortcut("Alt+Tab", RemoteShortcut.SwitchApps);
         AddShortcut("Windows+R", RemoteShortcut.Run);
         AddShortcut("Ctrl+Shift+Esc", RemoteShortcut.TaskManager);
+        _dualLayoutButton = new ToolbarButton("リモート画面を切り替える", ToolbarIcon.Thumbnails, _hint, (_, _) =>
+        {
+            Control anchor = _dualLayoutButton!.CommandAnchor;
+            _dualLayoutMenu.Show(anchor, new Point(0, anchor.Height));
+        }, opensMenu: true);
         _resolution = new QuickResolutionField(resolutions ?? new ResolutionPresetStore(),
             SelectFixedResolution, () => SetAutomaticResolution(true),
             ReportError);
         _resolution.Input.Margin = new Padding(0, 0, 6, 0);
         _resolution.Input.DropDownClosed += (_, _) => ScheduleAutomaticResize();
+        _monitorResolutions = UsesDualMonitor ? Enumerable.Range(0, 4).Select(index =>
+            new QuickResolutionField(_resolution.Presets, size => SelectMonitorResolution(index, size), null,
+                ReportError, monitorNumber: index + 1)).ToArray() : [];
+        if (UsesDualMonitor)
+        {
+            _monitorResolutionButton = new ToolbarButton("解像度", ToolbarIcon.ScreenResolution, _hint,
+                (sender, _) => ShowMonitorResolutionMenu(((ToolbarButton)sender!).CommandAnchor), opensMenu: true);
+            _hint.SetToolTip(_monitorResolutionButton, "画面ごとの解像度を表示・変更します。");
+            new RemoteClickMenuDismissal(_monitorResolutionMenu, _surface);
+        }
+        var resolutionField = UsesDualMonitor ? _monitorResolutions[0] : _resolution;
+        Control[] resolutionControls = _monitorResolutionButton is { } grouped ? [resolutionField.Input, grouped] : [resolutionField.Input];
         _audio = new QuickAudioControls(_surface, () => CurrentOptions,
             () => _view?.ListRemoteAudioAsync() ??
                   Task.FromException<RemoteAudioSnapshot>(new InvalidOperationException("接続先が切断されています。")),
@@ -202,10 +236,18 @@ internal sealed partial class SessionWindow : Form
         });
         _disconnectButton = new ToolbarButton("切断", ToolbarIcon.Disconnect, _hint, (_, _) => RequestDisconnect());
         _hideButton = new ToolbarButton("非表示", ToolbarIcon.Hide, _hint, (_, _) => HidePresentation());
-        _toolbar = new SessionToolRow([_dockGrip, _keyButton,
+        _toolbar = new SessionToolRow([resolutionField], [_dockGrip, _keyButton, _dualLayoutButton,
             _audio.Microphone, _audio.Speaker, _clipboardToggle, _clipboardSend, _clipboardReceive, _captureButton, _retry, _rollback],
-            [_resolution.Input, _fitWindowButton, _shrinkButton, _enlargeButton, _hideButton, _fullScreenButton, _exitFullScreenButton,
-                _disconnectButton, _settings]);
+            [.. resolutionControls, _fitWindowButton, _shrinkButton, _enlargeButton, _hideButton, _fullScreenDestinationButton,
+                _fullScreenButton, _exitFullScreenButton,
+                _disconnectButton, _settings],
+            [_fullScreenButton, _exitFullScreenButton, _disconnectButton, _settings],
+            [.. resolutionControls, _fullScreenDestinationButton, _dockGrip, _keyButton, _dualLayoutButton, _audio.Microphone, _audio.Speaker, _retry, _rollback,
+                _clipboardToggle, _fitWindowButton, _hideButton,
+                _clipboardSend, _clipboardReceive, _captureButton, _shrinkButton, _enlargeButton], _surface, _hint, ScheduleAutomaticResize);
+        _toolbar.SetAvailable(hideHost is not null, _dockGrip);
+        UpdateRemoteMonitorCommands();
+        _toolbar.SetAvailable(!UsesDualMonitor, _audio.Microphone, _audio.Speaker, _keyButton, _clipboardToggle);
         _detail.Margin = new Padding(10, 2, 10, 6);
         _layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent);
         _layout.Controls.Add(_toolbar, 0, 0);
@@ -213,11 +255,14 @@ internal sealed partial class SessionWindow : Form
         _layout.Controls.Add(_surface, 0, 2);
         _presentation.Controls.Add(_layout);
         _fullScreenBar = new FullScreenBar(_presentation, _toolbar, _profile.Name, ToggleFullScreen,
-            () => _takingScreenshot || _resolution.Input.DroppedDown || _audio.IsOpen || _keyMenu.Visible || connectionMenuOpen?.Invoke() == true,
+            () => _takingScreenshot || _resolution.Input.DroppedDown || _monitorResolutions.Any(field => field.Input.DroppedDown) ||
+                _toolbar.IsMenuOpen || _monitorResolutionMenu.Visible || _audio.IsOpen ||
+                _keyMenu.Visible || _dualLayoutMenu.Visible || connectionMenuOpen?.Invoke() == true,
             DragOutOfFullScreen, exitInToolbar: true, minimumToolbarWidth: () => _toolbar.MinimumVisibleWidth);
         _fullScreenBar.ReservedHeightChanged += height =>
         {
-            _layout.Padding = new Padding(0, height, 0, 0);
+            _layout.Padding = UsesDualMonitor ? Padding.Empty : new Padding(0, height, 0, 0);
+            _dualView?.SetOutputs(_fullScreenOutputs, height);
             LayoutDesktop();
         };
         Controls.Add(_presentation);
@@ -233,6 +278,7 @@ internal sealed partial class SessionWindow : Form
         {
             _selectClipboardTarget?.Invoke(this);
             _view?.Focus();
+            _dualView?.Focus();
         };
         _surface.DragEnter += AcceptFileDrop;
         _surface.DragOver += AcceptFileDrop;
@@ -260,8 +306,13 @@ internal sealed partial class SessionWindow : Form
         _surface.Focus();
     }
 
-    internal bool HasRemoteFocus(nint focusedWindow) => _view is { IsHandleCreated: true, Visible: true } view &&
-        NativeInput.IsFocusWithin(view.Handle, focusedWindow);
+    internal event Action? RemoteInputFocused;
+
+    internal bool HasRemoteFocus(nint focusedWindow)
+    {
+        Control? view = _view ?? (Control?)_dualView;
+        return view is { IsHandleCreated: true, Visible: true } && NativeInput.IsFocusWithin(view.Handle, focusedWindow);
+    }
 
     protected override void OnActivated(EventArgs e)
     {
@@ -282,18 +333,25 @@ internal sealed partial class SessionWindow : Form
         bool busy = status is "接続処理中" or "再接続の準備中" or "解像度を変更中" or "再生機器を切り替え中"
             or "自動再接続待ち" or "自動再接続中" or "再起動中";
         _settings.Enabled = !busy;
+        _fullScreenDestinationButton.Enabled = !busy;
         _disconnectButton.SetCommand(IsAutomaticReconnectPending ? StopReconnectCommand : "切断",
             IsAutomaticReconnectPending ? ToolbarIcon.StopReconnect : ToolbarIcon.Disconnect, _hint);
         UpdateWindowTools();
-        _resolution.Input.Enabled = !busy;
-        _audio.Sync(HasConnection && !busy);
+        _resolution.Input.Enabled = !busy && !UsesDualMonitor;
+        foreach (var field in _monitorResolutions)
+            field.Input.Enabled = !busy && HasConnection;
+        if (_monitorResolutionButton is not null)
+            _monitorResolutionButton.Enabled = !busy && HasConnection;
+        _audio.Sync(HasConnection && !busy && !UsesDualMonitor);
+        _dualLayoutButton.Enabled = UsesDualMonitor && HasConnection && !busy;
         _captureButton.Enabled = HasConnection && !_takingScreenshot;
         UpdateClipboardTools(busy);
-        _keyButton.Enabled = HasConnection && !busy;
+        _keyButton.Enabled = HasConnection && !busy && !UsesDualMonitor;
         if (!_keyButton.Enabled)
             _keyMenu.Close();
-        _retry.Visible = !HasConnection && !busy;
-        _rollback.Visible = _retry.Visible && _backup is not null && _backup != _request.Options;
+        bool canRetry = !HasConnection && !busy;
+        _toolbar.SetAvailable(canRetry, _retry);
+        _toolbar.SetAvailable(canRetry && _backup is not null && _backup != _request.Options, _rollback);
         ScheduleAutomaticResize();
         if (notify)
             _updated();
@@ -312,9 +370,16 @@ internal sealed partial class SessionWindow : Form
 
     private void ReleaseView()
     {
+        StopWebRtcShare();
         _fileDrop?.Close();
         _clipboardTimer.Stop();
         _textClipboard.Reset();
+        if (_dualView is { } dual)
+        {
+            _dualView = null;
+            _surface.Controls.Remove(dual);
+            dual.Dispose();
+        }
         if (_view is null)
             return;
         RdpView view = _view;
@@ -350,6 +415,7 @@ internal sealed partial class SessionWindow : Form
             Controls.Add(_presentation);
         _resizeTimer.Stop();
         _automaticResizeTimer.Stop();
+        StopWebRtcShare();
         try
         {
             _view?.Disconnect();
@@ -365,9 +431,14 @@ internal sealed partial class SessionWindow : Form
     {
         if (disposing)
         {
+            StopWebRtcShare();
             _resolution.Dispose();
+            foreach (var field in _monitorResolutions)
+                field.Dispose();
             _audio.Dispose();
             _keyMenu.Dispose();
+            _dualLayoutMenu.Dispose();
+            _monitorResolutionMenu.Dispose();
             _hint.Dispose();
             _fullScreenBar.Dispose();
             _resizeTimer.Dispose();
@@ -384,72 +455,7 @@ internal sealed partial class SessionWindow : Form
         ex is COMException or RuntimeBinderException or InvalidOperationException or InvalidDataException or
             ArgumentException or UnauthorizedAccessException;
 
-    private sealed record SettingsRequest(SessionOptions Options, bool SaveDefault, bool MatchWindow = false);
+    private sealed record SettingsRequest(SessionOptions Options, bool SaveDefault, bool MatchWindow = false,
+        EmbeddedMonitorLayout? MonitorLayout = null, string[]? FullScreenDestinations = null);
 
-    private sealed class SessionToolRow : TableLayoutPanel
-    {
-        private readonly SingleLineTools _left = new();
-        private readonly SingleLineTools _right = new();
-        private int MinimumLeftWidth => LogicalToDeviceUnits(65);
-        internal int MinimumVisibleWidth => _right.NaturalSize.Width + MinimumLeftWidth + Padding.Horizontal;
-
-        internal SessionToolRow(Control[] left, Control[] right)
-        {
-            Dock = DockStyle.Fill;
-            AutoSize = true;
-            ColumnCount = 2;
-            RowCount = 1;
-            Margin = Padding.Empty;
-            Padding = new Padding(8, 5, 4, 5);
-            ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0));
-            _left.Controls.AddRange(left);
-            _right.Controls.AddRange(right);
-            Controls.Add(_left, 0, 0);
-            Controls.Add(_right, 1, 0);
-        }
-
-        protected override void OnLayout(LayoutEventArgs e)
-        {
-            int rightWidth = RightWidth(ClientSize.Width);
-            if (ColumnStyles.Count == 2 && ColumnStyles[1].Width != rightWidth)
-                ColumnStyles[1].Width = rightWidth;
-            base.OnLayout(e);
-        }
-
-        private int RightWidth(int width) => Math.Min(_right.NaturalSize.Width,
-            Math.Max(0, width - Padding.Horizontal - MinimumLeftWidth));
-
-        public override Size GetPreferredSize(Size proposedSize)
-        {
-            Size left = _left.NaturalSize;
-            Size right = _right.NaturalSize;
-            int preferredWidth = left.Width + right.Width + Padding.Horizontal;
-            int width = proposedSize.Width > 0 ? proposedSize.Width : ClientSize.Width;
-            int leftHeight = left.Height + (width > 0 && width < preferredWidth ? SystemInformation.HorizontalScrollBarHeight : 0);
-            return new Size(width > 0 ? Math.Min(width, preferredWidth) : preferredWidth, Math.Max(leftHeight, right.Height) + Padding.Vertical);
-        }
-    }
-
-    private sealed class SingleLineTools : FlowLayoutPanel
-    {
-        internal Size NaturalSize => base.GetPreferredSize(Size.Empty);
-        internal SingleLineTools()
-        {
-            Dock = DockStyle.Fill;
-            AutoSize = true;
-            AutoScroll = true;
-            Margin = Padding.Empty;
-            WrapContents = false;
-        }
-
-        public override Size GetPreferredSize(Size proposedSize)
-        {
-            Size preferred = base.GetPreferredSize(Size.Empty);
-            int width = proposedSize.Width > 0 ? proposedSize.Width : ClientSize.Width;
-            return width > 0 && preferred.Width > width
-                ? new Size(width, preferred.Height + SystemInformation.HorizontalScrollBarHeight)
-                : preferred;
-        }
-    }
 }

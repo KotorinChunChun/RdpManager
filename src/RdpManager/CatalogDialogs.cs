@@ -5,7 +5,7 @@ namespace RdpManager;
 
 internal sealed class StorageInfoDialog : Form
 {
-    internal StorageInfoDialog(bool isTest, string path, int count, string result, Action? editGlobal = null)
+    internal StorageInfoDialog(bool isTest, string path, int count, string result, Action editGlobal)
     {
         Text = WindowTitle.Create("接続先データの設定");
         Font = Ui.Body;
@@ -22,8 +22,18 @@ internal sealed class StorageInfoDialog : Form
         var edition = Ui.Label(isTest ? $"検証版　登録 {count:N0} 件" : $"通常版　登録 {count:N0} 件");
         edition.Font = Ui.Bold;
         edition.Margin = new Padding(0, 0, 0, 10);
-        var folder = new TextBox { Text = path, ReadOnly = true, Dock = DockStyle.Fill,
-            AccessibleName = "接続先の保存先", Margin = new Padding(0, 3, 0, 9) };
+        var folder = new TextBox { Text = path, ReadOnly = true, Anchor = AnchorStyles.Left | AnchorStyles.Right,
+            AccessibleName = "接続先の保存先", Margin = new Padding(0, 0, 8, 0) };
+        var global = Ui.Button("アプリ共通設定", (_, _) => editGlobal());
+        global.Margin = Padding.Empty;
+        var storage = new TableLayoutPanel
+        {
+            ColumnCount = 2, RowCount = 1, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 9)
+        };
+        storage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        storage.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        storage.Controls.Add(folder, 0, 0);
+        storage.Controls.Add(global, 1, 0);
         var status = new Label { Text = result, Dock = DockStyle.Fill, AccessibleName = "保存結果の詳細" };
         var close = Ui.Button("閉じる", primary: true);
         close.DialogResult = DialogResult.OK;
@@ -31,15 +41,12 @@ internal sealed class StorageInfoDialog : Form
         restore.DialogResult = DialogResult.Retry;
         var backup = Ui.Button("バックアップを作成");
         backup.DialogResult = DialogResult.Yes;
-        var actions = Ui.Row(close, backup, restore);
-        if (editGlobal is not null)
-            actions.Controls.Add(Ui.Button("アプリ共通設定", (_, _) => editGlobal()));
         layout.Controls.Add(edition, 0, 0);
         layout.Controls.Add(Ui.Label("接続先の保存先"), 0, 1);
-        layout.Controls.Add(folder, 0, 2);
+        layout.Controls.Add(storage, 0, 2);
         layout.Controls.Add(Ui.Label("保存結果"), 0, 3);
         layout.Controls.Add(status, 0, 4);
-        layout.Controls.Add(actions, 0, 5);
+        layout.Controls.Add(Ui.Row(close, backup, restore), 0, 5);
         Controls.Add(layout);
         AcceptButton = close;
         CancelButton = close;
@@ -156,7 +163,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
         if (!TryReadBackground(out int? rgb))
             throw new InvalidDataException("余白色は一覧から選ぶか、#RRGGBB の形式で指定してください。");
         var settings = new GlobalPreferences((ClipboardMode)_clipboard.SelectedIndex, _fullScreen.Checked, _reconnect.Checked,
-            _confirmReconnect.Checked, _newConnectionOptions, rgb);
+            _confirmReconnect.Checked, _newConnectionOptions, rgb) { GroupDefaults = Settings.GroupDefaults };
         _store.Save(settings);
         Settings = settings;
     }
@@ -214,12 +221,13 @@ internal sealed class DataPathEditor : EditorForm
     private readonly TextBox _path = new();
     internal string SelectedPath { get; private set; } = "";
 
-    internal DataPathEditor(string title, string action, string initialPath, string? columns = null) : base(title, action)
+    internal DataPathEditor(string title, string action, string initialPath, string? columns = null, string hintLabel = "CSVの列")
+        : base(title, action)
     {
         _path.Text = initialPath;
         AddField("ファイルパス", _path);
         if (columns is not null)
-            AddField("CSVの列", new Label { Text = columns, AutoSize = true, MaximumSize = new Size(400, 0) });
+            AddField(hintLabel, new Label { Text = columns, AutoSize = true, MaximumSize = new Size(400, 0) });
     }
 
     protected override void ReadValues()

@@ -332,6 +332,13 @@ public sealed class RdpView : AxHost
     internal Task<string> RemoteClipboardSequenceAsync() => _remoteAudio.ClipboardAsync("TSEQ");
     internal Task<string> ReadRemoteClipboardAsync(string? after = null) => _remoteAudio.ClipboardAsync("TGET", after);
     internal Task<string> WriteRemoteClipboardAsync(string value) => _remoteAudio.ClipboardAsync("TSET", value);
+    internal Task<string> RemoteCompressionAsync(CompressionAction action)
+    {
+        if (!IsConnected || !RemoteAudioChannelRegistered)
+            throw new InvalidOperationException("RDPの接続状態を確認してください。");
+        return _remoteAudio.CompressionAsync(action);
+    }
+
     internal Task<byte[]> TransferFileAsync(string command, byte[]? data = null)
     {
         if (LocalClipboardIsDisabled())

@@ -1,0 +1,166 @@
+using System.Reflection;
+using RdpManager;
+using RdpManager.Core;
+using RdpManager.RemoteDesktop;
+using RdpManager.Windows;
+
+internal static partial class Program
+{
+    private static void VerifyMonitorResolutionTools()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var monitors = Enumerable.Range(0, 4).Select(index =>
+            new DesktopMonitor($"display-{index}", new Rectangle(index * 800, 0, 800, 600), index == 0, index + 1)).ToArray();
+        ResolutionPreset[] original = [new(800, 600), new(900, 700), new(1000, 800), new(1200, 900)];
+        var chosen = new ResolutionPreset(1024, 768);
+        var selection = new MonitorSelection(MonitorMode.EmbeddedDual, Displays: monitors.Select((monitor, index) =>
+            new MonitorDisplay(monitor.DeviceName, original[index])).ToArray());
+        var profile = new Profile { Name = "解像度検証", Host = "127.0.0.1", Monitors = selection };
+        var store = new ResolutionPresetStore();
+        store.SaveChoices(store.List(), [chosen], favoritesOnly: true);
+        using var window = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => false, () => { }, store)
+        {
+            MinimumSize = Size.Empty, ClientSize = new Size(1180, 500)
+        };
+        typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(window, true);
+        var layout = EmbeddedMonitorLayout.FromSession(selection, new Size(640, 480), null, monitors);
+        var view = new DualMonitorView(layout);
+        window.DesktopDropArea.Controls.Add(view);
+        typeof(SessionWindow).GetField("_dualView", flags)!.SetValue(window, view);
+        typeof(SessionWindow).GetProperty("HasConnection", flags)!.SetValue(window, true);
+        typeof(SessionWindow).GetMethod("UpdateDualDesktopSize", flags)!.Invoke(window, null);
+        typeof(SessionWindow).GetMethod("SetStatus", flags)!.Invoke(window, ["接続中", null, false]);
+        window.CreateControl();
+        window.Show();
+        window.PerformLayout();
+        var toolbar = ControlOf<SessionToolRow>(window);
+        var destination = ButtonNamed(toolbar, "画面構成・表示先");
+        Require(destination.Visible && destination.Enabled && toolbar.ClientRectangle.Contains(destination.Bounds),
+            "The fullscreen destination command did not appear in the toolbar.");
+        var folded = ButtonNamed(toolbar, "解像度");
+        Require(folded.Visible && folded.Enabled && toolbar.ClientRectangle.Contains(folded.Bounds) &&
+            toolbar.Controls.OfType<ResolutionComboBox>().All(combo => !combo.Visible),
+            "The wide multi-monitor toolbar must use one compact resolution button.");
+
+        var screenMenu = (ContextMenuStrip)typeof(SessionWindow).GetField("_monitorResolutionMenu", flags)!.GetValue(window)!;
+        folded.PerformClick();
+        Require(screenMenu.Visible && screenMenu.SourceControl == folded && screenMenu.Items.OfType<ToolStripMenuItem>()
+                .Select(item => item.Text).SequenceEqual(original.Select((size, index) => $"画面 {index + 1} の解像度（{size}）")),
+            "The compact menu did not present every current monitor resolution in order.");
+        Require(screenMenu.Items.OfType<ToolStripMenuItem>().All(item => Choices(item).Any(choice => choice.Text == chosen.ToString()) &&
+                Choices(item).All(choice => choice.Text != ResolutionComboBox.AutomaticChoice)),
+            "The compact menu did not preserve the favorite resolution choices.");
+        CancelChange(Choices((ToolStripMenuItem)screenMenu.Items[1]).Single(item => item.Text == chosen.ToString()).PerformClick,
+            "画面 2 の解像度　900 × 700 → 1024 × 768");
+        screenMenu.Close();
+        folded.PerformClick();
+        Require(screenMenu.Items[1].Text == "画面 2 の解像度（900 × 700）" && window.HasConnection,
+            "Cancelling the resolution change did not restore the live value.");
+        screenMenu.Close();
+        CancelChange(() => UseModal<FullScreenDestinationEditor>(destination.PerformClick, editor =>
+        {
+            ControlOf<NumericUpDown>(editor).Value = 2;
+            ((Button)editor.AcceptButton!).PerformClick();
+        }), "リモート画面の枚数　4枚 → 2枚");
+        Require(window.HasConnection && view.MonitorLayout.Monitors.Length == 4,
+            "Cancelling a monitor-count change interrupted the live configuration.");
+
+        window.ClientSize = new Size(245, 500);
+        var menu = (ContextMenuStrip)typeof(SessionToolRow).GetField("_menu", flags)!.GetValue(toolbar)!;
+        var more = ButtonNamed(toolbar, "その他");
+        Require(!folded.Visible && more.Visible, "The resolution button did not overflow at the smallest width.");
+        more.PerformClick();
+        menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "解像度").PerformClick();
+        Require(screenMenu.Visible && screenMenu.SourceControl == more && screenMenu.Items.Count == 4,
+            "The narrow toolbar did not preserve all resolutions at a visible anchor.");
+        var fourth = (ToolStripMenuItem)screenMenu.Items[3];
+        var option = Choices(fourth).Single(item => item.Text == chosen.ToString());
+        CancelChange(option.PerformClick, "画面 4 の解像度　1200 × 900 → 1024 × 768");
+        screenMenu.Close();
+
+        var updated = EmbeddedMonitorLayout.FromSession(selection, new Size(640, 480), [null, chosen, null, null], monitors);
+        Require(updated.Monitors.Select(m => new ResolutionPreset(m.Width, m.Height)).SequenceEqual([original[0], chosen, original[2], original[3]]) &&
+            selection.Displays![1].Resolution == original[1], "A single monitor override changed the other sizes or the saved profile.");
+        var virtualPair = EmbeddedMonitorLayout.FromSession(new(MonitorMode.EmbeddedDual), new Size(800, 600), [null, chosen], []);
+        Require(virtualPair.Monitors.SequenceEqual([new Rectangle(0, 0, 800, 600), new Rectangle(800, 0, 1024, 768)]),
+            "The virtual pair did not preserve independently selected sizes.");
+        using var single = new SessionWindow(profile with { Monitors = selection with { Displays = [selection.Displays![0]] } },
+            profile.Options, false, _ => { }, (_, _) => false, () => { }, store);
+        typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(single, true);
+        single.Show();
+        var singleToolbar = ControlOf<SessionToolRow>(single);
+        Require(singleToolbar.Controls.OfType<ResolutionComboBox>().Count(combo => combo.Visible) == 1 &&
+            !ButtonNamed(singleToolbar, "解像度").Visible,
+            "A single screen should retain its directly editable resolution field.");
+        Console.WriteLine("PASS Compact per-monitor resolution menu, narrow overflow, current values and reconnect cancellation");
+
+        static IEnumerable<ToolStripMenuItem> Choices(ToolStripMenuItem screen) => screen.DropDownItems.OfType<ToolStripMenuItem>()
+            .SelectMany(group => group.DropDownItems.OfType<ToolStripMenuItem>());
+
+        static void CancelChange(Action apply, string details) => UseModal<NoticeDialog>(apply, dialog =>
+        {
+            Require(dialog.AcceptButton is Button { Text: "再接続" } accept && dialog.ActiveControl == accept,
+                "The reconnect action was not the default and initially focused.");
+            Require(Children(dialog).OfType<Label>().Any(label => label.Text.Contains(details, StringComparison.Ordinal)),
+                "The reconnect prompt did not identify the intended screen and both resolutions.");
+            ((Button)dialog.CancelButton!).PerformClick();
+        });
+    }
+
+    private static void VerifyDisplayConfigurationEditor(MainForm owner)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var monitors = new[]
+        {
+            new DesktopMonitor("left", new Rectangle(-800, 0, 800, 1200), false, 1),
+            new DesktopMonitor("primary", new Rectangle(0, 0, 1920, 1080), true, 2),
+            new DesktopMonitor("right", new Rectangle(1920, 240, 1280, 720), false, 3)
+        };
+        var layout = EmbeddedMonitorLayout.Legacy(new Size(800, 600));
+        var resolution = new ResolutionPreset(1280, 720);
+        var presets = new ResolutionPresetStore();
+        presets.SaveChoices(presets.List(), [resolution], favoritesOnly: true);
+        using var editor = new FullScreenDestinationEditor(monitors, [monitors[0], monitors[2]], 0, layout,
+            new ResolutionPreset(800, 600), presets);
+        UseModal<FullScreenDestinationEditor>(() => editor.ShowDialog(owner), form =>
+        {
+            form.CreateControl();
+            form.PerformLayout();
+            var count = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "リモート画面の枚数");
+            var remote = ControlOf<Panel>(form, panel => panel.AccessibleName == "リモート画面の配置");
+            var local = ControlOf<Panel>(form, panel => panel.AccessibleName == "手元のモニター");
+            var sizes = ControlOf<ResolutionComboBox>(form);
+            var remoteBounds = remote.RectangleToScreen(remote.ClientRectangle);
+            var localBounds = local.RectangleToScreen(local.ClientRectangle);
+            Require(count.Value == 2 && count.Maximum == 4 && remote.Width >= 480 && local.Width >= 480 &&
+                remote.Height >= 130 && local.Height >= 160 && remoteBounds.Bottom < localBounds.Top,
+                "The two monitor diagrams are missing, too small or overlap.");
+            var left = ButtonNamed(remote, "画面 1");
+            var right = ButtonNamed(remote, "画面 2");
+            Require(left.Right <= right.Left && left.Width >= 90 && right.Width >= 90 &&
+                remote.ClientRectangle.Contains(left.Bounds) && remote.ClientRectangle.Contains(right.Bounds),
+                "The initial remote screen layout was not drawn in the diagram.");
+
+            count.Value = 4;
+            var fourth = ButtonNamed(remote, "画面 4");
+            Require(remote.Controls.Count == 4 && remote.ClientRectangle.Contains(fourth.Bounds) && fourth.Width >= 75,
+                "Adding two screens did not populate the diagram.");
+            fourth.PerformClick();
+            Require(sizes.AccessibleDescription == "画面 4 の解像度" && sizes.Items.Contains(resolution),
+                "Choosing a remote tile did not select its resolution control.");
+            sizes.SelectedItem = resolution;
+            typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", flags)!.Invoke(sizes, [EventArgs.Empty]);
+            ButtonNamed(local, "モニター 3").PerformClick();
+            Require(fourth.Text.Contains(resolution.ToString(), StringComparison.Ordinal) &&
+                ButtonNamed(local, "モニター 3").Text.Contains("画面 4", StringComparison.Ordinal),
+                "The draft resolution and local destination did not update the diagrams.");
+            ((Button)form.AcceptButton!).PerformClick();
+        });
+        var result = editor.LayoutResult ?? throw new InvalidOperationException("The editor did not return a remote layout.");
+        Require(editor.Result.SequenceEqual(["left", "right", "primary", "right"]) && result.Resolutions.Length == 4 &&
+            result.Resolutions[3] == resolution, "The dialog result lost a resolution or a monitor assignment.");
+        Require(result.WithResolutions([resolution]).Frame.Size == new Size(1280, 720),
+            "Reducing the display configuration to a single screen returned invalid geometry.");
+        Console.WriteLine("PASS Upper and lower diagrams, monitor count, per-screen resolution and four-way destination editing");
+    }
+}
