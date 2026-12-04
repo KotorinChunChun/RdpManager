@@ -210,11 +210,12 @@ internal sealed partial class SessionWindow : Form
         _resolution = new QuickResolutionField(resolutions ?? new ResolutionPresetStore(),
             SelectFixedResolution, () => SetAutomaticResolution(true),
             ReportError);
+        _resolution.GetViewport = () => _surface.ClientSize;
         _resolution.Input.Margin = new Padding(0, 0, 6, 0);
         _resolution.Input.DropDownClosed += (_, _) => ScheduleAutomaticResize();
         _monitorResolutions = UsesDualMonitor ? Enumerable.Range(0, 4).Select(index =>
             new QuickResolutionField(_resolution.Presets, size => SelectMonitorResolution(index, size), null,
-                ReportError, monitorNumber: index + 1)).ToArray() : [];
+                ReportError, monitorNumber: index + 1) { GetViewport = () => MonitorViewport(index) }).ToArray() : [];
         if (UsesDualMonitor)
         {
             _monitorResolutionButton = new ToolbarButton("解像度", ToolbarIcon.ScreenResolution, _hint,

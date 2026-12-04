@@ -63,12 +63,14 @@ public sealed class ResolutionPresetStore(string? path = null)
         new(1600, 1200),
         new(1920, 1080),
         new(1920, 1200),
+        new(2048, 1152),
         new(2560, 1440),
         new(2532, 1170),
         new(2560, 1080),
         new(2622, 1206),
         new(2880, 1800),
         new(3440, 1440),
+        new(3456, 1944),
         new(3840, 2160),
         new(5120, 2160)
     ]);

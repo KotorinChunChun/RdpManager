@@ -47,10 +47,10 @@ internal static partial class Program
         Require(screenMenu.Visible && screenMenu.SourceControl == folded && screenMenu.Items.OfType<ToolStripMenuItem>()
                 .Select(item => item.Text).SequenceEqual(original.Select((size, index) => $"画面 {index + 1} の解像度（{size}）")),
             "The compact menu did not present every current monitor resolution in order.");
-        Require(screenMenu.Items.OfType<ToolStripMenuItem>().All(item => Choices(item).Any(choice => choice.Text == chosen.ToString()) &&
+        Require(screenMenu.Items.OfType<ToolStripMenuItem>().All(item => Choices(item).Any(choice => choice.Text!.StartsWith(chosen.ToString(), StringComparison.Ordinal)) &&
                 Choices(item).All(choice => choice.Text != ResolutionComboBox.AutomaticChoice)),
             "The compact menu did not preserve the favorite resolution choices.");
-        CancelChange(Choices((ToolStripMenuItem)screenMenu.Items[1]).Single(item => item.Text == chosen.ToString()).PerformClick,
+        CancelChange(Choices((ToolStripMenuItem)screenMenu.Items[1]).Single(item => item.Text!.StartsWith(chosen.ToString(), StringComparison.Ordinal)).PerformClick,
             "画面 2 の解像度　900 × 700 → 1024 × 768");
         screenMenu.Close();
         folded.PerformClick();
@@ -74,7 +74,7 @@ internal static partial class Program
         Require(screenMenu.Visible && screenMenu.SourceControl == more && screenMenu.Items.Count == 4,
             "The narrow toolbar did not preserve all resolutions at a visible anchor.");
         var fourth = (ToolStripMenuItem)screenMenu.Items[3];
-        var option = Choices(fourth).Single(item => item.Text == chosen.ToString());
+        var option = Choices(fourth).Single(item => item.Text!.StartsWith(chosen.ToString(), StringComparison.Ordinal));
         CancelChange(option.PerformClick, "画面 4 の解像度　1200 × 900 → 1024 × 768");
         screenMenu.Close();
 

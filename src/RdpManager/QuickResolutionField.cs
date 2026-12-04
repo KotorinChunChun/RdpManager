@@ -11,6 +11,7 @@ internal sealed class QuickResolutionField : IDisposable
     private ResolutionPreset _current;
     private bool _automatic;
     internal ResolutionPresetStore Presets { get; }
+    internal Func<Size>? GetViewport { get; set; }
 
     internal ResolutionComboBox Input { get; } = new()
     {
@@ -35,7 +36,7 @@ internal sealed class QuickResolutionField : IDisposable
         Input.AccessibleDescription = instructions;
         _hint.SetToolTip(Input, instructions);
         RefreshChoices(reportFailure: false);
-        Input.DropDown += (_, _) => RefreshChoices();
+        Input.DropDown += (_, _) => { ReadViewport(); RefreshChoices(); };
         Input.SelectionChangeCommitted += (_, _) => ApplyChoice(Input.SelectedItem);
     }
 
@@ -47,8 +48,15 @@ internal sealed class QuickResolutionField : IDisposable
             _apply(choice);
     }
 
+    private void ReadViewport()
+    {
+        Input.CandidateViewport = GetViewport?.Invoke() ?? Size.Empty;
+        Input.DropDownWidth = Input.CandidateViewport.IsEmpty ? 230 : Input.LogicalToDeviceUnits(370);
+    }
+
     internal ToolStripMenuItem CreateMenuItem()
     {
+        ReadViewport();
         RefreshChoices();
         var item = new ToolStripMenuItem($"{Input.AccessibleName}（{Input.SelectedItem}）") { Enabled = Input.Enabled };
         Input.AddMenuChoices(item, ApplyChoice);

@@ -23,6 +23,7 @@ public sealed record SessionOptions(int Width, int Height, AudioChoice Microphon
     public AudioChoice? RemoteSpeaker { get; init; }
     public bool ShrinkToFit { get; init; } = true;
     public bool EnlargeToFit { get; init; }
+    public bool LockAspectRatio { get; init; } = true;
     public bool ShortcutsToRemote { get; init; } = true;
     public bool ReleaseFocusWithAltCtrl { get; init; } = true;
 

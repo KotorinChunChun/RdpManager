@@ -1950,6 +1950,9 @@ internal static partial class Program
             var width = ControlOf<NumericUpDown>(form, control => control.AccessibleName == "横幅");
             var height = ControlOf<NumericUpDown>(form, control => control.AccessibleName == "高さ");
             Require(!width.ReadOnly && !height.ReadOnly, "Settings no longer let the user enter arbitrary dimensions.");
+            var aspect = ControlOf<CheckBox>(form, check => check.Text == "縦横比を固定");
+            Require(aspect.Checked, "Aspect lock was not enabled for an existing profile.");
+            aspect.Checked = false;
             width.Value = custom.Width;
             height.Value = custom.Height;
             ControlOf<ComboBox>(form, control => control.AccessibleName == "マイク").SelectedIndex = 1;

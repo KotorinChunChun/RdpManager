@@ -5,7 +5,8 @@ namespace RdpManager.Core;
 
 public enum MonitorMode { Single, All, Selected, EmbeddedDual }
 
-public readonly record struct MonitorDisplay(string DeviceName, ResolutionPreset? Resolution = null);
+[method: JsonConstructor]
+public readonly record struct MonitorDisplay(string DeviceName, ResolutionPreset? Resolution = null, bool LockAspectRatio = true);
 
 public readonly record struct MonitorSelection(MonitorMode Mode, string? Ids = null, MonitorDisplay[]? Displays = null)
 {

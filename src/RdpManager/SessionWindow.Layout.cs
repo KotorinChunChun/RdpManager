@@ -316,6 +316,15 @@ internal sealed partial class SessionWindow
         LayoutDesktop();
     }
 
+    private Size MonitorViewport(int index)
+    {
+        var output = _fullScreenOutputs?.FirstOrDefault(item => item.Sources.Contains(index));
+        var size = output?.Bounds.Size ?? _surface.ClientSize;
+        if (output is not null && ReferenceEquals(output, _fullScreenOutputs?[0]))
+            size.Height = Math.Max(0, size.Height - _fullScreenBar.ReservedHeight);
+        return size;
+    }
+
     private void SetFullScreenRegion(Region? region)
     {
         var previous = Region;

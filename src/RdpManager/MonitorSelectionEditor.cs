@@ -16,6 +16,7 @@ internal sealed class MonitorSelectionEditor : EditorForm
     private readonly Panel _resolutions = new() { AutoScroll = true, Height = 128 };
     private readonly Dictionary<string, CheckBox> _tiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ComboBox> _inputs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, AspectResolutionFields> _sizes = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _selected = new(StringComparer.OrdinalIgnoreCase);
     private readonly ToolTip _hints = new();
     private bool _updating;
@@ -83,15 +84,28 @@ internal sealed class MonitorSelectionEditor : EditorForm
             var input = new ComboBox { Width = 215, AccessibleName = $"{monitor.Caption}の解像度" };
             input.Items.Add(NativeResolution);
             input.Items.AddRange(candidates.Select(preset => (object)preset.ToString()).ToArray());
-            ResolutionPreset? current = selection.Displays?.FirstOrDefault(item =>
-                StringComparer.OrdinalIgnoreCase.Equals(item.DeviceName, monitor.DeviceName)).Resolution;
-            input.Text = current?.ToString() ?? NativeResolution;
+            MonitorDisplay? savedDisplay = selection.Displays?.Where(item =>
+                StringComparer.OrdinalIgnoreCase.Equals(item.DeviceName, monitor.DeviceName)).Cast<MonitorDisplay?>().FirstOrDefault();
+            var size = new AspectResolutionFields(savedDisplay?.Resolution ?? new(monitor.Bounds.Width, monitor.Bounds.Height),
+                savedDisplay?.LockAspectRatio ?? true);
+            input.Text = savedDisplay?.Resolution?.ToString() ?? NativeResolution;
+            _sizes.Add(monitor.DeviceName, size);
+            input.TextChanged += (_, _) =>
+            {
+                if (input.Text == NativeResolution)
+                    size.SetPreset(new(monitor.Bounds.Width, monitor.Bounds.Height));
+                else if (ResolutionPreset.TryParse(input.Text, out var preset) && preset.IsValid && preset != size.Size)
+                    size.SetPreset(preset);
+            };
+            size.Changed += () => input.Text = size.Size.ToString();
             _inputs.Add(monitor.DeviceName, input);
-            var row = new Panel { Height = 32, Width = 440, Tag = monitor.DeviceName };
+            var row = new Panel { Height = 59, Width = 470, Tag = monitor.DeviceName };
             var label = Ui.Label($"{caption}  {monitor.Bounds.Width} × {monitor.Bounds.Height}");
             label.Location = new Point(1, 4);
             input.Location = new Point(215, 1);
-            row.Controls.AddRange([label, input]);
+            var dimensions = Ui.Row(size.Width, Ui.Label("×"), size.Height, size.Lock);
+            dimensions.Location = new Point(0, 27);
+            row.Controls.AddRange([label, input, dimensions]);
             _resolutions.Controls.Add(row);
         }
 
@@ -169,7 +183,7 @@ internal sealed class MonitorSelectionEditor : EditorForm
         if (!Embedded && !DesktopMonitorMap.IsContiguous(chosen))
             throw new InvalidDataException("標準RDPでは隣り合うモニターを選んでください。");
         var displays = chosen.Select(monitor => new MonitorDisplay(monitor.DeviceName,
-            Embedded ? ReadResolution(monitor) : null)).ToArray();
+            Embedded ? ReadResolution(monitor) : null, !Embedded || _sizes[monitor.DeviceName].Lock.Checked)).ToArray();
         if (Embedded) _ = EmbeddedMonitorLayout.FromSelection(displays, _monitors);
         Result = new(Embedded ? MonitorMode.EmbeddedDual : MonitorMode.Selected, Displays: displays);
     }

@@ -11,6 +11,19 @@ internal sealed class ResolutionComboBox : ComboBox
     private readonly PopupList _popup;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal string SelectionPrefix { get; set; } = "";
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Size CandidateViewport { get; set; }
+
+    internal static string DescribeFit(ResolutionPreset size, Size viewport)
+    {
+        if (viewport.Width <= 0 || viewport.Height <= 0) return "";
+        int width = Math.Max(0, size.Width - viewport.Width);
+        int height = Math.Max(0, size.Height - viewport.Height);
+        return width == 0 && height == 0 ? "1:1で収まる" : $"不足 横{width}px・縦{height}px";
+    }
+
+    private string CandidateDetails(ResolutionPreset size) => string.Join("　",
+        new[] { PhoneLabel(size), DescribeFit(size, CandidateViewport) }.Where(value => value.Length > 0));
 
     internal ResolutionComboBox()
     {
@@ -68,7 +81,7 @@ internal sealed class ResolutionComboBox : ComboBox
                 menu.DropDownItems.Add(group);
             }
             object choice = Items[index]!;
-            string suffix = choice is ResolutionPreset size ? PhoneLabel(size) : "";
+            string suffix = choice is ResolutionPreset size ? CandidateDetails(size) : "";
             string name = suffix.Length == 0 ? choice.ToString()! : $"{choice}　{suffix}";
             var entry = new ToolStripMenuItem(name) { Checked = Equals(choice, SelectedItem) };
             entry.Click += (_, _) => apply(choice);
@@ -98,7 +111,7 @@ internal sealed class ResolutionComboBox : ComboBox
         string caption = AutomaticChoice;
         if (Items[e.Index] is ResolutionPreset size)
         {
-            string label = list ? PhoneLabel(size) : "";
+            string label = list ? CandidateDetails(size) : "";
             caption = label.Length == 0 ? size.ToString() : $"{size}　{label}";
         }
         else if (list)

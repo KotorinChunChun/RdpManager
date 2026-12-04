@@ -160,6 +160,9 @@ internal sealed class ProfileEditor : EditorForm
                 _refreshPasswordStatus?.Invoke();
             }
         };
+        AddField("", _options.AspectLock);
+        if (resolutions is not null)
+            AddField("解像度の候補", _options.CreatePresetPicker(resolutions));
         AddField("使用するモニター", monitors);
         AddField("表示", Ui.Row(_shrink, _enlarge));
         AddField("マイク", _options.Input);
@@ -349,8 +352,12 @@ internal sealed class SessionOptionsEditor : EditorForm
         _fields = new OptionsFields(options, loadRemoteOutput);
         AddField("変更する接続", new Label { Text = target, AutoSize = true, MaximumSize = new Size(430, 0) });
         AddField(embeddedMonitor ? "各画面の解像度" : "解像度", _fields.SizeInput);
+        AddField("", _fields.AspectLock);
         if (_resolutions is not null)
+        {
+            AddField("解像度の候補", _fields.CreatePresetPicker(_resolutions));
             AddField("", _addResolution);
+        }
         if (!embeddedMonitor)
         {
             AddField("マイク", _fields.Input);
@@ -390,7 +397,7 @@ internal sealed class SessionOptionsEditor : EditorForm
             _fields.CheckAvailable();
         SessionOptions options = _fields.Read();
         if (_embeddedMonitor)
-            options = Result with { Width = options.Width, Height = options.Height };
+            options = Result with { Width = options.Width, Height = options.Height, LockAspectRatio = options.LockAspectRatio };
         if (_addResolution.Checked)
             _resolutions?.Add(new ResolutionPreset(options.Width, options.Height));
         Result = options;
@@ -442,9 +449,9 @@ internal sealed class AccountEditor : EditorForm
 internal sealed class OptionsFields
 {
     private readonly SessionOptions _original;
-    private readonly NumericUpDown _width;
-    private readonly NumericUpDown _height;
+    private readonly AspectResolutionFields _size;
     internal Control SizeInput { get; }
+    internal CheckBox AspectLock => _size.Lock;
     internal ComboBox Input { get; }
     internal ComboBox Output { get; }
     internal RemoteOutputField RemoteOutput { get; }
@@ -452,9 +459,8 @@ internal sealed class OptionsFields
     internal OptionsFields(SessionOptions options, Func<Task<RemoteAudioSnapshot>>? loadRemoteOutput = null)
     {
         _original = options;
-        _width = Dimension(options.Width, "横幅");
-        _height = Dimension(options.Height, "高さ");
-        SizeInput = Ui.Row(_width, Ui.Label("×"), _height);
+        _size = new AspectResolutionFields(new(options.Width, options.Height), options.LockAspectRatio);
+        SizeInput = Ui.Row(_size.Width, Ui.Label("×"), _size.Height);
         Input = DeviceList(capture: true, options.Microphone);
         Output = DeviceList(capture: false, options.Speaker);
         RemoteOutput = new RemoteOutputField(options.RemoteSpeaker, loadRemoteOutput);
@@ -466,8 +472,9 @@ internal sealed class OptionsFields
 
     internal SessionOptions Read() => _original with
     {
-        Width = (int)_width.Value,
-        Height = (int)_height.Value,
+        Width = _size.Size.Width,
+        Height = _size.Size.Height,
+        LockAspectRatio = AspectLock.Checked,
         Microphone = ((DeviceItem)Input.SelectedItem!).Choice,
         Speaker = ((DeviceItem)Output.SelectedItem!).Choice,
         RemoteSpeaker = IsRemotePlayback ? RemoteOutput.Selected : null
@@ -506,12 +513,19 @@ internal sealed class OptionsFields
         }
     }
 
-    private static NumericUpDown Dimension(int value, string label) => new()
+    internal ComboBox CreatePresetPicker(ResolutionPresetStore store)
     {
-        Minimum = SessionOptions.MinDimension, Maximum = SessionOptions.MaxDimension,
-        Value = Math.Clamp(value, SessionOptions.MinDimension, SessionOptions.MaxDimension),
-        Width = 99, AccessibleName = label
-    };
+        var picker = new ResolutionComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DropDownWidth = 260 };
+        try { picker.SetChoices(store.ListForSelection()); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        { picker.SetChoices(ResolutionPresetStore.DefaultSizes); }
+        picker.SelectionChangeCommitted += (_, _) =>
+        {
+            if (picker.SelectedItem is ResolutionPreset preset)
+                _size.SetPreset(preset);
+        };
+        return picker;
+    }
 
     private static ComboBox DeviceList(bool capture, AudioChoice current)
     {

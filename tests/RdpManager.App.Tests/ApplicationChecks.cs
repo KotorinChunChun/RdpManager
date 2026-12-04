@@ -67,6 +67,7 @@ internal static partial class Program
             new("failure-notice", () => VerifyFailureNoticeTimeout(directory), "Failure notice expires, renews for new errors and can be dismissed manually"),
             new("global-settings-error", () => VerifyGlobalSettingsLoadFailure(directory), "Global settings reports its file and error"),
             new("resolution-presets", () => VerifyResolutionPresetEditing(directory)),
+            new("resolution-aspect-fit", VerifyResolutionAspectAndFit),
             new("bulk-profile", () => VerifyBulkProfileEditor(directory)),
             new("duplicate-profile", () => VerifyDuplicateProfile(Catalog(), store), "Duplicate preserves settings and assigns a new identity without connection history"),
             new("profile-clipboard", () => VerifyProfileClipboard(directory), "Catalog clipboard shortcuts and menus preserve settings, identity and history"),
