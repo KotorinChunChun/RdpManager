@@ -46,6 +46,10 @@ internal sealed class DualMonitorView : Control
 
     internal EmbeddedMonitorLayout MonitorLayout => _monitors;
     internal Size DisplayedSize => Source.Size;
+    internal bool HasRecordingFrame => _hasFrame;
+    internal bool CanRecordRemoteAudio { get; private set; }
+    internal event Action<byte[]>? RecordingAudio;
+    internal void EnableRecordingAudio(bool enabled) => Send('A', 0, down: enabled);
 
     internal void SetLayout(DualMonitorLayout layout) => SelectMonitor((int)layout - 1);
 
@@ -76,6 +80,30 @@ internal sealed class DualMonitorView : Control
     }
 
     internal Bitmap CopyDisplayedFrame() => _frame.Clone(Source, PixelFormat.Format32bppRgb);
+
+    internal Bitmap CopyRecordingFrame(int screen, bool pointer) =>
+        CopyRecordingFrame(screen, pointer && Focused ? RecordingPointer(PointToClient(Cursor.Position)) : null);
+
+    internal Bitmap CopyRecordingFrame(int screen, Point? pointer)
+    {
+        Rectangle source = _monitors.Source(screen);
+        Bitmap image = _frame.Clone(source, PixelFormat.Format32bppRgb);
+        if (pointer is Point point && source.Contains(point))
+        {
+            using Graphics graphics = Graphics.FromImage(image);
+            Cursors.Default.Draw(graphics, new Rectangle(point.X - source.X, point.Y - source.Y, 32, 32));
+        }
+        return image;
+    }
+
+    internal Point? RecordingPointer(Point local)
+    {
+        foreach (var (remote, target, clip) in Projections())
+            if (target.Contains(local) && clip.Contains(local))
+                return new Point(remote.X + (local.X - target.X) * remote.Width / target.Width,
+                    remote.Y + (local.Y - target.Y) * remote.Height / target.Height);
+        return null;
+    }
 
     internal static string Executable => Path.Combine(AppContext.BaseDirectory, "RdpManager.DualMonitor.exe");
 
@@ -145,6 +173,7 @@ internal sealed class DualMonitorView : Control
         int stride = _frame.Width * 4;
         var image = new byte[stride * _frame.Height];
         var code = new byte[1];
+        var audioHeader = new byte[4];
         using var firstFrameTimeout = CancellationTokenSource.CreateLinkedTokenSource(stopped);
         firstFrameTimeout.CancelAfter(TimeSpan.FromSeconds(40));
         try
@@ -168,6 +197,19 @@ internal sealed class DualMonitorView : Control
                             connected();
                         }
                         Invalidate();
+                        break;
+                    case (byte)'C':
+                        await pipe.ReadExactlyAsync(code, read);
+                        CanRecordRemoteAudio = code[0] == 1;
+                        break;
+                    case (byte)'A':
+                        await pipe.ReadExactlyAsync(audioHeader, read);
+                        int length = BinaryPrimitives.ReadInt32LittleEndian(audioHeader);
+                        if (length is <= 0 or > 262144 || length % 4 != 0)
+                            return new(2055, 0, "RDP再生音のパケット長が無効です。");
+                        var audio = new byte[length];
+                        await pipe.ReadExactlyAsync(audio, read);
+                        RecordingAudio?.Invoke(audio);
                         break;
                     case (byte)'D':
                         return new(2, 0, null);

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::{self, BufWriter, Read, Write};
 use std::sync::{
     Arc,
@@ -5,6 +6,7 @@ use std::sync::{
 };
 
 use anyhow::ensure;
+use ironrdp_cfg::PropertySetExt as _;
 use ironrdp_client::{
     config::{ConfigBuilder, Destination},
     output_channel::output_channel,
@@ -13,8 +15,68 @@ use ironrdp_client::{
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
 use ironrdp_pdu::gcc::{ClientMonitorData, Monitor, MonitorFlags};
 use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
+use ironrdp_rdpsnd::{
+    client::{Rdpsnd, RdpsndClientHandler},
+    pdu::{AudioFormat, AudioFormatFlags, PitchPdu, VolumePdu, WaveFormat},
+};
 use sha2::{Digest, Sha256};
+use tokio::sync::mpsc;
 use zeroize::Zeroizing;
+
+#[derive(Debug)]
+enum AudioEvent {
+    Ready(bool),
+    Wave(Vec<u8>),
+}
+
+#[derive(Debug)]
+struct RecordingAudio {
+    active: Arc<AtomicBool>,
+    events: mpsc::Sender<AudioEvent>,
+}
+
+const RECORDING_PCM: AudioFormat = AudioFormat {
+    format: WaveFormat::PCM,
+    n_channels: 2,
+    n_samples_per_sec: 48_000,
+    n_avg_bytes_per_sec: 192_000,
+    n_block_align: 4,
+    bits_per_sample: 16,
+    data: None,
+};
+
+impl RdpsndClientHandler for RecordingAudio {
+    fn get_flags(&self) -> AudioFormatFlags {
+        AudioFormatFlags::ALIVE
+    }
+    fn get_formats(&self) -> &[AudioFormat] {
+        std::slice::from_ref(&RECORDING_PCM)
+    }
+
+    fn choose_formats(&self, offered: &[AudioFormat]) -> Vec<AudioFormat> {
+        let supported = offered
+            .iter()
+            .any(|format| RECORDING_PCM.matches_for_negotiation(format));
+        let _ = self.events.try_send(AudioEvent::Ready(supported));
+        if supported {
+            self.get_formats().to_vec()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn wave(&mut self, _format: &AudioFormat, _ts: u32, data: Cow<'_, [u8]>) {
+        if self.active.load(Ordering::Relaxed) && data.len() <= 262_144 && data.len() % 4 == 0 {
+            let _ = self.events.try_send(AudioEvent::Wave(data.into_owned()));
+        }
+    }
+
+    fn set_volume(&mut self, _volume: VolumePdu) {}
+    fn set_pitch(&mut self, _pitch: PitchPdu) {}
+    fn close(&mut self) {
+        let _ = self.events.try_send(AudioEvent::Ready(false));
+    }
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -50,7 +112,13 @@ async fn connect() -> anyhow::Result<()> {
     let certificate_mismatch = Arc::new(AtomicBool::new(false));
     let pin_rejected = certificate_mismatch.clone();
     let (domain, user) = account.split_once('\\').unwrap_or(("", account.as_str()));
+    let audio_active = Arc::new(AtomicBool::new(false));
+    let channel_active = audio_active.clone();
+    let (audio_sender, mut audio_events) = mpsc::channel(32);
+    let mut properties = ironrdp_propertyset::PropertySet::new();
+    properties.set_audio_mode(ironrdp_cfg::AudioMode::RedirectToClient);
     let mut config = ConfigBuilder::new()
+        .with_property_set(&properties)?
         .with_destination(Destination::new(address)?)
         .with_username(user)
         .with_password(std::mem::take(&mut *password))
@@ -62,6 +130,14 @@ async fn connect() -> anyhow::Result<()> {
         .with_credssp(true)
         .with_desktop_width(width)
         .with_desktop_height(height)
+        .with_pointer_software_rendering(false)
+        .with_rdpdr(true)
+        .with_static_channel(move |_| {
+            Some(Rdpsnd::new(Box::new(RecordingAudio {
+                active: channel_active.clone(),
+                events: audio_sender.clone(),
+            })))
+        })
         .with_certificate_validation_callback(Arc::new(move |der, _, _| {
             let accepted = pin.as_slice() == &Sha256::digest(der)[..];
             pin_rejected.store(!accepted, Ordering::Relaxed);
@@ -79,11 +155,31 @@ async fn connect() -> anyhow::Result<()> {
     let (output, mut events) = output_channel(8);
     let client = RdpClient::new(config.build()?, output);
     let input = client.input_sender();
-    std::thread::spawn(move || pump_input(&input, width, height));
+    std::thread::spawn(move || pump_input(&input, width, height, &audio_active));
     let task = tokio::task::spawn_local(client.run());
     let mut pipe = BufWriter::new(io::stdout().lock());
     let mut layout_confirmed = !multiple_monitors;
-    while let Some(event) = events.recv().await {
+    loop {
+        let event = tokio::select! {
+            audio = audio_events.recv(), if !audio_events.is_closed() => {
+                if let Some(audio) = audio {
+                    match audio {
+                        AudioEvent::Ready(ready) => pipe.write_all(&[b'C', u8::from(ready)])?,
+                        AudioEvent::Wave(data) => {
+                            pipe.write_all(b"A")?;
+                            pipe.write_all(&(data.len() as u32).to_le_bytes())?;
+                            pipe.write_all(&data)?;
+                        }
+                    }
+                    pipe.flush()?;
+                }
+                continue;
+            }
+            event = events.recv() => event,
+        };
+        let Some(event) = event else {
+            break;
+        };
         match event {
             RdpOutputEvent::MonitorLayout(monitors) if multiple_monitors => {
                 if monitors.len() != layout.len()
@@ -214,7 +310,7 @@ fn parse_layout(args: &[String]) -> anyhow::Result<(Vec<Monitor>, u16, u16)> {
     Ok((monitors, width as u16, height as u16))
 }
 
-fn pump_input(input: &RdpInputSender, width: u16, height: u16) {
+fn pump_input(input: &RdpInputSender, width: u16, height: u16, audio: &AtomicBool) {
     let mut reader = io::stdin().lock();
     let mut state = Database::new();
     let mut message = [0; 7];
@@ -227,6 +323,10 @@ fn pump_input(input: &RdpInputSender, width: u16, height: u16) {
             y: y.min(height - 1),
         };
         let events = match kind {
+            b'A' => {
+                audio.store(down != 0, Ordering::Relaxed);
+                continue;
+            }
             b'R' => state.release_all(),
             b'M' => state.apply([Operation::MouseMove(position)]),
             b'B' => {

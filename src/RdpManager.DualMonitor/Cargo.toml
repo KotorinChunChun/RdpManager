@@ -7,9 +7,12 @@ publish = false
 [dependencies]
 anyhow = "1"
 bytemuck = "1"
-ironrdp-client = { path = "../ironrdp-client", features = ["rustls"] }
+ironrdp-client = { path = "../ironrdp-client", features = ["rustls", "rdpdr"] }
+ironrdp-cfg = { path = "../ironrdp-cfg" }
+ironrdp-propertyset = { path = "../ironrdp-propertyset" }
+ironrdp-rdpsnd = { path = "../ironrdp-rdpsnd" }
 ironrdp-input = { path = "../ironrdp-input" }
 ironrdp-pdu = { path = "../ironrdp-pdu" }
 sha2 = "0.11"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync"] }
 zeroize = "1"

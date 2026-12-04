@@ -10,7 +10,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $run = 'screen-regression-' + [Guid]::NewGuid().ToString('N')
 $output = Join-Path $root ".scratch/$run"
-$logs = Join-Path $root "dev/history/v0.1.4/logs/$run"
+$product = Join-Path $root 'src/RdpManager/RdpManager.csproj'
+$version = ([xml](Get-Content -Raw -LiteralPath $product)).Project.PropertyGroup.Version
+$logs = Join-Path $root "dev/history/v$version/logs/$run"
 New-Item -ItemType Directory -Path $output, $logs | Out-Null
 Write-Host "ログ保存先 $logs"
 

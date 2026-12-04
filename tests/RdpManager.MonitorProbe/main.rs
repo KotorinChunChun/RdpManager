@@ -10,12 +10,18 @@ use ironrdp_client::rdp::{RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEve
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation};
 use ironrdp_pdu::gcc::{ClientMonitorData, Monitor, MonitorFlags};
 use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
+use ironrdp_rdpsnd::{
+    pdu::{AudioFormat, WaveFormat},
+    server::{NegotiatedFormat, RdpsndError, RdpsndServerHandler},
+};
 use ironrdp_server::{
     BitmapUpdate, ConnectionHandler, ConnectionInfo, DesktopSize, DisplayContext, DisplayUpdate,
     KeyboardEvent, MouseEvent, PixelFormat, RdpServer, RdpServerDisplay, RdpServerDisplayUpdates,
-    RdpServerInputHandler, ServerResult,
+    RdpServerInputHandler, RdpsndServerMessage, ServerEvent, ServerEventSender, ServerResult,
+    SoundServerFactory,
 };
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_rustls::rustls::{self, pki_types::PrivatePkcs8KeyDer};
@@ -25,6 +31,87 @@ const HEIGHT: u16 = 600;
 const WIDTH: u16 = MONITOR_WIDTH * 2;
 const LEFT: [u8; 4] = [0x70, 0x68, 0x14, 0];
 const RIGHT: [u8; 4] = [0x7b, 0x36, 0x92, 0];
+
+#[derive(Debug, Default)]
+struct FixtureSound(Option<mpsc::UnboundedSender<ServerEvent>>);
+
+impl ServerEventSender for FixtureSound {
+    fn set_sender(&mut self, sender: mpsc::UnboundedSender<ServerEvent>) {
+        self.0 = Some(sender);
+    }
+}
+
+impl SoundServerFactory for FixtureSound {
+    fn build_backend(&self) -> Box<dyn RdpsndServerHandler> {
+        Box::new(FixtureSoundStream {
+            sender: self.0.clone().unwrap(),
+            task: None,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct FixtureSoundStream {
+    sender: mpsc::UnboundedSender<ServerEvent>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+const TEST_PCM: AudioFormat = AudioFormat {
+    format: WaveFormat::PCM,
+    n_channels: 2,
+    n_samples_per_sec: 48_000,
+    n_avg_bytes_per_sec: 192_000,
+    n_block_align: 4,
+    bits_per_sample: 16,
+    data: None,
+};
+
+impl RdpsndServerHandler for FixtureSoundStream {
+    fn get_formats(&self) -> &[AudioFormat] {
+        std::slice::from_ref(&TEST_PCM)
+    }
+
+    fn choose_format<'a>(
+        &mut self,
+        formats: &'a [NegotiatedFormat],
+    ) -> Option<&'a NegotiatedFormat> {
+        formats.first()
+    }
+
+    fn start(&mut self, _format: &NegotiatedFormat) -> Result<(), Box<dyn RdpsndError>> {
+        let sender = self.sender.clone();
+        self.task = Some(tokio::spawn(async move {
+            let mut timer = tokio::time::interval(Duration::from_millis(50));
+            let mut time = 0;
+            while !sender.is_closed() {
+                timer.tick().await;
+                let samples = [0x34, 0x12, 0x78, 0x56].repeat(2400);
+                if sender
+                    .send(ServerEvent::Rdpsnd(RdpsndServerMessage::Wave(
+                        samples, time,
+                    )))
+                    .is_err()
+                {
+                    break;
+                }
+                time = time.wrapping_add(50);
+            }
+        }));
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+impl Drop for FixtureSoundStream {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
 
 fn monitor_layout() -> Vec<Monitor> {
     [0, MONITOR_WIDTH]
@@ -170,10 +257,18 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
-    let fixture_only = matches!(
-        mode,
-        Some("--serve" | "--serve-mixed" | "--serve-single" | "--serve-four")
-    );
+    let recover = mode == Some("--serve-recover");
+    let fixture_only = recover
+        || matches!(
+            mode,
+            Some(
+                "--serve"
+                    | "--serve-mixed"
+                    | "--serve-mixed-audio"
+                    | "--serve-single"
+                    | "--serve-four"
+            )
+        );
     let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])?;
     let certificate = identity.cert.der().clone();
     let key = PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
@@ -190,7 +285,7 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
     let connections = Arc::new(AtomicU32::new(0));
     let mut layout = monitor_layout();
     match mode {
-        Some("--serve-mixed") => {
+        Some("--serve-mixed" | "--serve-mixed-audio") => {
             layout[1] = Monitor {
                 left: -640,
                 top: 0,
@@ -225,6 +320,11 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
         .with_input_handler(fixture())
         .with_display_handler(FixtureDisplay(layout.clone()))
         .with_connection_handler(Some(Box::new(fixture())))
+        .with_sound_factory(if mode == Some("--serve-mixed-audio") {
+            Some(Box::new(FixtureSound::default()))
+        } else {
+            None
+        })
         .build();
     if fixture_only {
         server.set_credentials(Some(ironrdp_server::Credentials {
@@ -235,8 +335,22 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
     }
     let mut server_task = tokio::task::spawn_local(async move {
         let (stream, _) = listener.accept().await?;
-        drop(listener); // This fixture serves exactly one connection.
-        server.run_connection(stream).await?;
+        if recover {
+            let cut = tokio::task::spawn_blocking(|| {
+                let mut command = String::new();
+                io::stdin().read_line(&mut command).map(|_| command)
+            });
+            tokio::select! {
+                result = server.run_connection(stream) => { result?; }
+                command = cut => { ensure!(command??.trim() == "cut", "Unexpected fixture control"); }
+            }
+            let (next, _) = listener.accept().await?;
+            drop(listener);
+            server.run_connection(next).await?;
+        } else {
+            drop(listener);
+            server.run_connection(stream).await?;
+        }
         Ok::<_, anyhow::Error>(())
     });
     if fixture_only {

@@ -23,6 +23,8 @@ internal static partial class Program
             return WebRtcTests.RunCatalogPreview();
         if (args is ["--monitor-probe" or "--monitor-probe-check", var probe])
             return MonitorProbeForm.Run(probe, args[0] == "--monitor-probe-check");
+        if (args is ["--live-embedded-recovery", var embeddedHost])
+            return LiveEmbedded015Test.Run(embeddedHost);
         if (args is ["--embedded-monitor-check", var server])
             return DualMonitorTest.Run(server);
         if (args is ["--system-monitor-map"])
@@ -2014,7 +2016,7 @@ internal static partial class Program
             int choice = remote.FindStringExact(second.Name);
             Require(choice >= 0, "A remote endpoint did not appear.");
             remote.SelectedIndex = choice;
-            ControlOf<CheckBox>(form).Checked = true;
+            ControlOf<CheckBox>(form, check => check.Text.Contains("次回", StringComparison.Ordinal)).Checked = true;
             ButtonNamed(form, "適用").PerformClick();
         });
         Require(editor.DialogResult == DialogResult.OK && editor.SaveDefault &&

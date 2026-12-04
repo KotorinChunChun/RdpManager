@@ -2,9 +2,11 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Win32;
 using RdpManager;
 using RdpManager.Core;
 using RdpManager.RemoteDesktop;
+using RdpManager.Recording;
 using RdpManager.Windows;
 
 internal static class DualMonitorTest
@@ -124,6 +126,7 @@ internal static class DualMonitorTest
                 await CheckMonitorCountTransportAsync(form, serverExecutable, 4);
                 await CheckPasswordSaveAsync(serverExecutable, correctPassword: true);
                 await CheckPasswordSaveAsync(serverExecutable, correctPassword: false);
+                await CheckAutomaticRecoveryAsync(serverExecutable);
                 result = 0;
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); }
@@ -250,11 +253,21 @@ internal static class DualMonitorTest
             var view = (DualMonitorView)typeof(SessionWindow).GetField("_dualView", flags)!.GetValue(session)!;
             VerifyWindowedScaling(session, view);
             Ensure(session.HasConnection && !connection.IsCompleted, "Switching the toolbar scaling mode reconnected the session.");
+            using var recordingFolder = new TemporaryRecordingFolder();
+            string savedRecording = session.StartRecording(new RecordingOptions(recordingFolder.Path, RecordingFormat.Apng, 5, false));
+            session.Hide();
+            await Task.Delay(250, deadline.Token);
             fixture.Kill();
             await connection.WaitAsync(deadline.Token);
             Ensure(!session.IsDisposed && session.IsAutomaticReconnectPending && session.Status == "自動再接続待ち",
                 "An unexpected loss of the embedded transport closed the session instead of scheduling a retry.");
             session.DisconnectAndClose();
+            foreach (var file in Directory.GetFiles(savedRecording, "*.apng"))
+            {
+                using var image = Image.FromFile(file);
+                Ensure(image.Size == new Size(800, 600), "The unobstructed fallback or scaled view was used as the recording source.");
+            }
+            Ensure(Directory.GetFiles(savedRecording, "*.apng").Length == 2, "Recording was not finalized after transport loss and close.");
             using var retryView = new DualMonitorView(layout);
             var retry = await retryView.RunAsync(profile, pin, Encoding.UTF8.GetBytes("fixture-test"),
                 () => throw new InvalidOperationException("The stopped fixture accepted a connection.")).WaitAsync(deadline.Token);
@@ -268,6 +281,73 @@ internal static class DualMonitorTest
             if (!fixture.HasExited)
                 fixture.Kill(entireProcessTree: true);
         }
+    }
+
+    private static async Task CheckAutomaticRecoveryAsync(string serverExecutable)
+    {
+        using var fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), "--serve-recover")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+            RedirectStandardError = true, RedirectStandardInput = true
+        })!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(26));
+        var vault = new RdpPasswordStore(isTest: true);
+        var profileId = Guid.NewGuid();
+        using var folder = new TemporaryRecordingFolder();
+        using var servers = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Terminal Server Client\Servers")!;
+        string? ownedKey = null;
+        try
+        {
+            string[] ready = (await fixture.StandardOutput.ReadLineAsync(deadline.Token))!.Split(' ');
+            byte[] pin = Convert.FromHexString(ready[1]);
+            var profile = new Profile { Id = profileId, Name = "再接続の模擬試験", Host = "127.0.0.1", Port = int.Parse(ready[0]),
+                UserName = "monitor-fixture", Monitors = new(MonitorMode.EmbeddedDual),
+                Options = new(800, 600, AudioChoice.Disabled, AudioChoice.Disabled) };
+            using (var existing = servers.OpenSubKey(profile.Address))
+                Ensure(existing is null, "The fixture endpoint already has a saved certificate.");
+            using (var certificate = servers.CreateSubKey(profile.Address)!)
+            {
+                ownedKey = profile.Address;
+                certificate.SetValue("CertHash", pin, RegistryValueKind.Binary);
+            }
+            byte[] password = Encoding.UTF8.GetBytes("fixture-test");
+            try { vault.Save(profile, password); }
+            finally { CryptographicOperations.ZeroMemory(password); }
+            var events = new List<string>();
+            using var session = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => true, () => { },
+                isTest: true, recordHistory: (operation, _) => events.Add(operation));
+            session.ShowDetached();
+            session.StartInitialConnection();
+            await WaitUntil(() => session.HasConnection, deadline.Token);
+            string output = session.StartRecording(new RecordingOptions(folder.Path, RecordingFormat.Apng, 5, false));
+            fixture.StandardInput.WriteLine("cut");
+            await fixture.StandardInput.FlushAsync(deadline.Token);
+            await WaitUntil(() => session.IsAutomaticReconnectPending, deadline.Token);
+            await WaitUntil(() => session.HasConnection && events.Count(name => name == "ログオン成功") == 2, deadline.Token);
+            await Task.Delay(250, deadline.Token);
+            session.DisconnectAndClose();
+            Ensure(events.Count(name => name == "自動再接続") == 1 && Directory.GetFiles(output, "*.apng").Length == 4,
+                "The same session did not recover in one retry with separate recordings for both intervals.");
+            Console.WriteLine("PASS Same session and stored credentials recovered after a dropped transport; both recording intervals were saved.");
+        }
+        finally
+        {
+            vault.Delete(profileId);
+            if (ownedKey is not null) servers.DeleteSubKey(ownedKey, throwOnMissingSubKey: false);
+            if (!fixture.HasExited) fixture.Kill(entireProcessTree: true);
+        }
+
+        static async Task WaitUntil(Func<bool> ready, CancellationToken token)
+        {
+            while (!ready()) await Task.Delay(50, token);
+        }
+    }
+
+    private sealed class TemporaryRecordingFolder : IDisposable
+    {
+        private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("RdpManager-recording-fixture-");
+        internal string Path => _folder.FullName;
+        public void Dispose() => _folder.Delete(recursive: true);
     }
 
     private static void VerifyWindowedScaling(SessionWindow session, DualMonitorView view)
@@ -296,7 +376,7 @@ internal static class DualMonitorTest
 
     private static async Task CheckFixtureAsync(Form form, string serverExecutable, bool mixed)
     {
-        using Process fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), mixed ? "--serve-mixed" : "--serve")
+        using Process fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), mixed ? "--serve-mixed-audio" : "--serve")
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
         })!;
@@ -330,6 +410,31 @@ internal static class DualMonitorTest
                     throw new InvalidOperationException((await connection)?.Detail ?? "RDP fixture disconnected.");
                 await Task.Delay(100, deadline.Token);
             }
+            if (mixed)
+            {
+                while (!view.CanRecordRemoteAudio && !connection.IsCompleted)
+                    await Task.Delay(50, deadline.Token);
+                Ensure(view.CanRecordRemoteAudio, "The fixture audio channel did not negotiate PCM.");
+                var recordingAudio = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void ReceiveAudio(byte[] bytes) => recordingAudio.TrySetResult(bytes);
+                view.RecordingAudio += ReceiveAudio;
+                await Task.Delay(100, deadline.Token);
+                Ensure(!recordingAudio.Task.IsCompleted, "The helper sent audio before recording was requested.");
+                view.EnableRecordingAudio(true);
+                byte[] samples = await recordingAudio.Task.WaitAsync(deadline.Token);
+                view.EnableRecordingAudio(false);
+                view.RecordingAudio -= ReceiveAudio;
+                Ensure(samples.AsSpan(0, 4).SequenceEqual(new byte[] { 0x34, 0x12, 0x78, 0x56 }),
+                    "The connection's recording channel did not deliver the fixture's PCM.");
+                Console.WriteLine("PASS Only the opted-in RDP connection's synthetic audio reached the recording pipe");
+            }
+            using (Bitmap unmarked = view.CopyRecordingFrame(0, pointer: false))
+            using (Bitmap marked = view.CopyRecordingFrame(0, first))
+            using (Bitmap other = view.CopyRecordingFrame(1, first))
+            using (Bitmap otherUnmarked = view.CopyRecordingFrame(1, pointer: false))
+                Ensure(!RecordingSegment.ReadPixels(unmarked).AsSpan().SequenceEqual(RecordingSegment.ReadPixels(marked)) &&
+                    RecordingSegment.ReadPixels(other).AsSpan().SequenceEqual(RecordingSegment.ReadPixels(otherUnmarked)),
+                    "The pointer did not belong solely to its recorded remote screen.");
             CheckProjection(view, 0, left);
             CheckClick(await fixture.StandardOutput.ReadLineAsync(deadline.Token), first);
             CheckProjection(view, 1, right);

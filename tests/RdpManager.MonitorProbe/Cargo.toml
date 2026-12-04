@@ -12,6 +12,7 @@ ironrdp-client = { path = "../ironrdp-client", features = ["rustls"] }
 ironrdp-input = { path = "../ironrdp-input" }
 ironrdp-pdu = { path = "../ironrdp-pdu" }
 ironrdp-server = { path = "../ironrdp-server", default-features = false, features = ["rustls-aws-lc-rs"] }
+ironrdp-rdpsnd = { path = "../ironrdp-rdpsnd" }
 rcgen = "0.14"
 sha2 = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "macros"] }

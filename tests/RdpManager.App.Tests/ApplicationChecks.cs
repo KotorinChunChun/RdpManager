@@ -54,6 +54,7 @@ internal static partial class Program
             new("new-defaults", () => VerifyGlobalNewDefaultsAndWindowClose(directory), "New defaults, guarded reconnect and detached-window close choices"),
             new("session-clipboard", VerifyPerProfileClipboard),
             new("application-exit", () => VerifyApplicationExit(directory), "Main window lists connections before exiting and preserves them on cancellation"),
+            new("external-exit", () => VerifyExternalExit(directory)),
             new("workspace", () => VerifyWorkspaceAndBatch(directory), "Workspace restores split, order and detached bounds, and bulk disconnect stays within its selection"),
             new("auto-tab", () => VerifyAutomaticTabIntegration(directory, requireForeground: args is ["--auto-tab-activation"])),
             new("rdg-import", () => VerifyRdgImportDialog(directory), "RDCMan import previews duplicates and adds only the selected new entries"),
@@ -100,6 +101,7 @@ internal static partial class Program
             new("audio-toolbar", VerifyQuickAudioControls, "Toolbar audio icons show full choices and apply the selected device"),
             new("disconnect", VerifyDisconnectConfirmation, "Disconnect in a tab asks for confirmation and cancellation keeps the session"),
             new("screenshot", () => VerifyScreenshotPreferences(Catalog(), directory), "Screenshot folder settings and optional PNG use the specified path"),
+            new("recording", () => VerifyRecording(Catalog(), directory)),
             new("account-choice", () => VerifyAccountChoice(Catalog()), "An unspecified connection asks for its account and can be cancelled"),
             new("compact-tree", () => VerifyCompactTree(Catalog()), "Group and device names align and groups can be opened at minimum sidebar width")
         ];

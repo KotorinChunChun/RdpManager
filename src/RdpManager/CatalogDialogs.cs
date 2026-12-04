@@ -204,6 +204,7 @@ internal sealed class NewConnectionDefaultsEditor : EditorForm
         _shrink.Checked = options.ShrinkToFit;
         _enlarge.Checked = options.EnlargeToFit;
         AddField("解像度", _fields.SizeInput);
+        AddField("", _fields.AspectLock);
         AddField("マイク", _fields.Input);
         AddField("スピーカー", _fields.Output);
         AddField("表示", Ui.Row(_shrink, _enlarge));

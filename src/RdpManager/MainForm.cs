@@ -769,15 +769,18 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private SessionTile[] TrackedExternalSessions() => _tiles.Where(tile => tile.Managed is null && tile.IsAlive).ToArray();
 
-    private async Task CloseAfterExternalSessionsAsync(WorkspaceLayout? workspace)
+    internal async Task CloseAfterExternalSessionsAsync(WorkspaceLayout? workspace,
+        Action? collect = null, Func<SessionTile, Task<bool>>? disconnect = null)
     {
+        collect ??= CollectOfficialWindows;
+        disconnect ??= CloseTrackedExternalAsync;
         var closed = new List<string>();
         try
         {
             long deadline = Environment.TickCount64 + 30000;
             while (_launchingOfficial.Count > 0 && !IsDisposed && !_closing)
             {
-                CollectOfficialWindows();
+                collect();
                 if (_launchingOfficial.Count == 0)
                     break;
                 if (Environment.TickCount64 >= deadline)
@@ -790,7 +793,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             }
             foreach (SessionTile tile in TrackedExternalSessions())
             {
-                if (!await CloseTrackedExternalAsync(tile))
+                if (!await disconnect(tile))
                 {
                     if (!IsDisposed && !_closing)
                         ShowIncompleteExit($"「{tile.Caption}」を切断できませんでした。", closed);

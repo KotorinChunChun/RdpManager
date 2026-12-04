@@ -53,6 +53,7 @@ internal static partial class Program
             {
                 UseModal<NewConnectionDefaultsEditor>(() => ButtonNamed(dialog, "初期値を編集").PerformClick(), defaults =>
                 {
+                    ControlOf<CheckBox>(defaults, box => box.Text == "縦横比を固定").Checked = false;
                     ControlOf<NumericUpDown>(defaults, box => box.AccessibleName == "横幅").Value = 1024;
                     ControlOf<NumericUpDown>(defaults, box => box.AccessibleName == "高さ").Value = 768;
                     ControlOf<ComboBox>(defaults, combo => combo.AccessibleName == "スピーカー").SelectedIndex = 0;
@@ -62,7 +63,7 @@ internal static partial class Program
                 ButtonNamed(dialog, "保存").PerformClick();
             });
             Require(profiles.Load().Single() == existing, "Saving common settings changed a registered profile.");
-            Require(preferences.Load().NewConnectionOptions is { Width: 1024, Height: 768, EnlargeToFit: true, Speaker.Id: "none" },
+            Require(preferences.Load().NewConnectionOptions is { Width: 1024, Height: 768, LockAspectRatio: false, EnlargeToFit: true, Speaker.Id: "none" },
                 "New profile defaults did not persist.");
 
             using var manager = new MainForm(profiles);

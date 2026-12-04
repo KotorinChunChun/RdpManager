@@ -189,6 +189,8 @@ internal sealed partial class SessionWindow : Form
         _hint.SetToolTip(_fullScreenDestinationButton, "リモート画面の枚数・解像度と、手元のモニターへの割り当てを選びます。");
         _exitFullScreenButton = new ToolbarButton("全画面解除", ToolbarIcon.Restore, _hint, (_, _) => ToggleFullScreen());
         _captureButton = new ToolbarButton("スクリーンショット", ToolbarIcon.Camera, _hint, async (_, _) => await SaveScreenshotAsync());
+        _recordButton = new ToolbarButton("録画", ToolbarIcon.Record, _hint, async (_, _) => await ToggleRecordingAsync());
+        _recordingTimer.Tick += (_, _) => CaptureRecordingTick();
         _clipboardSend = new ToolbarButton("クリップボードを手元から接続先へ", ToolbarIcon.ClipboardSend, _hint,
             async (_, _) => await TransferClipboardAsync(toRemote: true));
         _clipboardReceive = new ToolbarButton("クリップボードを接続先から手元へ", ToolbarIcon.ClipboardReceive, _hint,
@@ -236,14 +238,14 @@ internal sealed partial class SessionWindow : Form
         _disconnectButton = new ToolbarButton("切断", ToolbarIcon.Disconnect, _hint, (_, _) => RequestDisconnect());
         _hideButton = new ToolbarButton("非表示", ToolbarIcon.Hide, _hint, (_, _) => HidePresentation());
         _toolbar = new SessionToolRow([_resolution, _monitorResolutions[0]], [_dockGrip, _keyButton, _dualLayoutButton,
-            _audio.Microphone, _audio.Speaker, _clipboardToggle, _clipboardSend, _clipboardReceive, _captureButton, _retry, _rollback],
+            _audio.Microphone, _audio.Speaker, _clipboardToggle, _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _retry, _rollback],
             [.. resolutionControls, _fitWindowButton, _shrinkButton, _enlargeButton, _hideButton, _fullScreenDestinationButton,
                 _fullScreenButton, _exitFullScreenButton,
                 _disconnectButton, _settings],
             [_fullScreenButton, _exitFullScreenButton, _disconnectButton, _settings],
             [.. resolutionControls, _fullScreenDestinationButton, _dockGrip, _keyButton, _dualLayoutButton, _audio.Microphone, _audio.Speaker, _retry, _rollback,
                 _clipboardToggle, _fitWindowButton, _hideButton,
-                _clipboardSend, _clipboardReceive, _captureButton, _shrinkButton, _enlargeButton], _surface, _hint, ScheduleAutomaticResize);
+                _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _shrinkButton, _enlargeButton], _surface, _hint, ScheduleAutomaticResize);
         _toolbar.SetAvailable(hideHost is not null, _dockGrip);
         UpdateRemoteMonitorCommands();
         _detail.Margin = new Padding(10, 2, 10, 6);
@@ -343,6 +345,7 @@ internal sealed partial class SessionWindow : Form
         _audio.Sync(HasConnection && !busy && !UsesDualMonitor);
         _dualLayoutButton.Enabled = UsesDualMonitor && HasConnection && !busy;
         _captureButton.Enabled = HasConnection && !_takingScreenshot;
+        SyncRecordingCommand();
         UpdateClipboardTools(busy);
         _keyButton.Enabled = HasConnection && !busy && !UsesDualMonitor;
         if (!_keyButton.Enabled)
@@ -369,6 +372,7 @@ internal sealed partial class SessionWindow : Form
     private void ReleaseView()
     {
         StopWebRtcShare();
+        _recording?.Pause();
         _fileDrop?.Close();
         _clipboardTimer.Stop();
         _textClipboard.Reset();
@@ -404,6 +408,7 @@ internal sealed partial class SessionWindow : Form
         if (e.Cancel)
             return;
         _closing = true;
+        StopRecordingBeforeClose();
         if (_networkRetryTimer.Enabled || _retryAttempt > 0)
             _recordHistory?.Invoke("自動再接続を中止", "");
         else if (HasConnection || Status == "接続処理中")
@@ -442,6 +447,8 @@ internal sealed partial class SessionWindow : Form
             _resizeTimer.Dispose();
             _automaticResizeTimer.Dispose();
             _networkRetryTimer.Dispose();
+            StopRecordingBeforeClose();
+            _recordingTimer.Dispose();
             _preview?.Dispose();
             ReleaseView();
             _clipboardTimer.Dispose();
