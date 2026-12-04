@@ -36,14 +36,15 @@ internal sealed partial class SessionWindow
             _closeRequested = false;
     }
 
-    private void Start(SettingsRequest request, bool automatic = false)
+    private void Start(SettingsRequest request, bool automatic = false, DualConnection? prepared = null)
     {
         if (_closing)
             return;
         _initialStarted = true;
         _networkRetryTimer.Stop();
-        var credentials = UsesDualMonitor ? PrepareDualConnection(request) : null;
-        if (UsesDualMonitor && credentials is null)
+        bool useEmbedded = UsesEmbeddedMonitor(request);
+        var credentials = prepared ?? (useEmbedded ? PrepareDualConnection(request) : null);
+        if (useEmbedded && credentials is null)
         {
             if (!_closing && IsRestarting)
             {
@@ -59,7 +60,10 @@ internal sealed partial class SessionWindow
             _retryAttempt = 0;
             _restartDeadline = 0;
         }
+        if ((useEmbedded || request.MonitorChange is not null) && _automaticResolution)
+            SetAutomaticResolution(false);
         _request = request;
+        UpdateRemoteMonitorCommands();
         _afterDisconnect = null;
         _fatalError = null;
         HasConnection = false;
@@ -144,11 +148,13 @@ internal sealed partial class SessionWindow
 
     private void Reconnect(SettingsRequest request, Func<bool>? beforeDisconnect = null, string? change = null)
     {
+        bool confirm = request.MonitorChange is not null || _preferences().ConfirmReconnect;
+        change ??= request.MonitorChange ?? DescribeSettingsChanges(CurrentOptions, request.Options);
         if (UsesDualMonitor)
         {
             var activeView = _dualView;
-            if ((!HasConnection || !_preferences().ConfirmReconnect || NoticeDialog.ConfirmReconnect(
-                    _presentation.FindForm() ?? this, ProfileName, change ?? DescribeSettingsChanges(CurrentOptions, request.Options))) &&
+            if ((!HasConnection || !confirm || NoticeDialog.ConfirmReconnect(
+                    _presentation.FindForm() ?? this, ProfileName, change)) &&
                 !_closing && _dualView == activeView && beforeDisconnect?.Invoke() != false)
                 Start(request);
             return;
@@ -160,8 +166,8 @@ internal sealed partial class SessionWindow
             return;
         }
         RdpView view = _view;
-        if (_preferences().ConfirmReconnect && !NoticeDialog.ConfirmReconnect(
-            _presentation.FindForm() ?? this, ProfileName, change ?? DescribeSettingsChanges(CurrentOptions, request.Options)))
+        if (confirm && !NoticeDialog.ConfirmReconnect(
+            _presentation.FindForm() ?? this, ProfileName, change))
         {
             if (!_closing && HasConnection && _view == view)
             {
@@ -174,6 +180,19 @@ internal sealed partial class SessionWindow
             return;
         if (beforeDisconnect?.Invoke() == false)
             return;
+        if (UsesEmbeddedMonitor(request))
+        {
+            var prepared = PrepareDualConnection(request);
+            if (prepared is null)
+                return;
+            if (_closing || _view != view || !HasConnection)
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(prepared.Password);
+                return;
+            }
+            Start(request, prepared: prepared);
+            return;
+        }
         StopWebRtcShare();
         _afterDisconnect = request;
         SetStatus("再接続の準備中");

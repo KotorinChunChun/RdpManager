@@ -195,7 +195,7 @@ internal sealed partial class SessionWindow
         SetDesktopSize(view.DisplayedSize.Width, view.DisplayedSize.Height);
     }
 
-    private EmbeddedMonitorLayout? CurrentMonitorLayout => _dualView?.MonitorLayout ?? _request.MonitorLayout;
+    private EmbeddedMonitorLayout? CurrentMonitorLayout => _request.MonitorLayout ?? _dualView?.MonitorLayout;
 
     private int RemoteMonitorCount => UsesDualMonitor
         ? CurrentMonitorLayout?.Monitors.Length ?? _profile.Monitors.Displays?.Length ?? 2 : 1;
@@ -203,11 +203,11 @@ internal sealed partial class SessionWindow
     private void UpdateRemoteMonitorCommands()
     {
         int count = RemoteMonitorCount;
+        bool embedded = UsesDualMonitor;
+        _toolbar.SetAvailable(!embedded, _resolution.Input, _audio.Microphone, _audio.Speaker, _keyButton);
         _toolbar.SetAvailable(count > 1, _dualLayoutButton);
-        if (_monitorResolutionButton is null)
-            return;
-        _toolbar.SetAvailable(count > 1, _monitorResolutionButton);
-        _toolbar.SetAvailable(count == 1, _monitorResolutions[0].Input);
+        _toolbar.SetAvailable(embedded && count > 1, _monitorResolutionButton!);
+        _toolbar.SetAvailable(embedded && count == 1, _monitorResolutions[0].Input);
         if (_dualLayoutMenu.Items.Count == count + 1)
             return;
         while (_dualLayoutMenu.Items.Count > 0)

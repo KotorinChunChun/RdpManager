@@ -8,15 +8,29 @@ internal sealed class EmbeddedMonitorLayout
     internal Rectangle[] Monitors { get; }
     internal Rectangle Frame { get; }
     internal MonitorDisplay[]? Displays { get; }
+    internal bool[] RatioLocks { get; }
+    private readonly bool _customGeometry;
 
-    private EmbeddedMonitorLayout(Rectangle[] monitors, MonitorDisplay[]? displays)
+    private EmbeddedMonitorLayout(Rectangle[] monitors, MonitorDisplay[]? displays, bool[]? ratioLocks = null, bool customGeometry = false)
     {
         Monitors = monitors;
         Displays = displays;
+        RatioLocks = ratioLocks ?? displays?.Select(display => display.LockAspectRatio).ToArray() ??
+            Enumerable.Repeat(true, monitors.Length).ToArray();
+        _customGeometry = customGeometry;
         Frame = DesktopMonitorMap.BoundsOf(monitors);
         if (monitors.Any(rectangle => rectangle.Width is < 200 or > 8192 || rectangle.Height is < 200 or > 8192) ||
             Frame.Width > 32766 || Frame.Height > 32766 || (long)Frame.Width * Frame.Height > 32L * 1024 * 1024)
             throw new InvalidDataException("このモニター構成は画面の上限を超えています。枚数または解像度を減らしてください。合計の表示領域は約3,355万画素までです。");
+    }
+
+    internal static EmbeddedMonitorLayout FromGeometry(Rectangle[] rectangles, bool[] ratioLocks, MonitorDisplay[]? displays = null)
+    {
+        if (rectangles.Length is < 1 or > 4 || ratioLocks.Length != rectangles.Length || !MonitorGeometry.IsValid(rectangles))
+            throw new InvalidDataException("画面は1～4枚で、重ねずに辺を接して配置してください。");
+        var origin = rectangles[0].Location;
+        return new(rectangles.Select(rectangle => new Rectangle(rectangle.X - origin.X, rectangle.Y - origin.Y,
+            rectangle.Width, rectangle.Height)).ToArray(), displays, ratioLocks, customGeometry: true);
     }
 
     internal static EmbeddedMonitorLayout Legacy(Size size) => new(
@@ -82,7 +96,10 @@ internal sealed class EmbeddedMonitorLayout
     {
         if (sizes.SequenceEqual(Resolutions))
             return this;
-        return new(Arrange(sizes), Displays);
+        if (_customGeometry && sizes.Count == Monitors.Length)
+            return FromGeometry(MonitorGeometry.Resize(Monitors, sizes.Select(size => new Size(size.Width, size.Height)).ToArray()), RatioLocks, Displays);
+        return new(Arrange(sizes), Displays, Enumerable.Range(0, sizes.Count).Select(index =>
+            index >= RatioLocks.Length || RatioLocks[index]).ToArray());
     }
 
     internal Rectangle[] Arrange(IReadOnlyList<ResolutionPreset> sizes)

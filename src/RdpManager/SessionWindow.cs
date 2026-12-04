@@ -108,7 +108,9 @@ internal sealed partial class SessionWindow : Form
     internal Profile OfficialProfile => _profile with { Options = CurrentOptions };
     internal string? DisconnectDetail { get; private set; }
     internal bool HasConnection { get; private set; }
-    internal bool UsesDualMonitor => _profile.Monitors.Mode == MonitorMode.EmbeddedDual;
+    internal bool UsesDualMonitor => UsesEmbeddedMonitor(_request);
+    private bool UsesEmbeddedMonitor(SettingsRequest request) => request.MonitorLayout is not null ||
+        _profile.Monitors.Mode == MonitorMode.EmbeddedDual;
     internal bool HasPendingConnection => IsAutomaticReconnectPending ||
         Status is "接続待ち" or "接続処理中" or "再接続の準備中";
     internal bool IsAutomaticReconnectPending =>
@@ -213,18 +215,14 @@ internal sealed partial class SessionWindow : Form
         _resolution.GetViewport = () => _surface.ClientSize;
         _resolution.Input.Margin = new Padding(0, 0, 6, 0);
         _resolution.Input.DropDownClosed += (_, _) => ScheduleAutomaticResize();
-        _monitorResolutions = UsesDualMonitor ? Enumerable.Range(0, 4).Select(index =>
+        _monitorResolutions = Enumerable.Range(0, 4).Select(index =>
             new QuickResolutionField(_resolution.Presets, size => SelectMonitorResolution(index, size), null,
-                ReportError, monitorNumber: index + 1) { GetViewport = () => MonitorViewport(index) }).ToArray() : [];
-        if (UsesDualMonitor)
-        {
-            _monitorResolutionButton = new ToolbarButton("解像度", ToolbarIcon.ScreenResolution, _hint,
-                (sender, _) => ShowMonitorResolutionMenu(((ToolbarButton)sender!).CommandAnchor), opensMenu: true);
-            _hint.SetToolTip(_monitorResolutionButton, "画面ごとの解像度を表示・変更します。");
-            new RemoteClickMenuDismissal(_monitorResolutionMenu, _surface);
-        }
-        var resolutionField = UsesDualMonitor ? _monitorResolutions[0] : _resolution;
-        Control[] resolutionControls = _monitorResolutionButton is { } grouped ? [resolutionField.Input, grouped] : [resolutionField.Input];
+                ReportError, monitorNumber: index + 1) { GetViewport = () => MonitorViewport(index) }).ToArray();
+        _monitorResolutionButton = new ToolbarButton("解像度", ToolbarIcon.ScreenResolution, _hint,
+            (sender, _) => ShowMonitorResolutionMenu(((ToolbarButton)sender!).CommandAnchor), opensMenu: true);
+        _hint.SetToolTip(_monitorResolutionButton, "画面ごとの解像度を表示・変更します。");
+        new RemoteClickMenuDismissal(_monitorResolutionMenu, _surface);
+        Control[] resolutionControls = [_monitorResolutions[0].Input, _monitorResolutionButton, _resolution.Input];
         _audio = new QuickAudioControls(_surface, () => CurrentOptions,
             () => _view?.ListRemoteAudioAsync() ??
                   Task.FromException<RemoteAudioSnapshot>(new InvalidOperationException("接続先が切断されています。")),
@@ -237,7 +235,7 @@ internal sealed partial class SessionWindow : Form
         });
         _disconnectButton = new ToolbarButton("切断", ToolbarIcon.Disconnect, _hint, (_, _) => RequestDisconnect());
         _hideButton = new ToolbarButton("非表示", ToolbarIcon.Hide, _hint, (_, _) => HidePresentation());
-        _toolbar = new SessionToolRow([resolutionField], [_dockGrip, _keyButton, _dualLayoutButton,
+        _toolbar = new SessionToolRow([_resolution, _monitorResolutions[0]], [_dockGrip, _keyButton, _dualLayoutButton,
             _audio.Microphone, _audio.Speaker, _clipboardToggle, _clipboardSend, _clipboardReceive, _captureButton, _retry, _rollback],
             [.. resolutionControls, _fitWindowButton, _shrinkButton, _enlargeButton, _hideButton, _fullScreenDestinationButton,
                 _fullScreenButton, _exitFullScreenButton,
@@ -248,7 +246,6 @@ internal sealed partial class SessionWindow : Form
                 _clipboardSend, _clipboardReceive, _captureButton, _shrinkButton, _enlargeButton], _surface, _hint, ScheduleAutomaticResize);
         _toolbar.SetAvailable(hideHost is not null, _dockGrip);
         UpdateRemoteMonitorCommands();
-        _toolbar.SetAvailable(!UsesDualMonitor, _audio.Microphone, _audio.Speaker, _keyButton, _clipboardToggle);
         _detail.Margin = new Padding(10, 2, 10, 6);
         _layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent);
         _layout.Controls.Add(_toolbar, 0, 0);
@@ -457,6 +454,9 @@ internal sealed partial class SessionWindow : Form
             ArgumentException or UnauthorizedAccessException;
 
     private sealed record SettingsRequest(SessionOptions Options, bool SaveDefault, bool MatchWindow = false,
-        EmbeddedMonitorLayout? MonitorLayout = null, string[]? FullScreenDestinations = null);
+        EmbeddedMonitorLayout? MonitorLayout = null, string[]? FullScreenDestinations = null)
+    {
+        internal string? MonitorChange { get; init; }
+    }
 
 }

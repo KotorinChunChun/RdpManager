@@ -161,6 +161,20 @@ internal static partial class Program
             result.Resolutions[3] == resolution, "The dialog result lost a resolution or a monitor assignment.");
         Require(result.WithResolutions([resolution]).Frame.Size == new Size(1280, 720),
             "Reducing the display configuration to a single screen returned invalid geometry.");
+        using var regular = new FullScreenDestinationEditor(monitors, [monitors[1]], 0, null, new(1024, 768), presets);
+        UseModal<FullScreenDestinationEditor>(() => regular.ShowDialog(owner), form =>
+        {
+            var count = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "リモート画面の枚数");
+            Require(count.Enabled && count.Value == 1 && count.Maximum == 4, "An ActiveX session cannot add monitors.");
+            count.Value = 2;
+            Require(form.MoveRemoteScreen(1, new Point(214, -768)), "Dragging one monitor above the primary was refused.");
+            ButtonNamed(form, "画面 2").PerformClick();
+            ButtonNamed(form, "モニター 3").PerformClick();
+            ((Button)form.AcceptButton!).PerformClick();
+        });
+        Require(regular.LayoutResult?.Monitors.SequenceEqual([new Rectangle(0, 0, 1024, 768),
+                new Rectangle(214, -768, 1024, 768)]) == true &&
+            regular.Result.SequenceEqual(["primary", "right"]), "The two-screen drag lost its offset or changed the other destination.");
         Console.WriteLine("PASS Upper and lower diagrams, monitor count, per-screen resolution and four-way destination editing");
     }
 }

@@ -226,7 +226,7 @@ internal sealed partial class SessionWindow
         var size = _desktopSize.IsEmpty ? new ResolutionPreset(options.Width, options.Height) :
             new ResolutionPreset(_desktopSize.Width, _desktopSize.Height);
         using var dialog = new FullScreenDestinationEditor(monitors, ResolveFullScreenDestinations(monitors),
-            _selectedRemoteMonitor, current, size, _resolution.Presets);
+            _selectedRemoteMonitor, current, size, _resolution.Presets, options.LockAspectRatio);
         if (_fullScreenOutputs is { Length: > 0 } outputs)
         {
             Rectangle area = Screen.FromRectangle(outputs[0].Bounds).WorkingArea;
@@ -236,23 +236,37 @@ internal sealed partial class SessionWindow
         }
         if (dialog.ShowDialog(_presentation.FindForm() ?? this) != DialogResult.OK || _closing)
             return;
-        if (current is not null && dialog.LayoutResult is { } layout && layout != current)
+        var previous = current ?? EmbeddedMonitorLayout.FromGeometry([new Rectangle(0, 0, size.Width, size.Height)],
+            [options.LockAspectRatio]);
+        var layout = dialog.LayoutResult!;
+        if (previous.Monitors.SequenceEqual(layout.Monitors))
         {
-            Reconnect(_request with { Options = options, SaveDefault = false, MonitorLayout = layout, FullScreenDestinations = dialog.Result },
-                change: DescribeMonitorChanges(current.Resolutions, layout.Resolutions));
+            _request = _request with { FullScreenDestinations = null,
+                MonitorLayout = UsesDualMonitor && !previous.RatioLocks.SequenceEqual(layout.RatioLocks) ? layout : _request.MonitorLayout };
+            if (!UsesDualMonitor && options.LockAspectRatio != layout.RatioLocks[0])
+                FinishSettings(_request with { Options = options with { LockAspectRatio = layout.RatioLocks[0] } });
+            SetFullScreenDestinations(dialog.Result);
+        }
+        else if (!UsesDualMonitor && layout.Monitors.Length == 1)
+        {
+            var fixedSize = layout.Resolutions[0];
+            var request = _request with { Options = options with { Width = fixedSize.Width, Height = fixedSize.Height,
+                LockAspectRatio = layout.RatioLocks[0] }, FullScreenDestinations = dialog.Result, SaveDefault = false,
+                MatchWindow = false, MonitorChange = DescribeMonitorChanges(previous, layout) };
+            if (!TryRequestDesktopResize(request))
+                Reconnect(request);
         }
         else
         {
-            _request = _request with { FullScreenDestinations = null };
-            SetFullScreenDestinations(dialog.Result);
-            if (!UsesDualMonitor && dialog.SelectedResolution != size)
-                SelectFixedResolution(dialog.SelectedResolution);
+            Reconnect(_request with { Options = options, SaveDefault = false, MatchWindow = false,
+                MonitorLayout = layout, FullScreenDestinations = dialog.Result, MonitorChange = DescribeMonitorChanges(previous, layout) });
         }
         FocusLocally();
     }
 
-    private static string DescribeMonitorChanges(ResolutionPreset[] previous, ResolutionPreset[] next)
+    private static string DescribeMonitorChanges(EmbeddedMonitorLayout from, EmbeddedMonitorLayout to)
     {
+        ResolutionPreset[] previous = from.Resolutions, next = to.Resolutions;
         var changes = new List<string>();
         if (previous.Length != next.Length)
             changes.Add($"リモート画面の枚数　{previous.Length}枚 → {next.Length}枚");
@@ -260,8 +274,14 @@ internal sealed partial class SessionWindow
         {
             if (index >= previous.Length)
                 changes.Add($"画面 {index + 1} の解像度　{next[index]}（追加）");
-            else if (previous[index] != next[index])
-                changes.Add($"画面 {index + 1} の解像度　{previous[index]} → {next[index]}");
+            else
+            {
+                if (previous[index] != next[index])
+                    changes.Add($"画面 {index + 1} の解像度　{previous[index]} → {next[index]}");
+                Point oldPosition = from.Monitors[index].Location, position = to.Monitors[index].Location;
+                if (oldPosition != position)
+                    changes.Add($"画面 {index + 1} の配置　({oldPosition.X}, {oldPosition.Y}) → ({position.X}, {position.Y})");
+            }
         }
         return string.Join("\n", changes);
     }

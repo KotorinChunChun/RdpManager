@@ -85,11 +85,17 @@ internal sealed partial class SessionWindow
 
     private bool TryRequestDesktopResize(SettingsRequest change)
     {
-        if (_view?.TryResize(change.Options.Width, change.Options.Height) != true)
-            return false;
         _resizePending = change;
-        SetStatus("解像度を変更中");
-        _resizeTimer.Start();
+        if (_view?.TryResize(change.Options.Width, change.Options.Height) != true)
+        {
+            _resizePending = null;
+            return false;
+        }
+        if (_resizePending is not null)
+        {
+            SetStatus("解像度を変更中");
+            _resizeTimer.Start();
+        }
         return true;
     }
 
@@ -198,7 +204,11 @@ internal sealed partial class SessionWindow
     private void FinishSettings(SettingsRequest request)
     {
         _working = request.Options;
-        _request = request with { SaveDefault = false, MatchWindow = false, FullScreenDestinations = null };
+        if (request.MonitorChange is not null && _automaticResolution)
+            SetAutomaticResolution(false);
+        if (request.FullScreenDestinations is { } destinations)
+            SetFullScreenDestinations(destinations);
+        _request = request with { SaveDefault = false, MatchWindow = false, FullScreenDestinations = null, MonitorChange = null };
         SetDisplayScaling(request.Options.ShrinkToFit, request.Options.EnlargeToFit);
         SetStatus("接続中");
         SaveIfRequested(request);
