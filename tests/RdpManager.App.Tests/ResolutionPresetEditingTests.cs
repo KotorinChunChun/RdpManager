@@ -30,9 +30,24 @@ internal static partial class Program
             Edit(form =>
             {
                 var list = ControlOf<ListBox>(form);
-                Require(list.Visible && list.Width > 300 && list.Height > 180 &&
-                        form.ClientRectangle.Contains(form.RectangleToClient(list.RectangleToScreen(list.ClientRectangle))),
-                    "The resolution list does not fill its row or fits outside the editor.");
+                RequireInsideEditor(form, list);
+                var workingArea = Screen.FromControl(editor).WorkingArea;
+                int scale(int logical) => logical * form.DeviceDpi / 96;
+                Require(form.MaximizeBox && form.FormBorderStyle == FormBorderStyle.Sizable &&
+                    workingArea.Contains(form.Bounds) && list.Width >= Math.Min(scale(460), workingArea.Width - scale(340)),
+                    $"The enlarged editor cannot be resized or does not fit the owner monitor. Window {form.Bounds}, working area {workingArea}, list {list.Size}, scale {form.DeviceDpi}.");
+                int visibleRows = list.ClientSize.Height / list.ItemHeight;
+                int expectedRows = Math.Min(list.Items.Count, (Math.Min(scale(840), workingArea.Height) - scale(120)) / list.ItemHeight);
+                Require(visibleRows >= expectedRows, "The enlarged editor still displays too few candidates.");
+                Size original = form.Size;
+                int listHeight = list.Height;
+                form.Height -= scale(96);
+                form.PerformLayout();
+                Require(list.Height == listHeight - (original.Height - form.Height) && form.Height < original.Height,
+                    "The list height did not follow the window height.");
+                foreach (string action in new[] { "追加", "上へ", "既定サイズを追加", "候補を保存", "キャンセル" })
+                    RequireInsideEditor(form, ButtonNamed(form, action));
+                form.Size = original;
                 var restore = ButtonNamed(form, "既定サイズを追加");
                 Require(list.Items.Contains(builtIn) && list.Items.Contains(legacy) && !restore.Enabled,
                     "The editor did not load the legacy custom choice and built-in sizes.");

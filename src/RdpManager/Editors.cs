@@ -11,6 +11,7 @@ namespace RdpManager;
 
 internal abstract class EditorForm : Form
 {
+    private readonly TableLayoutPanel _layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize);
     private readonly TableLayoutPanel _fields = new() { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill };
     private readonly Label _error = new() { AutoSize = true, ForeColor = Color.Firebrick, MaximumSize = new Size(590, 0) };
 
@@ -33,20 +34,47 @@ internal abstract class EditorForm : Form
 
         _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
         _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, width - 184));
-        var layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize);
-        layout.Dock = DockStyle.Top;
-        layout.AutoSize = true;
-        layout.Padding = new Padding(15);
+        _layout.Dock = DockStyle.Top;
+        _layout.AutoSize = true;
+        _layout.Padding = new Padding(15);
         var save = Ui.Button(apply, Apply, primary: true);
         var cancel = Ui.Button("キャンセル");
         cancel.DialogResult = DialogResult.Cancel;
         cancel.Click += (_, _) => { if (!Modal) Close(); };
-        layout.Controls.Add(_fields, 0, 0);
-        layout.Controls.Add(_error, 0, 1);
-        layout.Controls.Add(Ui.Row(save, cancel), 0, 2);
-        Controls.Add(layout);
+        _layout.Controls.Add(_fields, 0, 0);
+        _layout.Controls.Add(_error, 0, 1);
+        _layout.Controls.Add(Ui.Row(save, cancel), 0, 2);
+        Controls.Add(_layout);
         AcceptButton = save;
         CancelButton = cancel;
+    }
+
+    protected void UseResizableContent(Control content, Size preferredClientSize, Size minimumClientSize)
+    {
+        AutoSize = false;
+        FormBorderStyle = FormBorderStyle.Sizable;
+        MaximizeBox = true;
+        StartPosition = FormStartPosition.Manual;
+        MinimumSize = SizeFromClientSize(minimumClientSize);
+        ClientSize = preferredClientSize;
+
+        _layout.AutoSize = false;
+        _layout.Dock = DockStyle.Fill;
+        _layout.RowStyles[0] = new RowStyle(SizeType.Percent, 100);
+        _fields.Dispose();
+        _layout.Controls.Add(content, 0, 0);
+
+        Load += (_, _) =>
+        {
+            Rectangle area = Screen.FromControl(Owner ?? this).WorkingArea;
+            Rectangle anchor = Owner?.Bounds ?? area;
+            MinimumSize = new Size(Math.Min(MinimumSize.Width, area.Width), Math.Min(MinimumSize.Height, area.Height));
+            int width = Math.Min(Width, area.Width);
+            int height = Math.Min(Height, area.Height);
+            int left = Math.Clamp(anchor.Left + (anchor.Width - width) / 2, area.Left, area.Right - width);
+            int top = Math.Clamp(anchor.Top + (anchor.Height - height) / 2, area.Top, area.Bottom - height);
+            Bounds = new Rectangle(left, top, width, height);
+        };
     }
 
     protected void AddField(string caption, Control input)

@@ -12,7 +12,11 @@ internal sealed class ResolutionPresetsEditor : EditorForm
     private readonly Button _down;
     private readonly HashSet<ResolutionPreset> _favorites;
     private readonly CheckBox _favoritesOnly = new() { Text = "候補にお気に入りだけ表示", AutoSize = true };
-    private readonly ListBox _list = new() { Height = 244, IntegralHeight = false, DrawMode = DrawMode.OwnerDrawFixed, FormattingEnabled = true, AccessibleName = "登録した解像度" };
+    private readonly ListBox _list = new()
+    {
+        Dock = DockStyle.Fill, Margin = new Padding(0, 0, 14, 0), Font = Ui.Body, IntegralHeight = false,
+        DrawMode = DrawMode.OwnerDrawFixed, FormattingEnabled = true, AccessibleName = "登録した解像度"
+    };
     private readonly TextBox _input = new() { Width = 164, PlaceholderText = "例 1920 × 1080", AccessibleName = "追加する解像度" };
     private readonly Button _remove;
     private readonly Button _restore;
@@ -51,12 +55,27 @@ internal sealed class ResolutionPresetsEditor : EditorForm
                 AddSize();
             }
         };
-        AddField("解像度", Ui.Row(_input, Ui.Button("追加", (_, _) => AddSize())));
-        AddField("幅 × 高さ", Ui.Row(_dimensions.Width, Ui.Label("×"), _dimensions.Height, _dimensions.Lock));
-        AddField("候補", _list);
-        AddField("並び順", Ui.Row(_up, _down));
-        AddField("", Ui.Row(_favorite, _remove, _restore));
-        AddField("表示", _favoritesOnly);
+        var commands = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, Margin = Padding.Empty, FlowDirection = FlowDirection.TopDown,
+            WrapContents = false, AutoScroll = true
+        };
+        commands.Controls.AddRange([
+            Ui.Row(_input, Ui.Button("追加", (_, _) => AddSize())),
+            Ui.Row(_dimensions.Width, Ui.Label("×"), _dimensions.Height),
+            _dimensions.Lock,
+            Ui.Row(_up, _down),
+            Ui.Row(_favorite, _remove),
+            _restore,
+            _favoritesOnly
+        ]);
+        var content = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty };
+        content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 280));
+        content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        content.Controls.Add(_list, 0, 0);
+        content.Controls.Add(commands, 1, 0);
+        UseResizableContent(content, new Size(840, 840), new Size(580, 360));
         RefreshList();
     }
 
