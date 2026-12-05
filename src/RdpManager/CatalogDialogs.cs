@@ -5,9 +5,19 @@ namespace RdpManager;
 
 internal sealed class StorageInfoDialog : Form
 {
-    internal StorageInfoDialog(bool isTest, string path, int count, string result, Action editGlobal)
+    private readonly bool _isTest;
+    private readonly Label _edition = Ui.Label("");
+    private readonly Label _storageStatus = new() { AutoSize = true, AccessibleName = "保存結果の詳細" };
+    private readonly Label _operationStatus = new()
     {
-        Text = WindowTitle.Create("接続先データの設定");
+        AutoSize = true, MaximumSize = new Size(435, 0), AccessibleName = "バックアップ・復元の結果"
+    };
+
+    internal StorageInfoDialog(bool isTest, string path, int count, string result,
+        Action<StorageInfoDialog> create, Action<StorageInfoDialog> restore)
+    {
+        _isTest = isTest;
+        Text = WindowTitle.Create("バックアップ・復元");
         Font = Ui.Body;
         ForeColor = Ui.Ink;
         BackColor = Ui.Canvas;
@@ -17,41 +27,37 @@ internal sealed class StorageInfoDialog : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         ShowInTaskbar = false;
         var layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize,
-            SizeType.Percent, SizeType.AutoSize);
+            SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize);
         layout.Padding = new Padding(16);
-        var edition = Ui.Label(isTest ? $"検証版　登録 {count:N0} 件" : $"通常版　登録 {count:N0} 件");
-        edition.Font = Ui.Bold;
-        edition.Margin = new Padding(0, 0, 0, 10);
-        var folder = new TextBox { Text = path, ReadOnly = true, Anchor = AnchorStyles.Left | AnchorStyles.Right,
-            AccessibleName = "接続先の保存先", Margin = new Padding(0, 0, 8, 0) };
-        var global = Ui.Button("アプリ共通設定", (_, _) => editGlobal());
-        global.Margin = Padding.Empty;
-        var storage = new TableLayoutPanel
-        {
-            ColumnCount = 2, RowCount = 1, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 9)
-        };
-        storage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        storage.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        storage.Controls.Add(folder, 0, 0);
-        storage.Controls.Add(global, 1, 0);
-        var status = new Label { Text = result, Dock = DockStyle.Fill, AccessibleName = "保存結果の詳細" };
-        var close = Ui.Button("閉じる", primary: true);
-        close.DialogResult = DialogResult.OK;
-        var restore = Ui.Button("バックアップから復元");
-        restore.DialogResult = DialogResult.Retry;
-        var backup = Ui.Button("バックアップを作成");
-        backup.DialogResult = DialogResult.Yes;
-        foreach (Button action in new[] { close, restore, backup })
-            action.Click += (_, _) => { if (!Modal) Close(); };
-        layout.Controls.Add(edition, 0, 0);
+        _edition.Font = Ui.Bold;
+        _edition.Margin = new Padding(0, 0, 0, 10);
+        var folder = new TextBox { Text = path, ReadOnly = true, Dock = DockStyle.Fill,
+            AccessibleName = "接続先の保存先", Margin = new Padding(0, 3, 0, 9) };
+        var back = Ui.Button("戻る", (_, _) => Close(), primary: true);
+        var createBackup = Ui.Button("バックアップを作成", (_, _) => create(this));
+        var restoreBackup = Ui.Button("バックアップから復元", (_, _) => restore(this));
+        layout.Controls.Add(_edition, 0, 0);
         layout.Controls.Add(Ui.Label("接続先の保存先"), 0, 1);
-        layout.Controls.Add(storage, 0, 2);
+        layout.Controls.Add(folder, 0, 2);
         layout.Controls.Add(Ui.Label("保存結果"), 0, 3);
-        layout.Controls.Add(status, 0, 4);
-        layout.Controls.Add(Ui.Row(close, backup, restore), 0, 5);
+        layout.Controls.Add(_storageStatus, 0, 4);
+        layout.Controls.Add(_operationStatus, 0, 5);
+        layout.Controls.Add(Ui.Row(back, createBackup, restoreBackup), 0, 6);
         Controls.Add(layout);
-        AcceptButton = close;
-        CancelButton = close;
+        CancelButton = back;
+        UpdateStorage(count, result);
+    }
+
+    internal void UpdateStorage(int count, string result)
+    {
+        _edition.Text = $"{(_isTest ? "検証版" : "通常版")}　登録 {count:N0} 件";
+        _storageStatus.Text = result;
+    }
+
+    internal void ReportOperation(string message, bool error = false)
+    {
+        _operationStatus.ForeColor = error ? Color.Firebrick : Ui.Ink;
+        _operationStatus.Text = message;
     }
 }
 
@@ -103,26 +109,26 @@ internal sealed class GlobalSettingsEditor : EditorForm
     private readonly CheckBox _showAccounts = new() { AutoSize = true, Text = "接続先一覧にアカウント名を表示する" };
     private SessionOptions? _newConnectionOptions;
     private readonly GlobalPreferenceStore _store;
+    private readonly TextBox? _loadFailure;
     internal GlobalPreferences Settings { get; private set; }
 
     internal GlobalSettingsEditor(GlobalPreferenceStore store, GlobalPreferences settings, string? loadFailure = null,
-        ResolutionPresetStore? resolutions = null, Action? resolutionsSaved = null)
+        ResolutionPresetStore? resolutions = null, Action? resolutionsSaved = null,
+        Action<GlobalSettingsEditor>? showBackup = null)
         : base("アプリ共通設定")
     {
         _store = store;
         Settings = settings;
-        _newConnectionOptions = settings.NewConnectionOptions;
         _clipboard.Items.AddRange(["ボタンで同期", "常時双方向・テキストのみ", "常時双方向・テキスト、画像、ファイル", "同期しない"]);
-        _clipboard.SelectedIndex = (int)settings.Clipboard;
-        _fullScreen.Checked = settings.FullScreenOnMaximize;
-        _reconnect.Checked = settings.AutoReconnect;
-        _confirmReconnect.Checked = settings.ConfirmReconnect;
         if (loadFailure is not null)
-            AddField("読み込み失敗", new TextBox
+        {
+            _loadFailure = new TextBox
             {
                 Text = loadFailure.Replace("\n", Environment.NewLine), Multiline = true, ReadOnly = true, Height = 88,
                 ScrollBars = ScrollBars.Vertical, AccessibleName = "アプリ共通設定の読み込み失敗の詳細"
-            });
+            };
+            AddField("", _loadFailure);
+        }
         AddField("新規接続先", Ui.Button("初期値を編集", (_, _) =>
         {
             var editor = new NewConnectionDefaultsEditor(_newConnectionOptions ?? SessionOptions.Default);
@@ -139,8 +145,6 @@ internal sealed class GlobalSettingsEditor : EditorForm
             AutoSize = true, MaximumSize = new Size(400, 0),
             Text = "次回接続から適用。テキスト限定モードや標準の手動同期が使えないときは、接続先で音声補助プログラムを --clipboard-text 付きで起動してください。"
         });
-        _sourceName.Text = settings.FullScreenSourceName ?? Environment.MachineName;
-        _useMachineName = settings.FullScreenSourceName is null;
         _sourceName.TextChanged += (_, _) => _useMachineName = false;
         AddField("接続元の表示名", Ui.Row(_sourceName, Ui.Button("PC名に戻す", (_, _) =>
         {
@@ -148,16 +152,42 @@ internal sealed class GlobalSettingsEditor : EditorForm
             _useMachineName = true;
         })));
         AddField("最大化時の動作", _fullScreen);
-        _showAccounts.Checked = settings.ShowCatalogAccounts;
         AddField("接続先一覧", _showAccounts);
         AddField("通信断", _reconnect);
         AddField("再接続の確認", _confirmReconnect);
         _background.Items.AddRange(BackgroundChoices.Select(choice => choice.Name).ToArray());
         _background.TextChanged += (_, _) => _backgroundPreview.BackColor = TryReadBackground(out int? rgb)
             ? Ui.DesktopBackground(rgb) : SystemColors.Control;
+        AddField("接続画面の余白色", Ui.Row(_background, _backgroundPreview, Ui.Label("#RRGGBB も指定可")));
+        if (showBackup is not null)
+        {
+            var backup = Ui.Button("バックアップ・復元", (_, _) => showBackup(this));
+            backup.AccessibleName = backup.Text;
+            AddField("データ管理", backup);
+        }
+        LoadValues(settings);
+    }
+
+    internal void ReloadRestoredSettings(GlobalPreferences settings)
+    {
+        _loadFailure?.Hide();
+        ShowError("");
+        LoadValues(settings);
+    }
+
+    private void LoadValues(GlobalPreferences settings)
+    {
+        Settings = settings;
+        _newConnectionOptions = settings.NewConnectionOptions;
+        _clipboard.SelectedIndex = (int)settings.Clipboard;
+        _fullScreen.Checked = settings.FullScreenOnMaximize;
+        _reconnect.Checked = settings.AutoReconnect;
+        _confirmReconnect.Checked = settings.ConfirmReconnect;
+        _sourceName.Text = settings.FullScreenSourceName ?? Environment.MachineName;
+        _useMachineName = settings.FullScreenSourceName is null;
+        _showAccounts.Checked = settings.ShowCatalogAccounts;
         _background.Text = BackgroundChoices.FirstOrDefault(choice => choice.Rgb == settings.DesktopBackgroundRgb).Name ??
             $"#{settings.DesktopBackgroundRgb:X6}";
-        AddField("接続画面の余白色", Ui.Row(_background, _backgroundPreview, Ui.Label("#RRGGBB も指定可")));
     }
 
     private void EditResolutions(ResolutionPresetStore store, Action? saved)

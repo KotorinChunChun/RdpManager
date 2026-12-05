@@ -27,36 +27,25 @@ internal sealed partial class MainForm
         RefreshCatalog();
     }
 
-    private StorageInfoDialog? _settingsWindow;
+    private GlobalSettingsEditor? _settingsWindow;
 
-    private void ShowStorageInfo()
+    private void ShowGlobalSettings()
     {
         if (_settingsWindow is { IsDisposed: false } open)
         {
             (open.OwnedForms.LastOrDefault(form => form.Visible) ?? open).Activate();
             return;
         }
-        var dialog = new StorageInfoDialog(_isTest, _store.FilePath, _profiles.Count, _storageStatus, () =>
+        var editor = new GlobalSettingsEditor(_globalStore, _global, _globalLoadFailure, _resolutions, () =>
         {
-            if (_settingsWindow is not { Enabled: true } parent) return;
-            var editor = new GlobalSettingsEditor(_globalStore, _global, _globalLoadFailure, _resolutions, () =>
-            {
-                foreach (SessionWindow session in _active.Values)
-                    session.RefreshResolutionChoices();
-            });
-            SettingsWindow.Show(parent, editor, result =>
-            {
-                if (result == DialogResult.OK) ApplyGlobalSettings(editor.Settings);
-            });
-        });
-        _settingsWindow = dialog;
-        SettingsWindow.Show(this, dialog, result =>
+            foreach (SessionWindow session in _active.Values)
+                session.RefreshResolutionChoices();
+        }, ShowBackupSettings);
+        _settingsWindow = editor;
+        SettingsWindow.Show(this, editor, result =>
         {
             _settingsWindow = null;
-            if (result == DialogResult.Retry)
-                RestoreCatalog();
-            else if (result == DialogResult.Yes)
-                SaveSettingsBackup();
+            if (result == DialogResult.OK) ApplyGlobalSettings(editor.Settings);
         });
     }
 
@@ -893,38 +882,6 @@ internal sealed partial class MainForm
 
     private bool CanRestoreCatalog() => _opening.Count == 0 && _active.Count == 0 && _launchingOfficial.Count == 0 &&
         !_tiles.Any(tile => tile.Managed is null && tile.ProfileId.HasValue && tile.IsAlive);
-
-    private void RestoreCatalog()
-    {
-        if (!CanRestoreCatalog())
-        {
-            ShowFailure("接続を切断し、関連付けた公式RDPを分離してから復元してください。");
-            return;
-        }
-        using var editor = new DataPathEditor("バックアップから復元", "読み込む", "");
-        if (editor.ShowDialog(this) != DialogResult.OK)
-            return;
-        try
-        {
-            if (SettingsBackup.Read(editor.SelectedPath, _store.DataDirectory) is { } backup)
-            {
-                RestoreSettingsBackup(backup);
-                return;
-            }
-            var profiles = ProfileStore.ReadBackup(editor.SelectedPath);
-            if (!NoticeDialog.Confirm(this, $"登録一覧を {profiles.Count:N0} 件のバックアップに置き換えますか？\n現在の一覧は自動で退避します。") ||
-                !CanRestoreCatalog())
-                return;
-            string? preserved = _store.Restore(profiles);
-            ApplyRestoredCatalog(profiles);
-            _status.Text = preserved is null ? $"{profiles.Count:N0} 件を復元しました。" :
-                $"{profiles.Count:N0} 件を復元しました。退避ファイル　{Path.GetFileName(preserved)}";
-        }
-        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            ShowFailure($"復元できません。{ex.Message}");
-        }
-    }
 
     private void ApplyRestoredCatalog(IReadOnlyList<Profile> profiles)
     {

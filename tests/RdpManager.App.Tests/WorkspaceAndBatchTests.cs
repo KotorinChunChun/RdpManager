@@ -70,7 +70,7 @@ internal static partial class Program
         move.Invoke(manager, [active[right.Id], panes.LeftTabs, null]);
         move.Invoke(manager, [active[detached.Id], panes.LeftTabs, null]);
         new WorkspaceLayoutStore(Path.Combine(store.DataDirectory, "workspace-layout.json")).Save(saved);
-        var workspace = ButtonNamed(manager, "接続先データの設定").ContextMenuStrip!.Items.OfType<ToolStripMenuItem>()
+        var workspace = ButtonNamed(manager, "アプリ共通設定").ContextMenuStrip!.Items.OfType<ToolStripMenuItem>()
             .Single(item => item.Text == "タブ・ウィンドウ配置の保存・復元");
         UseModal<NoticeDialog>(workspace.PerformClick, dialog =>
         {

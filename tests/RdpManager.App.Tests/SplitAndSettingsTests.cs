@@ -31,27 +31,23 @@ internal static partial class Program
                 Require(session.DesktopDropArea.BackColor == Ui.Sidebar, "The old settings changed the default appearance.");
                 typeof(SessionWindow).GetProperty(nameof(SessionWindow.HasConnection), flags)!.SetValue(session, true);
 
-                UseModal<StorageInfoDialog>(() => ButtonNamed(manager, "接続先データの設定").PerformClick(), storage =>
+                UseModal<GlobalSettingsEditor>(() => ButtonNamed(manager, "アプリ共通設定").PerformClick(), editor =>
                 {
-                    UseModal<GlobalSettingsEditor>(() => ButtonNamed(storage, "アプリ共通設定").PerformClick(), editor =>
-                    {
-                        var input = ControlOf<ComboBox>(editor, combo => combo.AccessibleName == "接続画面の余白色");
-                        var preview = ControlOf<Panel>(editor, control => control.AccessibleName == "余白色のプレビュー");
-                        RequireInsideEditor(editor, input);
-                        RequireInsideEditor(editor, preview);
-                        Require(input.Text == "濃紺（標準）" && preview.BackColor == Ui.Sidebar, "The default color preview is wrong.");
-                        input.SelectedIndex = input.FindStringExact("白");
-                        Require(preview.BackColor.ToArgb() == Color.White.ToArgb(),
-                            $"Selecting a color did not update the preview: {input.Text}, {preview.BackColor}.");
-                        input.Text = "#12XX34";
-                        ButtonNamed(editor, "保存").PerformClick();
-                        Require(editor.Visible && preferences.Load().DesktopBackgroundRgb is null,
-                            "An invalid color was saved.");
-                        input.Text = "#315a73";
-                        Require(preview.BackColor == selected, "The custom color was not previewed.");
-                        ButtonNamed(editor, "保存").PerformClick();
-                    });
-                    ButtonNamed(storage, "閉じる").PerformClick();
+                    var input = ControlOf<ComboBox>(editor, combo => combo.AccessibleName == "接続画面の余白色");
+                    var preview = ControlOf<Panel>(editor, control => control.AccessibleName == "余白色のプレビュー");
+                    RequireInsideEditor(editor, input);
+                    RequireInsideEditor(editor, preview);
+                    Require(input.Text == "濃紺（標準）" && preview.BackColor == Ui.Sidebar, "The default color preview is wrong.");
+                    input.SelectedIndex = input.FindStringExact("白");
+                    Require(preview.BackColor.ToArgb() == Color.White.ToArgb(),
+                        $"Selecting a color did not update the preview: {input.Text}, {preview.BackColor}.");
+                    input.Text = "#12XX34";
+                    ButtonNamed(editor, "保存").PerformClick();
+                    Require(editor.Visible && preferences.Load().DesktopBackgroundRgb is null,
+                        "An invalid color was saved.");
+                    input.Text = "#315a73";
+                    Require(preview.BackColor == selected, "The custom color was not previewed.");
+                    ButtonNamed(editor, "保存").PerformClick();
                 });
 
                 Require(preferences.Load().DesktopBackgroundRgb == rgb && session.HasConnection &&

@@ -78,18 +78,20 @@ internal static partial class Program
         using var detached = new Form();
         main.Show();
         detached.Show();
-        ButtonNamed(main, "接続先データの設定").PerformClick();
-        var storage = Application.OpenForms.OfType<StorageInfoDialog>().Single();
-        Require(!main.Enabled && detached.Enabled && storage.Enabled, "Storage settings blocked the independent window.");
-        ButtonNamed(storage, "アプリ共通設定").PerformClick();
+        ButtonNamed(main, "アプリ共通設定").PerformClick();
         var global = Application.OpenForms.OfType<GlobalSettingsEditor>().Single();
-        Require(!storage.Enabled && !main.Enabled && detached.Enabled, "Common settings blocked the independent window.");
+        Require(!main.Enabled && detached.Enabled && global.Enabled, "Common settings blocked the independent window.");
+        ButtonNamed(global, "バックアップ・復元").PerformClick();
+        var storage = Application.OpenForms.OfType<StorageInfoDialog>().Single();
+        Require(!global.Enabled && !main.Enabled && detached.Enabled && storage.Enabled,
+            "The backup page blocked the independent window.");
+        ButtonNamed(storage, "戻る").PerformClick();
+        Require(global.Enabled, "Closing the backup page did not restore common settings.");
         ButtonNamed(global, "候補を編集").PerformClick();
         var resolution = Application.OpenForms.OfType<ResolutionPresetsEditor>().Single();
         Require(!global.Enabled && !main.Enabled && detached.Enabled, "The resolution editor blocked the independent window.");
         ((Button)resolution.CancelButton!).PerformClick();
         ((Button)global.CancelButton!).PerformClick();
-        ButtonNamed(storage, "閉じる").PerformClick();
         Require(main.Enabled && detached.Enabled, "Closing settings did not restore the main window.");
         var order = typeof(MainForm).GetMethod("OrderDetachedMenu", BindingFlags.Static | BindingFlags.NonPublic)!;
         using var menu = new ContextMenuStrip();

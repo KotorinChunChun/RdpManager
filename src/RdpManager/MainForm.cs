@@ -190,8 +190,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 (sender, _) => ShowTemplateCommands((Control)sender!), opensMenu: true),
             new ToolbarButton("出力", ToolbarIcon.Export, _toolbarHint, (_, _) => BackupCatalog()));
         _rail.Controls.Add(dataActions, 0, 4);
-        var dataSettings = Ui.Button("設定", (_, _) => ShowStorageInfo());
-        dataSettings.AccessibleName = "接続先データの設定";
+        var dataSettings = Ui.Button("設定", (_, _) => ShowGlobalSettings());
+        dataSettings.AccessibleName = "アプリ共通設定";
         var workspaceMenu = new ContextMenuStrip { Font = Ui.Body };
         workspaceMenu.Items.Add("タブ・ウィンドウ配置の保存・復元", null, async (_, _) => await ShowWorkspaceAsync());
         dataSettings.ContextMenuStrip = workspaceMenu;

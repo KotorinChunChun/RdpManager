@@ -97,7 +97,7 @@ internal static partial class Program
         var edit = ButtonNamed(manager, "編集");
         var connect = ButtonNamed(manager, "接続");
         var reconnect = ButtonNamed(manager, "再接続");
-        var settings = ButtonNamed(manager, "接続先データの設定");
+        var settings = ButtonNamed(manager, "アプリ共通設定");
         Require(templates.Parent == output.Parent && templates.Top == output.Top && templates.Right <= output.Left &&
                 templates.Parent != add.Parent && templates.Parent!.Top >= groups.Bottom &&
                 templates.Parent.Bottom <= settings.Top && settings.Top - templates.Parent.Bottom <= 5,
@@ -645,6 +645,8 @@ internal static partial class Program
 
     private static void VerifyStorageInformationAndFailedSave(string directory)
     {
+        directory = Path.Combine(directory, "storage-settings");
+        Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, "retry.json");
         var store = new ProfileStore(path);
         using var manager = new MainForm(store, isTest: true);
@@ -677,22 +679,35 @@ internal static partial class Program
         }
 
         Require(store.Load().Single().Name == "再試行の確認", "The preserved input could not be saved on retry.");
-        UseModal<StorageInfoDialog>(() => ControlOf<Button>(manager, button => button.AccessibleName == "接続先データの設定").PerformClick(), dialog =>
+        UseModal<GlobalSettingsEditor>(() => ButtonNamed(manager, "アプリ共通設定").PerformClick(), editor =>
         {
-            dialog.Size = dialog.MinimumSize;
-            dialog.PerformLayout();
-            var field = ControlOf<TextBox>(dialog, control => control.AccessibleName == "接続先の保存先");
-            var global = ButtonNamed(dialog, "アプリ共通設定");
-            Require(field.Parent == global.Parent && field.Width > 200 && field.Right < global.Left &&
-                Math.Abs((field.Top + field.Bottom) - (global.Top + global.Bottom)) <= 2 && global.Parent!.ClientRectangle.Contains(global.Bounds),
-                "App-wide settings is not aligned next to the storage path at minimum width.");
-            Require(!Children(dialog).OfType<Button>().Any(button => button.Text.Contains("作業配置", StringComparison.Ordinal)),
-                "The storage dialog still contains the workspace button.");
-            Require(field.Text == path && field.ReadOnly, "The window reports the wrong storage path.");
-            Require(Children(dialog).OfType<Label>().Any(label => label.Text == "検証版　登録 1 件"), "The settings window lacks the edition or catalog count.");
-            Require(ControlOf<Label>(dialog, control => control.AccessibleName == "保存結果の詳細").Text.StartsWith("保存しました", StringComparison.Ordinal),
-                "The settings window does not show the result of the retry.");
-            ButtonNamed(dialog, "閉じる").PerformClick();
+            Require(!Application.OpenForms.OfType<StorageInfoDialog>().Any() &&
+                !Children(editor).OfType<Button>().Any(button => button.Text == "バックアップを作成"),
+                "The Settings button must initially show only common settings.");
+            var backupButton = ButtonNamed(editor, "バックアップ・復元");
+            RequireInsideEditor(editor, backupButton);
+            UseModal<StorageInfoDialog>(() => backupButton.PerformClick(), page =>
+            {
+                page.Size = page.MinimumSize;
+                page.PerformLayout();
+                var field = ControlOf<TextBox>(page, control => control.AccessibleName == "接続先の保存先");
+                Require(field.Width > 300 && field.Text == path && field.ReadOnly &&
+                    page.ClientRectangle.Contains(page.RectangleToClient(field.RectangleToScreen(field.ClientRectangle))),
+                    "The backup page does not show the full-width, read-only storage path.");
+                foreach (string command in new[] { "戻る", "バックアップを作成", "バックアップから復元" })
+                {
+                    var button = ButtonNamed(page, command);
+                    Require(page.ClientRectangle.Contains(page.RectangleToClient(button.RectangleToScreen(button.ClientRectangle))),
+                        $"The command is clipped at minimum size: {command}.");
+                }
+                Require(Children(page).OfType<Label>().Any(label => label.Text == "検証版　登録 1 件"),
+                    "The backup page lacks the edition or catalog count.");
+                Require(ControlOf<Label>(page, control => control.AccessibleName == "保存結果の詳細").Text.StartsWith("保存しました", StringComparison.Ordinal),
+                    "The backup page does not show the result of the retry.");
+                ButtonNamed(page, "戻る").PerformClick();
+            });
+            Require(editor.Enabled && editor.Visible, "Returning from the backup page did not reactivate common settings.");
+            ButtonNamed(editor, "キャンセル").PerformClick();
         });
         string backup = Path.Combine(directory, "output.json");
         UseModal<DataPathEditor>(() => ButtonNamed(manager, "出力").PerformClick(), dialog =>
@@ -734,14 +749,43 @@ internal static partial class Program
         Require(!failure.Visible && tabs.Parent!.Bottom == tabs.Parent.Parent!.ClientSize.Height,
             "Dismissing a failure did not give the workspace its full height.");
         window.DisconnectAndClose();
-        UseModal<DataPathEditor>(() =>
-            UseModal<StorageInfoDialog>(() => ControlOf<Button>(manager, button => button.AccessibleName == "接続先データの設定").PerformClick(),
-                dialog => ButtonNamed(dialog, "バックアップから復元").PerformClick()),
-            dialog =>
+        var preferences = new GlobalPreferenceStore(Path.Combine(directory, "application-settings.json"));
+        preferences.Save(new GlobalPreferences { ShowCatalogAccounts = true });
+        string settingsBackup = Path.Combine(directory, "settings-navigation-backup.json");
+        UseModal<GlobalSettingsEditor>(() => ButtonNamed(manager, "アプリ共通設定").PerformClick(), root =>
+        {
+            var showAccounts = ControlOf<CheckBox>(root, box => box.Text == "接続先一覧にアカウント名を表示する");
+            UseModal<StorageInfoDialog>(() => ButtonNamed(root, "バックアップ・復元").PerformClick(), page =>
             {
-                Require(dialog.Text.StartsWith("バックアップから復元", StringComparison.Ordinal), "Settings did not route to restore.");
-                ButtonNamed(dialog, "キャンセル").PerformClick();
+                UseModal<DataPathEditor>(() =>
+                    UseModal<BackupSelectionDialog>(() => ButtonNamed(page, "バックアップを作成").PerformClick(),
+                        selection => ButtonNamed(selection, "続ける").PerformClick()), file =>
+                {
+                    ControlOf<TextBox>(file).Text = settingsBackup;
+                    ButtonNamed(file, "保存").PerformClick();
+                });
+                Require(SettingsBackup.Read(settingsBackup, directory)!.Included.Contains("application-settings.json") &&
+                    ControlOf<Label>(page, label => label.AccessibleName == "バックアップ・復元の結果").Text.Contains("保存しました", StringComparison.Ordinal),
+                    "Creating a backup from the subpage did not preserve common settings or report the result.");
+                UseModal<DataPathEditor>(() => ButtonNamed(page, "バックアップから復元").PerformClick(), file =>
+                    ButtonNamed(file, "キャンセル").PerformClick());
+                Require(page.Visible && page.Enabled && !root.Enabled,
+                    "Canceling restore did not return to the backup page.");
+                UseModal<BackupSelectionDialog>(() =>
+                    UseModal<DataPathEditor>(() => ButtonNamed(page, "バックアップから復元").PerformClick(), file =>
+                    {
+                        ControlOf<TextBox>(file).Text = settingsBackup;
+                        ButtonNamed(file, "読み込む").PerformClick();
+                    }), selection => ButtonNamed(selection, "復元").PerformClick());
+                Require(showAccounts.Checked && ControlOf<DataGridView>(manager).Columns["account"]!.Visible &&
+                    ControlOf<Label>(page, label => label.AccessibleName == "バックアップ・復元の結果").Text.StartsWith("復元しました", StringComparison.Ordinal),
+                    "Restoring settings did not update the open common settings page, catalog and result.");
+                ButtonNamed(page, "戻る").PerformClick();
             });
+            ButtonNamed(root, "保存").PerformClick();
+        });
+        Require(preferences.Load().ShowCatalogAccounts, "Saving after restore reapplied stale settings.");
+        File.Delete(preferences.FilePath);
         manager.Close();
     }
 
@@ -766,18 +810,14 @@ internal static partial class Program
                 ButtonNamed(dialog, "閉じる").PerformClick();
             });
             ButtonNamed(manager, "通知を閉じる").PerformClick();
-            UseModal<StorageInfoDialog>(() => ButtonNamed(manager, "接続先データの設定").PerformClick(), storage =>
+            UseModal<GlobalSettingsEditor>(() => ButtonNamed(manager, "アプリ共通設定").PerformClick(), editor =>
             {
-                UseModal<GlobalSettingsEditor>(() => ButtonNamed(storage, "アプリ共通設定").PerformClick(), editor =>
-                {
-                    var error = ControlOf<TextBox>(editor, box => box.AccessibleName == "アプリ共通設定の読み込み失敗の詳細");
-                    Require(error.Visible && error.ReadOnly && error.Text.Contains(path, StringComparison.Ordinal) &&
-                        error.Text.Contains("理由　", StringComparison.Ordinal) &&
-                        ControlOf<ComboBox>(editor, combo => combo.AccessibleName == "クリップボード").SelectedItem as string == "同期しない",
-                        "The common settings screen does not show the error and safe clipboard fallback.");
-                    ButtonNamed(editor, "キャンセル").PerformClick();
-                });
-                ButtonNamed(storage, "閉じる").PerformClick();
+                var error = ControlOf<TextBox>(editor, box => box.AccessibleName == "アプリ共通設定の読み込み失敗の詳細");
+                Require(error.Visible && error.ReadOnly && error.Text.Contains(path, StringComparison.Ordinal) &&
+                    error.Text.Contains("理由　", StringComparison.Ordinal) &&
+                    ControlOf<ComboBox>(editor, combo => combo.AccessibleName == "クリップボード").SelectedItem as string == "同期しない",
+                    "The common settings screen does not show the error and safe clipboard fallback.");
+                ButtonNamed(editor, "キャンセル").PerformClick();
             });
             Require(File.ReadAllText(path) == damaged, "Merely viewing the common settings changed the damaged file.");
             manager.Close();
