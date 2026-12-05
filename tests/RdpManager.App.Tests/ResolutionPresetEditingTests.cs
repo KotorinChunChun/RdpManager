@@ -10,6 +10,10 @@ internal static partial class Program
         File.WriteAllText(path, """[{"width":1438,"height":900}]""");
         var store = new ResolutionPresetStore(path);
         var global = new GlobalPreferenceStore(Path.Combine(directory, "preset-global.json"));
+        var profileStore = new ProfileStore(Path.Combine(directory, "preset-profile.json"));
+        var previousProfile = new Profile { Name = "候補編集の試験", Host = "fixture.invalid",
+            Options = SessionOptions.Default with { Width = 1438, Height = 900, LockAspectRatio = false } };
+        profileStore.Save([previousProfile]);
         var builtIn = new ResolutionPreset(1440, 900);
         var legacy = new ResolutionPreset(1438, 900);
         var added = new ResolutionPreset(1234, 900);
@@ -110,9 +114,17 @@ internal static partial class Program
                 var height = ControlOf<NumericUpDown>(form, field => field.AccessibleName == "高さ");
                 var lockRatio = ControlOf<CheckBox>(form, control => control.Text == "縦横比を固定");
                 var preview = ControlOf<ResolutionComparisonPreview>(form);
+                list.SelectedItem = fhd;
+                Require(lockRatio.Checked && width.Value == 1920 && height.Value == 1080,
+                    "The shared editor did not initially lock the selected preset's aspect ratio.");
+                width.Value = 1600;
+                Require(height.Value == 900, "Width changes did not maintain the selected 16:9 aspect ratio.");
+                lockRatio.Checked = false;
+                width.Value = 1500;
+                Require(height.Value == 900, "Disabling the ratio lock did not allow independent axes.");
                 list.SelectedItem = firstPreset;
                 Require(!lockRatio.Checked && name.Text == "SVGA" && width.Value == 800 && height.Value == 600,
-                    "The selected preset should start with its exact dimensions and independent axes.");
+                    "Reading another preset changed its exact size or reenabled locking during the same edit.");
                 Require(!Children(form).OfType<TextBox>().Any(field => field.AccessibleName == "追加する解像度"),
                     "The separate resolution string field is still present.");
                 name.Text = "業務用";
@@ -158,6 +170,8 @@ internal static partial class Program
 
             Edit(form =>
             {
+                Require(ControlOf<CheckBox>(form, field => field.Text == "縦横比を固定").Checked,
+                    "Reopening the shared editor did not restore its default ratio lock.");
                 ButtonNamed(form, "既定サイズを追加").PerformClick();
                 ButtonNamed(form, "候補を保存").PerformClick();
             });
@@ -204,6 +218,8 @@ internal static partial class Program
                 ButtonNamed(form, "削除").PerformClick();
             }
         });
-        Console.WriteLine("PASS Shared resolution settings edit, cancel, reload and restore built-in choices.");
+        Require(profileStore.Load().Single().Options == previousProfile.Options,
+            "Changing shared preset defaults rewrote the saved resolution or ratio lock of an individual profile.");
+        Console.WriteLine("PASS Shared resolution settings edit, cancel, reload, restore built-in choices and preserve the aspect-ratio setting of existing profiles.");
     }
 }

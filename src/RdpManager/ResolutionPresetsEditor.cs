@@ -7,7 +7,7 @@ internal sealed class ResolutionPresetsEditor : EditorForm
     private readonly ResolutionPresetStore _store;
     private readonly List<ResolutionPreset> _choices;
     private readonly List<string> _groups;
-    private readonly AspectResolutionFields _dimensions = new(ComparisonDefault, locked: false);
+    private readonly AspectResolutionFields _dimensions = new(ComparisonDefault, locked: true);
     private readonly Button _applyCandidate;
     private ResolutionPreset _loadedSize;
     private string _loadedName = "";

@@ -99,7 +99,7 @@ internal sealed partial class SessionWindow
         return Screen.FromControl(_presentation).WorkingArea;
     }
 
-    private void RecordingCompleted(SavedRecording recording, Rectangle area)
+    private void RecordingCompleted(SavedRecording recording)
     {
         try { _lastRecordings?.Save(ProfileId, recording.Part, recording.Files.Select(file => file.Path).ToArray()); }
         finally
@@ -107,15 +107,15 @@ internal sealed partial class SessionWindow
             Control dispatcher = _noticeHost ?? this;
             if (!dispatcher.IsDisposed && dispatcher.IsHandleCreated)
             {
-                try { dispatcher.BeginInvoke(() => ShowRecordingToast(recording, area)); }
+                try { dispatcher.BeginInvoke(() => ShowRecordingToast(recording)); }
                 catch (InvalidOperationException) { }
             }
         }
     }
 
-    private void ShowRecordingToast(SavedRecording recording, Rectangle area)
+    private void ShowRecordingToast(SavedRecording recording)
     {
-        if (area.IsEmpty) return;
+        if (recording.WorkingArea.IsEmpty) return;
         var items = recording.Files.Select(file =>
         {
             Bitmap? preview = null;
@@ -127,7 +127,7 @@ internal sealed partial class SessionWindow
             }
             return new CaptureToastItem($"画面 {file.Screen}", preview, file.Path);
         }).ToArray();
-        CaptureToast.Display(area,
+        CaptureToast.Display(recording.WorkingArea,
             $"「{ProfileName}」の録画を保存しました（区間 {recording.Part}・{recording.Duration:hh\\:mm\\:ss}）\n{Path.GetDirectoryName(recording.Files[0].Path)}",
             items);
     }
@@ -207,7 +207,9 @@ internal sealed partial class SessionWindow
     {
         if (_recording is not null || !HasConnection || _dualView is not { HasRecordingFrame: true })
             throw new InvalidOperationException("この接続から録画を開始できません。");
-        var recording = new RecordingSession(options, RecordingCompleted);
+        var recording = new RecordingSession(options, RecordingCompleted,
+            () => _presentation.Visible && _presentation.FindForm() is { WindowState: not FormWindowState.Minimized }
+                ? CaptureWorkingArea() : Rectangle.Empty, CaptureWorkingArea());
         _recording = recording;
         _recordingTimer.Start();
         CaptureRecordingTick();
@@ -219,7 +221,7 @@ internal sealed partial class SessionWindow
         if (_recording is not { } recording) return;
         if (HasConnection && _dualView is { } view)
         {
-            try { recording.Sample(view, CaptureWorkingArea); }
+            try { recording.Sample(view); }
             catch (IOException ex)
             {
                 _ = StopRecordingAsync(ex.Message);

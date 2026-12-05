@@ -108,6 +108,8 @@ internal static partial class Program
             new("disconnect", VerifyDisconnectConfirmation, "Disconnect in a tab asks for confirmation and cancellation keeps the session"),
             new("screenshot", () => VerifyScreenshotPreferences(Catalog(), directory), "Screenshot folder settings and optional PNG use the specified path"),
             new("recording", () => VerifyRecording(Catalog(), directory)),
+            new("recording-independent-save", () => VerifyRecordingIndependentMp4(directory)),
+            new("recording-notification-placement", () => VerifyRecordingNotificationPlacement(Catalog(), directory)),
             new("capture-delivery", () => VerifyCaptureDelivery(Catalog(), directory)),
             new("capture-drag-explorer", () => VerifyNativeConsecutiveCaptureDrag(directory), Interactive: true),
             new("account-choice", () => VerifyAccountChoice(Catalog()), "An unspecified connection asks for its account and can be cancelled"),
