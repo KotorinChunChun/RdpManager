@@ -10,14 +10,14 @@ internal sealed partial class SessionWindow
     private FullScreenOutput[]? _fullScreenOutputs;
     private string[]? _fullScreenDestinations;
     private string? _fullScreenAnchor;
+    private string? _singleOutputMonitor;
+    private bool _useCurrentMonitorOnly;
 
-    internal void RefreshFullScreenSourceName() => _fullScreenBar.RefreshHeader();
-
-    internal bool TryMaximizeAcrossMonitors()
+    internal bool TryMaximizeOnMonitor(string deviceName)
     {
         if (_fullScreen || !HasConnection || _dualView is null && _fullScreenDestinations is null)
             return false;
-        ToggleFullScreen();
+        ToggleFullScreenCore(deviceName);
         return _fullScreen;
     }
 
@@ -165,16 +165,21 @@ internal sealed partial class SessionWindow
             _hideHost(this);
     }
 
-    private void ToggleFullScreen()
+    private void ToggleFullScreen() => ToggleFullScreenCore(null);
+
+    private void ToggleFullScreenCore(string? maximizeMonitor)
     {
         if (_fullScreen)
         {
+            _fullScreenOutputs = null;
+            _fullScreenAnchor = _singleOutputMonitor = _monitorSwitchOrigin = null;
+            _useCurrentMonitorOnly = false;
+            ClearMonitorBars();
             _fullScreenBar.Exit();
             _fullScreenBar.SetViewport(null);
             SetFullScreenRegion(null);
-            _fullScreenOutputs = null;
-            _fullScreenAnchor = null;
             _dualView?.SetOutputs(null, 0);
+            _toolbar.SetRemoteResolutionCount(UsesDualMonitor ? RemoteMonitorCount : 0);
             _layout.Controls.Add(_toolbar, 0, 0);
             _fullScreen = false;
             _surface.Margin = new Padding(_surface.LogicalToDeviceUnits(WindowedDesktopMargin));
@@ -192,7 +197,9 @@ internal sealed partial class SessionWindow
         }
         else
         {
-            _fullScreenAnchor = Screen.FromControl(_presentation).DeviceName;
+            _fullScreenAnchor = maximizeMonitor ?? Screen.FromControl(_presentation).DeviceName;
+            _useCurrentMonitorOnly = maximizeMonitor is not null;
+            _singleOutputMonitor = _selectedRemoteMonitor >= 0 ? _fullScreenAnchor : null;
             RememberResizableBounds();
             _windowedBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             _fullScreen = true;
@@ -202,10 +209,10 @@ internal sealed partial class SessionWindow
             WindowState = FormWindowState.Normal;
             MinimumSize = Size.Empty;
             FormBorderStyle = FormBorderStyle.None;
+            _fullScreenBar.Enter();
             UpdateFullScreenOutputs();
             Activate();
             UpdateWindowTools();
-            _fullScreenBar.Enter();
         }
         UpdateWindowTools();
         LayoutDesktop();
@@ -213,7 +220,7 @@ internal sealed partial class SessionWindow
         _updated();
     }
 
-    private async void EditFullScreenDestination()
+    private async void EditFullScreenDestination(Control? anchor = null)
     {
         if (!_fullScreenDestinationButton.Enabled)
             return;
@@ -232,7 +239,7 @@ internal sealed partial class SessionWindow
             new MonitorSelection(UsesDualMonitor ? MonitorMode.EmbeddedDual : MonitorMode.Single));
         if (_fullScreenOutputs is { Length: > 0 } outputs)
         {
-            Rectangle area = Screen.FromRectangle(outputs[0].Bounds).WorkingArea;
+            Rectangle area = (anchor is null ? Screen.FromRectangle(outputs[0].Bounds) : Screen.FromControl(anchor)).WorkingArea;
             dialog.StartPosition = FormStartPosition.Manual;
             dialog.Load += (_, _) => dialog.Location = new Point(area.Left + Math.Max(0, (area.Width - dialog.Width) / 2),
                 area.Top + Math.Max(0, (area.Height - dialog.Height) / 2));
@@ -322,7 +329,11 @@ internal sealed partial class SessionWindow
     {
         _fullScreenDestinations = destinations;
         if (_fullScreen)
+        {
+            _useCurrentMonitorOnly = false;
+            _singleOutputMonitor = _selectedRemoteMonitor is int index && index >= 0 ? destinations.ElementAtOrDefault(index) : null;
             UpdateFullScreenOutputs();
+        }
     }
 
     private DesktopMonitor[] ResolveFullScreenDestinations(DesktopMonitor[] monitors)
@@ -338,21 +349,29 @@ internal sealed partial class SessionWindow
 
     private void UpdateFullScreenOutputs()
     {
-        DesktopMonitor[] assignments = ResolveFullScreenDestinations(DesktopMonitorMap.Read());
+        DesktopMonitor[] monitors = DesktopMonitorMap.Read();
+        DesktopMonitor[] assignments = ResolveFullScreenDestinations(monitors);
         int[]? selected = UsesDualMonitor && _selectedRemoteScreens?.All(index => index < assignments.Length) == true
             ? _selectedRemoteScreens : null;
+        string? target = _useCurrentMonitorOnly ? _fullScreenAnchor : selected is [int] ? _singleOutputMonitor : null;
+        if (monitors.FirstOrDefault(monitor => monitor.DeviceName == target) is { } requested)
+            Array.Fill(assignments, requested);
         var outputs = BuildFullScreenOutputs(assignments, selected);
-        _fullScreenOutputs = outputs;
-        Rectangle screen = DesktopMonitorMap.BoundsOf(outputs.Select(output => output.Bounds));
-        Bounds = screen;
-        if (!Visible)
-            Show();
-        if (Bounds != screen)
+        _updatingMonitorBars = true;
+        try
+        {
+            _fullScreenOutputs = outputs;
+            Rectangle screen = DesktopMonitorMap.BoundsOf(outputs.Select(output => output.Bounds));
             Bounds = screen;
-        SetFullScreenRegion(UsesDualMonitor ? BuildFullScreenRegion(outputs, screen.Location) : null);
-        _fullScreenBar.SetViewport(_presentation.RectangleToClient(outputs[0].Bounds));
-        _dualView?.SetOutputs(outputs, _fullScreenBar.ReservedHeight);
-        LayoutDesktop();
+            if (!Visible)
+                Show();
+            if (Bounds != screen)
+                Bounds = screen;
+            SetFullScreenRegion(UsesDualMonitor ? BuildFullScreenRegion(outputs, screen.Location) : null);
+            UpdateMonitorBars(outputs);
+        }
+        finally { _updatingMonitorBars = false; }
+        UpdateOutputReservations();
     }
 
     internal static FullScreenOutput[] BuildFullScreenOutputs(DesktopMonitor[] assignments, int selected) =>
@@ -380,8 +399,8 @@ internal sealed partial class SessionWindow
     {
         var output = _fullScreenOutputs?.FirstOrDefault(item => item.Sources.Contains(index));
         var size = output?.Bounds.Size ?? _surface.ClientSize;
-        if (output is not null && ReferenceEquals(output, _fullScreenOutputs?[0]))
-            size.Height = Math.Max(0, size.Height - _fullScreenBar.ReservedHeight);
+        if (output is not null)
+            size.Height = Math.Max(0, size.Height - BarFor(output.Bounds).ReservedHeight);
         return size;
     }
 
@@ -405,8 +424,7 @@ internal sealed partial class SessionWindow
             if (_fullScreen || _tabHost is not null || _closing || !Visible || WindowState != FormWindowState.Maximized ||
                 !_preferences().FullScreenOnMaximize)
                 return;
-            WindowState = FormWindowState.Normal;
-            ToggleFullScreen();
+            ToggleFullScreenCore(Screen.FromControl(this).DeviceName);
         });
     }
 
@@ -480,16 +498,24 @@ internal sealed partial class SessionWindow
         bool allowScaling = !_fitWindow || _fullScreen;
         _dualView?.SetScaling(_takingScreenshot || (allowScaling && _scaleToFit),
             !_takingScreenshot && allowScaling && _scaleUp);
+        if (_updatingMonitorBars) return;
         int margin = _fullScreen && !_automaticResolution ? _view?.Top ?? 0 : 0;
-        if (_fullScreenOutputs is { Length: > 0 } outputs && _dualView is { IsHandleCreated: true } dual &&
-            _fullScreenBar.ReservedHeight == 0)
+        if (_fullScreenOutputs is { Length: > 0 } outputs && _dualView is { IsHandleCreated: true } dual)
         {
-            Rectangle primary = dual.RectangleToClient(outputs[0].Bounds);
-            int desktopTop = dual.Projections().Where(item => item.Destination.Height > 0 && primary.Contains(item.Destination))
-                .Select(item => item.Destination.Top).DefaultIfEmpty(primary.Top).Min();
-            margin = Math.Max(0, desktopTop - primary.Top);
+            var projections = dual.Projections().ToArray();
+            foreach (var output in outputs)
+            {
+                FullScreenBar bar = BarFor(output.Bounds);
+                if (bar.ReservedHeight > 0) continue;
+                Rectangle area = dual.RectangleToClient(output.Bounds);
+                int top = projections.Where(item => item.Destination.Height > 0 && area.Contains(item.Clip) &&
+                    item.Destination.IntersectsWith(item.Clip)).Select(item => Math.Max(item.Destination.Top, item.Clip.Top))
+                    .DefaultIfEmpty(area.Top).Min();
+                bar.SetDesktopTopMargin(Math.Max(0, top - area.Top));
+            }
         }
-        _fullScreenBar.SetDesktopTopMargin(margin);
+        else
+            _fullScreenBar.SetDesktopTopMargin(margin);
     }
 
     private void LayoutDesktop(RdpView view)

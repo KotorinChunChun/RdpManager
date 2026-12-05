@@ -28,7 +28,11 @@ internal static class DualMonitorTest
             using var view = new DualMonitorView(EmbeddedMonitorLayout.FromSelection(configured, current));
             ((Panel)typeof(SessionWindow).GetField("_surface", privateInstance)!.GetValue(session)!).Controls.Add(view);
             typeof(SessionWindow).GetField("_dualView", privateInstance)!.SetValue(session, view);
-            session.WindowState = FormWindowState.Maximized;
+            typeof(SessionWindow).GetProperty(nameof(SessionWindow.HasConnection), privateInstance)!.SetValue(session, true);
+            var toggle = typeof(SessionWindow).GetMethod("ToggleFullScreen", privateInstance)!;
+            typeof(SessionWindow).GetMethod("UpdateDualDesktopSize", privateInstance)!.Invoke(session, null);
+            typeof(SessionWindow).GetMethod("SetStatus", privateInstance)!.Invoke(session, ["接続中", null, false]);
+            toggle.Invoke(session, null);
             Application.DoEvents();
             Rectangle occupied = DesktopMonitorMap.BoundsOf(selected.Select(monitor => monitor.Bounds));
             Ensure(session.IsFullScreen && session.Bounds == occupied && session.Region is not null &&
@@ -40,8 +44,17 @@ internal static class DualMonitorTest
                 selected[index].Bounds.Contains(view.RectangleToScreen(item.Destination))).All(fits => fits),
                 "The physical output rectangles were not mapped to the chosen monitors.");
             var choices = (ContextMenuStrip)typeof(SessionWindow).GetField("_dualLayoutMenu", privateInstance)!.GetValue(session)!;
+            VerifyBars();
+            OpenSwitch(selected[0]);
+            choices.Items[2].PerformClick();
+            VerifySingleOutput(selected[0], 1);
+            OpenSwitch(selected[0]);
+            choices.Items[0].PerformClick();
+            VerifyBars();
+            OpenSwitch(selected[1]);
             choices.Items[1].PerformClick();
-            VerifySingleOutput(selected[0], 0);
+            VerifySingleOutput(selected[1], 0);
+            OpenSwitch(selected[1]);
             choices.Items[2].PerformClick();
             VerifySingleOutput(selected[1], 1);
 
@@ -61,13 +74,52 @@ internal static class DualMonitorTest
             session.LeaveFullScreen();
             Ensure(!session.IsFullScreen && session.Region is null && view.Projections().Count() == 2,
                 "Leaving fullscreen did not restore the windowed layout.");
+            session.PlaceAt(Center(selected[1].Bounds));
             session.WindowState = FormWindowState.Maximized;
             Application.DoEvents();
-            Ensure(session.IsFullScreen && session.Bounds == unused.Bounds && view.Projections().Count() == 2,
-                "The changed destinations were lost on the next maximize.");
+            Ensure(session.IsFullScreen && session.Bounds == selected[1].Bounds && view.Projections().Count() == 2,
+                "The automatic fullscreen jumped to the saved fullscreen monitor.");
+            session.LeaveFullScreen();
+            toggle.Invoke(session, null);
+            Ensure(session.Bounds == unused.Bounds && view.Projections().Count() == 2,
+                "An explicit fullscreen did not use the updated destination settings.");
             session.LeaveFullScreen();
             Console.WriteLine($"PASS On {current.Length} physical displays: choose, move, release unselected screens, share one output, restore and maximize again");
             return 0;
+
+            void OpenSwitch(DesktopMonitor monitor)
+            {
+                var button = Descendants(session).OfType<ToolbarButton>().Single(item =>
+                    item.Visible && item.AccessibleName == "リモート画面を切り替える" &&
+                    Screen.FromControl(item).DeviceName == monitor.DeviceName);
+                button.PerformClick();
+                Ensure(choices.Visible, "The per-monitor screen-switch menu did not open.");
+            }
+
+            void VerifyBars()
+            {
+                var bars = Descendants(session).OfType<SessionToolRow>().Where(bar => bar.Visible).ToArray();
+                Ensure(bars.Length == 2, "Every active physical display must have a toolbar.");
+                for (int index = 0; index < selected.Length; index++)
+                {
+                    var bar = bars.Single(candidate => Screen.FromControl(candidate).DeviceName == selected[index].DeviceName);
+                    var change = Descendants(bar).Single(control => control.AccessibleName == "リモート画面を切り替える");
+                    var destination = Descendants(bar).Single(control => control.AccessibleName == "画面構成・表示先");
+                    var resolution = Descendants(bar).OfType<ResolutionComboBox>().Single(control => control.Visible);
+                    Ensure(change.Visible && destination.Visible && change.Right <= destination.Left &&
+                        resolution.AccessibleName == $"画面 {index + 1} の解像度" &&
+                        selected[index].Bounds.Contains(resolution.RectangleToScreen(resolution.ClientRectangle)),
+                        "The toolbar order or monitor-specific resolution control is wrong.");
+                }
+                var pin = Descendants(session).OfType<Button>().Single(button => button.Visible &&
+                    button.AccessibleName == "全画面バーのピン留め" && Screen.FromControl(button).DeviceName == selected[1].DeviceName);
+                pin.PerformClick();
+                var projected = view.Projections().ToArray();
+                Ensure(view.RectangleToScreen(projected[0].Clip).Top == selected[0].Bounds.Top &&
+                    view.RectangleToScreen(projected[1].Clip).Top > selected[1].Bounds.Top,
+                    "Pinning the second bar reserved space on the wrong output.");
+                pin.PerformClick();
+            }
 
             void VerifySingleOutput(DesktopMonitor monitor, int index)
             {
@@ -81,7 +133,7 @@ internal static class DualMonitorTest
             void MoveInDialog(int index, DesktopMonitor destination)
             {
                 var edit = typeof(SessionWindow).GetMethod("EditFullScreenDestination", privateInstance)!;
-                Program.UseModal<FullScreenDestinationEditor>(() => edit.Invoke(session, null), dialog =>
+                Program.UseModal<FullScreenDestinationEditor>(() => edit.Invoke(session, [null]), dialog =>
                 {
                     Descendants(dialog).OfType<Button>().Single(button => button.AccessibleName == $"画面 {index + 1}").PerformClick();
                     var tile = Descendants(dialog).OfType<Button>().Single(button =>
@@ -92,6 +144,7 @@ internal static class DualMonitorTest
                     tile.PerformClick();
                     ((Button)dialog.AcceptButton!).PerformClick();
                 });
+                Application.DoEvents();
             }
         }
         catch (Exception exception)
@@ -131,7 +184,7 @@ internal static class DualMonitorTest
 
     private static async Task CheckSavedDisplayConfigurationAsync(string serverExecutable)
     {
-        using var fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), "--serve-mixed-audio")
+        using var fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), "--serve-mixed")
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
         })!;
@@ -169,7 +222,9 @@ internal static class DualMonitorTest
             var active = (DualMonitorView)typeof(SessionWindow).GetField("_dualView", hidden)!.GetValue(session)!;
             var helper = (Process)typeof(DualMonitorView).GetField("_process", hidden)!.GetValue(active)!;
             int processId = helper.Id;
-            Ensure(active.MonitorLayout.Monitors.SequenceEqual(remote.Monitors) && session.TryMaximizeAcrossMonitors(),
+            var toggle = typeof(SessionWindow).GetMethod("ToggleFullScreen", hidden)!;
+            toggle.Invoke(session, null);
+            Ensure(active.MonitorLayout.Monitors.SequenceEqual(remote.Monitors) && session.IsFullScreen,
                 "The connected session did not open the saved remote layout.");
             Ensure(session.Bounds == primary.Bounds && active.Projections().Count() == 2,
                 "Two saved remote screens were not displayed on one physical monitor.");
@@ -177,12 +232,33 @@ internal static class DualMonitorTest
             string[] destinations = monitors.Length >= 3 ? [monitors[0].DeviceName, monitors[^1].DeviceName] : onOne;
             session.ApplyDisplayConfiguration(restored, restored, destinations);
             session.LeaveFullScreen();
-            Ensure(session.TryMaximizeAcrossMonitors() && session.HasConnection && history.Count(action => action == "ログオン成功") == 1 &&
+            toggle.Invoke(session, null);
+            Ensure(session.IsFullScreen && session.HasConnection && history.Count(action => action == "ログオン成功") == 1 &&
                 !helper.HasExited && helper.Id == processId && !connection.IsCompleted,
                 "A host-only display change replaced or disconnected the RDP session.");
             if (monitors.Length >= 3)
+            {
                 Ensure(!session.Region!.IsVisible(session.PointToClient(Center(monitors[1].Bounds))),
                     "The real middle monitor was not left available.");
+                var choices = (ContextMenuStrip)typeof(SessionWindow).GetField("_dualLayoutMenu", hidden)!.GetValue(session)!;
+                void SelectFrom(DesktopMonitor monitor, int item)
+                {
+                    Descendants(session).OfType<ToolbarButton>().Single(button => button.Visible &&
+                        button.AccessibleName == "リモート画面を切り替える" && Screen.FromControl(button).DeviceName == monitor.DeviceName)
+                        .PerformClick();
+                    choices.Items[item].PerformClick();
+                }
+
+                SelectFrom(monitors[^1], 1);
+                Ensure(session.Bounds == monitors[^1].Bounds && active.Projections().Single().Source == active.MonitorLayout.Source(0),
+                    "Selecting remote screen 1 from the right left the monitor where the user was working.");
+                SelectFrom(monitors[^1], 0);
+                SelectFrom(monitors[0], 2);
+                Ensure(session.Bounds == monitors[0].Bounds && active.Projections().Single().Source == active.MonitorLayout.Source(1) &&
+                    history.Count(action => action == "ログオン成功") == 1 && helper.Id == processId && !connection.IsCompleted,
+                    "Selecting remote screen 2 from the left moved or reconnected the session.");
+                Console.WriteLine("PASS A live RDP session swapped screens on the initiating physical monitor without reconnecting.");
+            }
             session.DisconnectAndClose();
             await connection.WaitAsync(deadline.Token);
             Console.WriteLine($"PASS on {monitors.Length} physical display(s): saved mixed remote layout, two screens on one output, and no reconnect on host-only apply.");

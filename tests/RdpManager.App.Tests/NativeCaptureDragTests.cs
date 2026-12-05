@@ -1,9 +1,137 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Windows.Automation;
+using RdpManager.Recording;
 using RdpManager;
 using RdpManager.Windows;
 
 internal static partial class Program
 {
+    private static void VerifySavedCaptureOpen(string root)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(root, "保存済みキャプチャ")).FullName;
+        string id = Guid.NewGuid().ToString("N")[..8];
+        string screenshot = Path.Combine(folder, $"RdpManager-QA-Screenshot-{id}.png");
+        string recording = Path.Combine(folder, $"RdpManager-QA-Recording-{id}.gif");
+        using (var frame = FixtureFrame(new Size(320, 240), variant: true))
+        {
+            frame.Save(screenshot, System.Drawing.Imaging.ImageFormat.Png);
+            using var writer = new GifWriter(recording, frame.Size, 5);
+            writer.Add(RecordingSegment.ReadPixels(frame), 5);
+            using var next = FixtureFrame(frame.Size, variant: false);
+            writer.Add(RecordingSegment.ReadPixels(next), 5);
+            writer.Finish();
+        }
+
+        DesktopMonitor screen = DesktopMonitorMap.Read().OrderBy(monitor => monitor.Bounds.Left).Last();
+        Rectangle area = Screen.FromRectangle(screen.Bounds).WorkingArea;
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")!)!;
+        var existingExplorer = new HashSet<int>();
+        foreach (dynamic window in shell.Windows()) existingExplorer.Add((int)window.HWND);
+        nint explorer = 0;
+        using var toast = new CaptureToast(area, "保存済みファイルの起動試験",
+            new("スクリーンショット", new Bitmap(screenshot), screenshot),
+            new("録画", null, recording));
+        toast.Show();
+        Application.DoEvents();
+        try
+        {
+            var folderButton = ButtonNamed(toast, "保存フォルダを開く");
+            Click(folderButton, count: 1);
+            While(() =>
+            {
+                foreach (dynamic window in shell.Windows())
+                {
+                    try
+                    {
+                        if (!string.Equals((string)window.Document.Folder.Self.Path, folder, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        explorer = (int)window.HWND;
+                        return false;
+                    }
+                    catch (COMException) { }
+                    catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { }
+                }
+                return true;
+            }, 5000);
+            Require(explorer != 0, "The folder button did not open the saved capture directory in Explorer.");
+            Console.WriteLine("PASS Saved capture folder opened in Windows Explorer from the real toast button.");
+            Open("スクリーンショット", screenshot);
+            Open("録画", recording);
+        }
+        finally
+        {
+            if (explorer != 0 && !existingExplorer.Contains((int)explorer))
+                NativeCaptureMouse.CloseWindow(explorer);
+        }
+
+        void Open(string label, string file)
+        {
+            var existing = AutomationElement.RootElement.FindAll(TreeScope.Children, Condition.TrueCondition)
+                .Cast<AutomationElement>().Select(window => window.Current.NativeWindowHandle).ToHashSet();
+            string title = Path.GetFileName(file);
+            var picture = ControlOf<PictureBox>(toast, item => item.AccessibleName == label);
+            Click(picture, count: 2);
+            (nint Handle, string App, bool Identified) opened = default;
+            While(() =>
+            {
+                opened = FindMediaWindow(title, existing);
+                return opened.Handle == 0 || !opened.Identified;
+            }, 8000);
+            try
+            {
+                Require(opened.Handle != 0 && opened.Identified,
+                    $"The file {Path.GetExtension(file)} was not identified in its associated app (window: {opened.App}, notification: {string.Join(" ", Children(toast).OfType<Label>().Select(label => label.Text))}).");
+                Console.WriteLine($"PASS {Path.GetExtension(file)} opened in {opened.App} with the fixture file identified.");
+            }
+            finally
+            {
+                if (opened.Handle != 0 && !existing.Contains((int)opened.Handle))
+                    NativeCaptureMouse.CloseWindow(opened.Handle);
+            }
+        }
+
+        void Click(Control control, int count)
+        {
+            Point point = control.PointToScreen(new Point(control.Width / 2, control.Height / 2));
+            Require(NativeCaptureMouse.RootAt(point) == toast.Handle, "An unrelated window obstructed the toast. No click was sent.");
+            Task click = Task.Run(() => NativeCaptureMouse.Click(point, count));
+            While(() => !click.IsCompleted, 1600);
+            click.GetAwaiter().GetResult();
+        }
+    }
+
+    private static (nint Handle, string App, bool Identified) FindMediaWindow(string file, HashSet<int> previous)
+    {
+        string stem = Path.GetFileNameWithoutExtension(file);
+        (nint Handle, string App, bool Identified) pending = default;
+        foreach (AutomationElement item in AutomationElement.RootElement.FindAll(TreeScope.Children, Condition.TrueCondition))
+        {
+            try
+            {
+                var window = item.Current;
+                using var process = Process.GetProcessById(window.ProcessId);
+                string app = process.ProcessName;
+                if (window.Name.Contains(stem, StringComparison.OrdinalIgnoreCase))
+                    return (window.NativeWindowHandle, app, true);
+                if (app is not ("Photos" or "PhotosApp" or "Microsoft.Photos" or "Microsoft.Media.Player" or "Microsoft.MediaPlayer" or
+                    "MediaPlayer" or "Video.UI" or "wmplayer" or "ApplicationFrameHost" or "Microsoft.ZuneMusic"))
+                    continue;
+                if (app != "ApplicationFrameHost" || new[] { "フォト", "Photos", "メディア プレーヤー", "Media Player" }
+                    .Any(label => window.Name.Contains(label, StringComparison.OrdinalIgnoreCase)))
+                {
+                    var mediaName = new OrCondition(new PropertyCondition(AutomationElement.NameProperty, file),
+                        new PropertyCondition(AutomationElement.NameProperty, stem));
+                    if (item.FindFirst(TreeScope.Descendants, mediaName) is not null)
+                        return (window.NativeWindowHandle, app, true);
+                    if (!previous.Contains(window.NativeWindowHandle)) pending = (window.NativeWindowHandle, app, false);
+                }
+            }
+            catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException or ArgumentException or COMException) { }
+        }
+        return pending;
+    }
+
     private static void VerifyNativeConsecutiveCaptureDrag(string root)
     {
         string source = Path.Combine(root, "capture-source");
@@ -105,6 +233,20 @@ internal static partial class Program
     {
         internal static nint RootAt(Point position) => GetAncestor(WindowFromPoint(position), 2);
 
+        internal static void Click(Point position, int count)
+        {
+            SetCursorPos(position.X, position.Y);
+            for (int index = 0; index < count; index++)
+            {
+                mouse_event(2, 0, 0, 0, 0);
+                Thread.Sleep(35);
+                mouse_event(4, 0, 0, 0, 0);
+                Thread.Sleep(75);
+            }
+        }
+
+        internal static void CloseWindow(nint handle) => _ = PostMessage(handle, 0x0010, nint.Zero, nint.Zero);
+
         internal static void Drag(Point from, Point to)
         {
             SetCursorPos(from.X, from.Y);
@@ -130,5 +272,6 @@ internal static partial class Program
         [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, nuint extra);
         [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);
         [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint kind);
+        [DllImport("user32.dll")] private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);
     }
 }

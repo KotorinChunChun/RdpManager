@@ -83,8 +83,7 @@ internal sealed class FullScreenBar : IDisposable
             {
                 if (savePinColor!(rgb))
                 {
-                    _pinRgb = rgb;
-                    RefreshHeader();
+                    SetPinColor(rgb);
                 }
             };
             _pinMenu!.Items.Add(item);
@@ -153,12 +152,8 @@ internal sealed class FullScreenBar : IDisposable
         if (_exit is not null)
             _bar.Controls.Add(_exit);
         _presentation.Controls.Add(_bar);
-        _presentation.ClientSizeChanged += (_, _) => Position();
-        _toolbar.Layout += (_, _) =>
-        {
-            if (_clock.Enabled && _toolbar.Parent == _middle)
-                Position();
-        };
+        _presentation.ClientSizeChanged += PresentationResized;
+        _toolbar.Layout += ToolbarLayout;
         _clock.Tick += (_, _) =>
         {
             Point pointer = Cursor.Position;
@@ -169,6 +164,14 @@ internal sealed class FullScreenBar : IDisposable
             else
                 UpdatePointer(new Point(-1, -1), Environment.TickCount64);
         };
+    }
+
+    private void PresentationResized(object? sender, EventArgs e) => Position();
+
+    private void ToolbarLayout(object? sender, LayoutEventArgs e)
+    {
+        if (_clock.Enabled && _toolbar.Parent == _middle)
+            Position();
     }
 
     internal void Enter()
@@ -187,6 +190,12 @@ internal sealed class FullScreenBar : IDisposable
         _targetName = name;
         RefreshHeader();
         Position();
+    }
+
+    internal void SetPinColor(int? rgb)
+    {
+        _pinRgb = rgb;
+        RefreshHeader();
     }
 
     internal void RefreshHeader()
@@ -429,9 +438,12 @@ internal sealed class FullScreenBar : IDisposable
 
     public void Dispose()
     {
+        _presentation.ClientSizeChanged -= PresentationResized;
+        _toolbar.Layout -= ToolbarLayout;
         _clock.Dispose();
         _hint.Dispose();
         _pinMenu?.Dispose();
+        _bar.Dispose();
     }
 
     private sealed class HeaderLabel : Label

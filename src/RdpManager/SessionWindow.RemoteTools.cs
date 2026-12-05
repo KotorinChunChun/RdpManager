@@ -249,7 +249,7 @@ internal sealed partial class SessionWindow
             _hint.Hide(_captureButton);
             _captureButton.Enabled = false;
             if (_fullScreen)
-                _fullScreenBar.SetCapturing(true);
+                SetMonitorBarsCapturing(true);
             LayoutDesktop();
             await Task.Delay(180);
             if (view == _view && dual == _dualView && HasConnection)
@@ -298,7 +298,7 @@ internal sealed partial class SessionWindow
             if (!IsDisposed)
             {
                 LayoutDesktop();
-                _fullScreenBar.SetCapturing(false);
+                SetMonitorBarsCapturing(false);
                 _captureButton.Enabled = HasConnection;
             }
         }

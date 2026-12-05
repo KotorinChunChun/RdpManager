@@ -13,6 +13,14 @@ internal sealed partial class SessionWindow
     private int _selectedRemoteMonitor => _selectedRemoteScreens is [int screen] ? screen : -1;
     private ResolutionPreset[] _layoutMenuResolutions = [];
     private bool _promptForPassword;
+    private string? _monitorSwitchOrigin;
+
+    private void ShowMonitorSwitch(ToolbarButton button)
+    {
+        Control anchor = button.CommandAnchor;
+        _monitorSwitchOrigin = _fullScreen ? Screen.FromControl(anchor).DeviceName : null;
+        _dualLayoutMenu.Show(anchor, new Point(0, anchor.Height));
+    }
     private sealed record DualConnection(byte[] Pin, byte[] Password, EmbeddedMonitorLayout Layout,
         bool SavePassword = false, bool FromStore = false);
 
@@ -161,7 +169,7 @@ internal sealed partial class SessionWindow
             return;
         var current = view.MonitorLayout.Monitors[index];
         var previous = new ResolutionPreset(current.Width, current.Height);
-        _monitorResolutions[index].ShowCurrent(previous);
+        ShowMonitorResolution(index, previous);
         if (previous == size)
             return;
         var sizes = view.MonitorLayout.Resolutions;
@@ -174,11 +182,14 @@ internal sealed partial class SessionWindow
         catch (InvalidDataException ex) { ReportError(ex.Message); }
     }
 
-    private void ShowMonitorResolutionMenu(Control anchor)
+    private void ShowMonitorResolutionMenu(Control anchor, IReadOnlyList<QuickResolutionField>? fields = null)
     {
         while (_monitorResolutionMenu.Items.Count > 0)
             _monitorResolutionMenu.Items[0].Dispose();
-        foreach (var field in _monitorResolutions.Take(RemoteMonitorCount))
+        fields ??= _fullScreenOutputs is { Length: > 0 } outputs
+            ? outputs[0].Sources.Select(index => _monitorResolutions[index]).ToArray()
+            : _monitorResolutions.Take(RemoteMonitorCount).ToArray();
+        foreach (var field in fields)
             _monitorResolutionMenu.Items.Add(field.CreateMenuItem());
         _monitorResolutionMenu.Show(anchor, new Point(0, anchor.Height));
     }
@@ -191,7 +202,12 @@ internal sealed partial class SessionWindow
         };
         item.Click += (_, _) =>
         {
+            if (_fullScreen && screens is [int])
+                _singleOutputMonitor = _monitorSwitchOrigin ?? _fullScreenAnchor;
+            else
+                _singleOutputMonitor = null;
             _selectedRemoteScreens = screens;
+            _dualLayoutMenu.Close();
             _dualView?.SelectMonitors(screens);
             foreach (ToolStripMenuItem choice in _dualLayoutMenu.Items)
             {
@@ -214,7 +230,7 @@ internal sealed partial class SessionWindow
         for (int index = 0; index < Math.Min(_monitorResolutions.Length, view.MonitorLayout.Monitors.Length); index++)
         {
             var monitor = view.MonitorLayout.Monitors[index];
-            _monitorResolutions[index].ShowCurrent(new ResolutionPreset(monitor.Width, monitor.Height));
+            ShowMonitorResolution(index, new ResolutionPreset(monitor.Width, monitor.Height));
         }
         SetDesktopSize(view.DisplayedSize.Width, view.DisplayedSize.Height);
     }
@@ -230,7 +246,11 @@ internal sealed partial class SessionWindow
         bool embedded = UsesDualMonitor;
         _toolbar.SetAvailable(!embedded, _resolution.Input, _audio.Microphone, _audio.Speaker, _keyButton);
         _toolbar.SetAvailable(count > 1, _dualLayoutButton);
-        _toolbar.SetRemoteResolutionCount(embedded ? count : 0);
+        if (embedded && _fullScreenOutputs is { Length: > 0 } outputs)
+            _toolbar.SetRemoteResolutionScreens(outputs[0].Sources);
+        else
+            _toolbar.SetRemoteResolutionCount(embedded ? count : 0);
+        SyncAdditionalMonitorTools();
         var resolutions = CurrentMonitorLayout?.Resolutions ??
             Enumerable.Repeat(new ResolutionPreset(CurrentOptions.Width, CurrentOptions.Height), count).ToArray();
         if (_layoutMenuResolutions.SequenceEqual(resolutions))

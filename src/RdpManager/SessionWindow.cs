@@ -151,6 +151,8 @@ internal sealed partial class SessionWindow : Form
         Func<SessionWindow, MonitorSelection, Task>? switchToStandard = null)
     {
         _profile = profile;
+        _fullScreenPinColor = profile.FullScreenPinRgb;
+        _saveFullScreenPinColor = savePinColor;
         _lastRecordings = lastRecordings;
         _noticeHost = noticeHost;
         _passwords = new RdpPasswordStore(isTest);
@@ -199,7 +201,7 @@ internal sealed partial class SessionWindow : Form
         _fullScreenButton = new ToolbarButton("全画面", ToolbarIcon.FullScreen, _hint, (_, _) => ToggleFullScreen());
         _hint.SetToolTip(_fullScreenButton, "全画面表示します。Ctrl+Alt+F10 でウィンドウ表示に戻ります。");
         _fullScreenDestinationButton = new ToolbarButton("画面構成・表示先", ToolbarIcon.MonitorTarget, _hint,
-            (_, _) => EditFullScreenDestination());
+            (sender, _) => EditFullScreenDestination(((ToolbarButton)sender!).CommandAnchor));
         _hint.SetToolTip(_fullScreenDestinationButton, "リモート画面の枚数・解像度と、手元のモニターへの割り当てを選びます。");
         _exitFullScreenButton = new ToolbarButton("全画面解除", ToolbarIcon.Restore, _hint, (_, _) => ToggleFullScreen());
         _captureButton = new ToolbarButton("スクリーンショット", ToolbarIcon.Camera, _hint, async (_, _) => await SaveScreenshotAsync());
@@ -224,11 +226,9 @@ internal sealed partial class SessionWindow : Form
         AddShortcut("Alt+Tab", RemoteShortcut.SwitchApps);
         AddShortcut("Windows+R", RemoteShortcut.Run);
         AddShortcut("Ctrl+Shift+Esc", RemoteShortcut.TaskManager);
-        _dualLayoutButton = new ToolbarButton("リモート画面を切り替える", ToolbarIcon.Thumbnails, _hint, (_, _) =>
-        {
-            Control anchor = _dualLayoutButton!.CommandAnchor;
-            _dualLayoutMenu.Show(anchor, new Point(0, anchor.Height));
-        }, opensMenu: true);
+        _dualLayoutButton = new ToolbarButton("リモート画面を切り替える", ToolbarIcon.Thumbnails, _hint,
+            (sender, _) => ShowMonitorSwitch((ToolbarButton)sender!), opensMenu: true);
+        new RemoteClickMenuDismissal(_dualLayoutMenu, _surface);
         _resolution = new QuickResolutionField(resolutions ?? new ResolutionPresetStore(),
             SelectFixedResolution, () => SetAutomaticResolution(true),
             ReportError);
@@ -242,7 +242,7 @@ internal sealed partial class SessionWindow : Form
             (sender, _) => ShowMonitorResolutionMenu(((ToolbarButton)sender!).CommandAnchor), opensMenu: true);
         _hint.SetToolTip(_monitorResolutionButton, "画面ごとの解像度を表示・変更します。");
         new RemoteClickMenuDismissal(_monitorResolutionMenu, _surface);
-        Control[] resolutionControls = [_fullScreenDestinationButton, .. _monitorResolutions.Select(field => field.Input),
+        Control[] resolutionControls = [_dualLayoutButton, _fullScreenDestinationButton, .. _monitorResolutions.Select(field => field.Input),
             _monitorResolutionButton, _resolution.Input];
         _audio = new QuickAudioControls(_surface, () => CurrentOptions,
             () => _view?.ListRemoteAudioAsync() ??
@@ -256,17 +256,17 @@ internal sealed partial class SessionWindow : Form
         });
         _disconnectButton = new ToolbarButton("切断", ToolbarIcon.Disconnect, _hint, (_, _) => RequestDisconnect());
         _hideButton = new ToolbarButton("非表示", ToolbarIcon.Hide, _hint, (_, _) => HidePresentation());
-        _toolbar = new SessionToolRow([_resolution, .. _monitorResolutions], [_dockGrip, _keyButton, _dualLayoutButton,
+        _toolbar = new SessionToolRow([_resolution, .. _monitorResolutions], [_dockGrip, _keyButton,
             _audio.Microphone, _audio.Speaker, _clipboardToggle, _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _recordMenuButton, _retry, _rollback],
             [.. resolutionControls, _fitWindowButton, _shrinkButton, _enlargeButton, _hideButton,
                 _fullScreenButton, _exitFullScreenButton,
                 _disconnectButton, _settings],
             [_fullScreenButton, _exitFullScreenButton, _disconnectButton, _settings],
-            [.. resolutionControls, _dockGrip, _keyButton, _dualLayoutButton, _audio.Microphone, _audio.Speaker, _retry, _rollback,
+            [.. resolutionControls, _dockGrip, _keyButton, _audio.Microphone, _audio.Speaker, _retry, _rollback,
                 _clipboardToggle, _fitWindowButton, _hideButton,
                 _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _recordMenuButton, _shrinkButton, _enlargeButton], _surface, _hint, ScheduleAutomaticResize);
         _toolbar.ConfigureResolutionGroup(_fullScreenDestinationButton, _monitorResolutionButton,
-            _monitorResolutions.Select(field => (Control)field.Input).ToArray());
+            _monitorResolutions.Select(field => (Control)field.Input).ToArray(), _dualLayoutButton);
         _toolbar.PairRecordingCommands(_recordButton, _recordMenuButton);
         _toolbar.SetAvailable(hideHost is not null, _dockGrip);
         UpdateRemoteMonitorCommands();
@@ -286,12 +286,11 @@ internal sealed partial class SessionWindow : Form
                 _keyMenu.Visible || _dualLayoutMenu.Visible || connectionMenuOpen?.Invoke() == true,
             DragOutOfFullScreen, exitInToolbar: true,
             sourceName: () => _preferences().FullScreenSourceName ?? Environment.MachineName,
-            pinRgb: profile.FullScreenPinRgb, savePinColor: rgb => savePinColor?.Invoke(profile.Id, rgb) ?? true);
+            pinRgb: _fullScreenPinColor, savePinColor: UpdatePinColor);
         _fullScreenBar.ReservedHeightChanged += height =>
         {
             _layout.Padding = UsesDualMonitor ? Padding.Empty : new Padding(0, height, 0, 0);
-            _dualView?.SetOutputs(_fullScreenOutputs, height);
-            LayoutDesktop();
+            UpdateOutputReservations();
         };
         Controls.Add(_presentation);
 
@@ -373,6 +372,7 @@ internal sealed partial class SessionWindow : Form
             _monitorResolutionButton.Enabled = !busy && HasConnection;
         _audio.Sync(HasConnection && !busy && !UsesDualMonitor);
         _dualLayoutButton.Enabled = UsesDualMonitor && HasConnection && !busy;
+        SyncAdditionalMonitorTools();
         _captureButton.Enabled = HasConnection && !_takingScreenshot;
         SyncRecordingCommand();
         UpdateClipboardTools(busy);
@@ -476,6 +476,7 @@ internal sealed partial class SessionWindow : Form
             _dualLayoutMenu.Dispose();
             _monitorResolutionMenu.Dispose();
             _hint.Dispose();
+            ClearMonitorBars();
             _fullScreenBar.Dispose();
             _resizeTimer.Dispose();
             _automaticResizeTimer.Dispose();

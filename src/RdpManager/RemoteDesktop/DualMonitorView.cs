@@ -25,7 +25,7 @@ internal sealed class DualMonitorView : Control
     private bool _closing;
     private int[]? _selectedScreens;
     private FullScreenOutput[]? _outputs;
-    private int _reservedHeight;
+    private int[] _reservedHeights = [];
     private int _lastOutput;
     private bool _shrink = true;
     private bool _enlarge;
@@ -74,12 +74,15 @@ internal sealed class DualMonitorView : Control
         ArrangeViewports();
     }
 
-    internal void SetOutputs(FullScreenOutput[]? outputs, int reservedHeight)
+    internal void SetOutputs(FullScreenOutput[]? outputs, int reservedHeight) =>
+        SetOutputReservations(outputs, outputs?.Select((_, index) => index == 0 ? reservedHeight : 0).ToArray() ?? []);
+
+    internal void SetOutputReservations(FullScreenOutput[]? outputs, int[] reservedHeights)
     {
-        if (_outputs == outputs && _reservedHeight == reservedHeight)
+        if (_outputs == outputs && _reservedHeights.SequenceEqual(reservedHeights))
             return;
         _outputs = outputs;
-        _reservedHeight = reservedHeight;
+        _reservedHeights = reservedHeights;
         _lastOutput = 0;
         ArrangeViewports();
     }
@@ -308,7 +311,7 @@ internal sealed class DualMonitorView : Control
         {
             FullScreenOutput? output = _outputs?[index];
             Rectangle area = output is null ? ClientRectangle : RectangleToClient(output.Bounds);
-            int reserve = output is not null && index == 0 ? Math.Min(_reservedHeight, area.Height) : 0;
+            int reserve = output is null ? 0 : Math.Min(_reservedHeights[index], area.Height);
             area.Y += reserve;
             area.Height -= reserve;
             Rectangle[] sources = output is null ? SelectedSources : output.Sources.Select(_monitors.Source).ToArray();

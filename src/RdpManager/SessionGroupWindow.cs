@@ -61,7 +61,7 @@ internal sealed class SessionGroupWindow : Form
         {
             _maximizeQueued = false;
             if (!IsDisposed && Visible && WindowState == FormWindowState.Maximized &&
-                !(Panes.ActiveTabs.SelectedTab?.Tag is SessionWindow session && session.TryMaximizeAcrossMonitors()))
+                !(Panes.ActiveTabs.SelectedTab?.Tag is SessionWindow session && session.TryMaximizeOnMonitor(Screen.FromControl(this).DeviceName)))
                 EnterFullScreen(Screen.FromControl(this).Bounds);
         });
     }

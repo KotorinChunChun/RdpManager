@@ -14,9 +14,10 @@ internal sealed class SessionToolRow : Panel
     private Control[] _overflow = [];
     private bool _arranging;
     private Control? _destination;
+    private Control? _screenSwitch;
     private Control? _foldedResolution;
     private Control[] _monitorFields = [];
-    private int _remoteResolutionCount;
+    private int _remoteResolutionMask;
     private Control? _recordCommand;
     private Control? _recordMenu;
     private Rectangle? _pinGap;
@@ -58,9 +59,10 @@ internal sealed class SessionToolRow : Panel
             PerformLayout();
     }
 
-    internal void ConfigureResolutionGroup(Control destination, Control folded, Control[] fields)
+    internal void ConfigureResolutionGroup(Control destination, Control folded, Control[] fields, Control? screenSwitch = null)
     {
         _destination = destination;
+        _screenSwitch = screenSwitch;
         _foldedResolution = folded;
         _monitorFields = fields;
         PerformLayout();
@@ -75,7 +77,16 @@ internal sealed class SessionToolRow : Panel
 
     internal void SetRemoteResolutionCount(int count)
     {
-        _remoteResolutionCount = Math.Clamp(count, 0, _monitorFields.Length);
+        ApplyResolutionMask((1 << Math.Clamp(count, 0, _monitorFields.Length)) - 1);
+    }
+
+    internal void SetRemoteResolutionScreens(IEnumerable<int> screens) =>
+        ApplyResolutionMask(screens.Aggregate(0, (mask, index) => mask | (1 << index)));
+
+    private void ApplyResolutionMask(int mask)
+    {
+        if (_remoteResolutionMask == mask) return;
+        _remoteResolutionMask = mask;
         PerformLayout();
     }
 
@@ -130,7 +141,7 @@ internal sealed class SessionToolRow : Panel
         if (!IsAvailable(control)) return false;
         if (control == _foldedResolution) return fold;
         int index = Array.IndexOf(_monitorFields, control);
-        return index < 0 || (!fold && index < _remoteResolutionCount);
+        return index < 0 || (!fold && (_remoteResolutionMask & (1 << index)) != 0);
     }).ToArray();
 
     private Control[][] Blocks(Control[] commands)
@@ -138,14 +149,16 @@ internal sealed class SessionToolRow : Panel
         var result = new List<Control[]>();
         foreach (Control command in commands)
         {
-            if (command == _destination)
+            if (result.Count > 0 && result[^1].Contains(command))
+                continue;
+            if (command == _destination || command == _screenSwitch)
             {
                 result.Add([command, .. commands.SkipWhile(control => control != command).Skip(1)
-                    .TakeWhile(control => _resolutions.ContainsKey(control) || control == _foldedResolution)]);
+                    .TakeWhile(control => control == _destination || _resolutions.ContainsKey(control) || control == _foldedResolution)]);
             }
             else if (command == _recordCommand && _recordMenu is { } menu && commands.Contains(menu))
                 result.Add([command, menu]);
-            else if (result.Count == 0 || !result[^1].Contains(command))
+            else
                 result.Add([command]);
         }
         return result.ToArray();
@@ -163,7 +176,7 @@ internal sealed class SessionToolRow : Panel
         var commands = Commands(fold: false);
         var blocks = Blocks(commands);
         ulong? placement = FindPlacement(blocks, leftWidth, rightWidth);
-        if (placement is null && _remoteResolutionCount > 1)
+        if (placement is null && _remoteResolutionMask != 0)
         {
             commands = Commands(fold: true);
             blocks = Blocks(commands);

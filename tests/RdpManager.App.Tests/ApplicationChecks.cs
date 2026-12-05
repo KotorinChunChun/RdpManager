@@ -116,6 +116,7 @@ internal static partial class Program
             new("recording-notification-placement", () => VerifyRecordingNotificationPlacement(Catalog(), directory)),
             new("capture-delivery", () => VerifyCaptureDelivery(Catalog(), directory)),
             new("capture-drag-explorer", () => VerifyNativeConsecutiveCaptureDrag(directory), Interactive: true),
+            new("capture-open-app", () => VerifySavedCaptureOpen(directory), Interactive: true),
             new("account-choice", () => VerifyAccountChoice(Catalog()), "An unspecified connection asks for its account and can be cancelled"),
             new("account-persistence", () => VerifyAccountPersistence(directory)),
             new("compact-tree", () => VerifyCompactTree(Catalog()), "Group and device names align and groups can be opened at minimum sidebar width")

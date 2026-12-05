@@ -10,6 +10,9 @@ internal sealed partial class SessionWindow
         _resolution.RefreshChoices();
         foreach (var field in _monitorResolutions)
             field.RefreshChoices();
+        foreach (var bar in _monitorBars.Values)
+            foreach (var field in bar.Fields)
+                field.RefreshChoices();
     }
 
     internal async void EditSettings()
