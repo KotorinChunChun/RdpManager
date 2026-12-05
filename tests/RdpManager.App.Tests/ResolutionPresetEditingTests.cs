@@ -15,6 +15,7 @@ internal static partial class Program
         var added = new ResolutionPreset(1234, 900);
         var fhd = new ResolutionPreset(1920, 1080);
         var portrait = new ResolutionPreset(1080, 1920);
+        var firstPreset = new ResolutionPreset(800, 600);
         int saved = 0;
         using var quick = new QuickResolutionField(store, _ => { }, () => { }, _ => { });
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -47,7 +48,7 @@ internal static partial class Program
                 form.PerformLayout();
                 Require(list.Height == listHeight - (original.Height - form.Height) && form.Height < original.Height,
                     "The list height did not follow the window height.");
-                foreach (string action in new[] { "追加", "上へ", "既定サイズを追加", "候補を保存", "キャンセル" })
+                foreach (string action in new[] { "補足名を反映", "上へ", "既定サイズを追加", "候補を保存", "キャンセル" })
                     RequireInsideEditor(form, ButtonNamed(form, action));
                 form.Size = original;
                 var restore = ButtonNamed(form, "既定サイズを追加");
@@ -56,8 +57,13 @@ internal static partial class Program
                 var preview = ControlOf<ResolutionComparisonPreview>(form);
                 RequireInsideEditor(form, name);
                 RequireInsideEditor(form, preview);
+                var width = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "横幅");
+                var height = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "高さ");
+                list.SelectedItem = firstPreset;
+                Require(width.Value == 800 && height.Value == 600 && name.Text == "SVGA",
+                    "A selected preset did not populate all editing fields.");
                 list.SelectedItem = portrait;
-                Require(name.Text == "FHD" && Equals(reference.SelectedItem, fhd) &&
+                Require(width.Value == 1080 && height.Value == 1920 && name.Text == "FHD" && Equals(reference.SelectedItem, fhd) &&
                     preview.AccessibleDescription?.Contains("選択 1080 × 1920、比較 1920 × 1080", StringComparison.Ordinal) == true,
                     "The editor did not show the legacy portrait name and default comparison.");
                 var comparison = ResolutionComparisonPreview.Fit(new RectangleF(5, 7, 225, 180), portrait, fhd);
@@ -82,8 +88,11 @@ internal static partial class Program
                 Require(preview.AccessibleDescription?.Contains("比較 1440 × 900", StringComparison.Ordinal) == true,
                     "Changing the reference did not update the comparison.");
                 name.Text = "キャンセルする補足名";
+                Require(list.GetItemText(portrait)?.Contains("FHD", StringComparison.Ordinal) == true,
+                    "A draft name replaced a stored caption before it was applied.");
+                ButtonNamed(form, "補足名を反映").PerformClick();
                 Require(list.GetItemText(portrait)?.Contains(name.Text, StringComparison.Ordinal) == true,
-                    "Editing a name did not update its row.");
+                    "Applying a name did not update its row.");
                 Require(list.Items.Contains(builtIn) && list.Items.Contains(legacy) && !restore.Enabled,
                     "The editor did not load the legacy custom choice and built-in sizes.");
                 Remove(form, builtIn);
@@ -95,21 +104,37 @@ internal static partial class Program
 
             Edit(form =>
             {
-                var input = ControlOf<TextBox>(form, field => field.AccessibleName == "追加する解像度");
-                input.Text = "100×300";
-                ButtonNamed(form, "追加").PerformClick();
-                Require(Children(form).OfType<Label>().Any(label => label.Text.Contains("ピクセルで入力", StringComparison.Ordinal)),
-                    "Invalid dimension input was not explained.");
-                input.Text = "1234x900";
-                ButtonNamed(form, "追加").PerformClick();
-                input.Text = "1234×900";
-                ButtonNamed(form, "追加").PerformClick();
-                Remove(form, builtIn);
-                Remove(form, legacy);
                 var list = ControlOf<ListBox>(form);
                 var name = ControlOf<TextBox>(form, field => field.AccessibleName == "補足名");
-                list.SelectedItem = added;
+                var width = ControlOf<NumericUpDown>(form, field => field.AccessibleName == "横幅");
+                var height = ControlOf<NumericUpDown>(form, field => field.AccessibleName == "高さ");
+                var lockRatio = ControlOf<CheckBox>(form, control => control.Text == "縦横比を固定");
+                var preview = ControlOf<ResolutionComparisonPreview>(form);
+                list.SelectedItem = firstPreset;
+                Require(!lockRatio.Checked && name.Text == "SVGA" && width.Value == 800 && height.Value == 600,
+                    "The selected preset should start with its exact dimensions and independent axes.");
+                Require(!Children(form).OfType<TextBox>().Any(field => field.AccessibleName == "追加する解像度"),
+                    "The separate resolution string field is still present.");
                 name.Text = "業務用";
+                width.Value = added.Width;
+                Require(height.Value == 600, "Changing width silently changed the other axis.");
+                height.Value = added.Height;
+                Require(preview.AccessibleDescription?.Contains("1234 × 900", StringComparison.Ordinal) == true,
+                    "The comparison did not update for the draft dimensions.");
+                ButtonNamed(form, "候補を保存").PerformClick();
+                Require(form.Visible && Children(form).OfType<Label>().Any(label => label.Text.Contains("「追加」", StringComparison.Ordinal)),
+                    "Saving did not identify an unapplied draft resolution.");
+                int existingCount = list.Items.OfType<ResolutionPreset>().Count();
+                ButtonNamed(form, "追加").PerformClick();
+                Require(list.Items.OfType<ResolutionPreset>().Count() == existingCount + 1 && Equals(list.SelectedItem, added) &&
+                    list.GetItemText(firstPreset)?.Contains("SVGA", StringComparison.Ordinal) == true &&
+                    list.GetItemText(added)?.Contains("業務用", StringComparison.Ordinal) == true,
+                    "Adding exact dimensions changed the previously selected preset or lost the draft label.");
+                ButtonNamed(form, "補足名を反映").PerformClick();
+                Require(list.Items.OfType<ResolutionPreset>().Count() == existingCount + 1,
+                    "Applying a supplementary name duplicated the registered size.");
+                Remove(form, builtIn);
+                Remove(form, legacy);
                 list.SelectedItem = fhd;
                 name.Clear();
                 ButtonNamed(form, "候補を保存").PerformClick();
@@ -119,8 +144,9 @@ internal static partial class Program
                     !reloaded.List().Contains(builtIn) && !reloaded.List().Contains(legacy) &&
                     quick.Input.Items.Contains(added) && !quick.Input.Items.Contains(builtIn),
                 "The saved modifications were not reflected in the file and the active resolution picker.");
-            Require(reloaded.GetLabels()[added] == "業務用" && reloaded.GetLabels()[fhd] == "",
-                "The saved name or the explicit removal of a default name was lost on reload.");
+            Require(reloaded.GetLabels()[added] == "業務用" && reloaded.GetLabels()[fhd] == "" &&
+                reloaded.GetLabels()[firstPreset] == "SVGA",
+                "Saving did not keep the existing name, the new name and the explicit blank separate.");
             using var resolutionMenu = quick.CreateMenuItem();
             Require(resolutionMenu.DropDownItems.OfType<ToolStripMenuItem>().SelectMany(group => group.DropDownItems.OfType<ToolStripMenuItem>())
                 .Any(item => item.Text?.Contains("1234 × 900　業務用", StringComparison.Ordinal) == true),

@@ -7,13 +7,17 @@ internal sealed class ResolutionPresetsEditor : EditorForm
     private readonly ResolutionPresetStore _store;
     private readonly List<ResolutionPreset> _choices;
     private readonly List<string> _groups;
-    private readonly AspectResolutionFields _dimensions = new(new(1920, 1080), true);
+    private readonly AspectResolutionFields _dimensions = new(ComparisonDefault, locked: false);
+    private readonly Button _applyCandidate;
+    private ResolutionPreset _loadedSize;
+    private string _loadedName = "";
+    private bool _refreshingList;
     private readonly Button _up;
     private readonly Button _down;
     private static readonly ResolutionPreset ComparisonDefault = new(1920, 1080);
     private readonly HashSet<ResolutionPreset> _favorites;
     private readonly Dictionary<ResolutionPreset, string> _labels;
-    private readonly TextBox _name = new() { Width = 204, AccessibleName = "補足名", PlaceholderText = "例 FHD", MaxLength = ResolutionPresetStore.LabelMaxLength, Enabled = false };
+    private readonly TextBox _name = new() { Width = 204, AccessibleName = "補足名", PlaceholderText = "例 FHD", MaxLength = ResolutionPresetStore.LabelMaxLength };
     private readonly ComboBox _reference = new() { Width = 254, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "比較する解像度" };
     private readonly ResolutionComparisonPreview _preview = new();
     private readonly Label _selectionLegend = Ui.Label("");
@@ -24,7 +28,6 @@ internal sealed class ResolutionPresetsEditor : EditorForm
         Dock = DockStyle.Fill, Margin = new Padding(0, 0, 14, 0), Font = Ui.Body, IntegralHeight = false,
         DrawMode = DrawMode.OwnerDrawFixed, FormattingEnabled = true, AccessibleName = "登録した解像度"
     };
-    private readonly TextBox _input = new() { Width = 164, PlaceholderText = "例 1920 × 1080", AccessibleName = "追加する解像度" };
     private readonly Button _remove;
     private readonly Button _restore;
     private readonly Button _favorite;
@@ -46,6 +49,7 @@ internal sealed class ResolutionPresetsEditor : EditorForm
             if (e.ListItem is ResolutionPreset size)
                 e.Value = (_favorites.Contains(size) ? "★ " : "") + size.WithLabel(_labels.GetValueOrDefault(size));
         };
+        _applyCandidate = Ui.Button("追加", (_, _) => ApplyCandidate());
         _up = Ui.Button("上へ", (_, _) => MoveSelection(-1));
         _down = Ui.Button("下へ", (_, _) => MoveSelection(1));
         _remove = Ui.Button("削除", (_, _) => RemoveSelected());
@@ -57,41 +61,31 @@ internal sealed class ResolutionPresetsEditor : EditorForm
         });
         _list.SelectedIndexChanged += (_, _) =>
         {
+            if (_refreshingList) return;
             RefreshButtons();
-            _name.Enabled = _list.SelectedItem is ResolutionPreset;
-            _name.Text = _list.SelectedItem is ResolutionPreset size ? _labels.GetValueOrDefault(size, "") : "";
-            RefreshComparison();
-        };
-        _name.TextChanged += (_, _) =>
-        {
             if (_list.SelectedItem is ResolutionPreset size)
-            {
-                _labels[size] = _name.Text;
-                _list.Invalidate();
-            }
+                LoadDraft(size);
+        };
+        _dimensions.Changed += () =>
+        {
+            if (_name.Text == _loadedName)
+                LoadDraftName(_dimensions.Size);
+            UpdateDraftDisplay();
         };
         _reference.SelectedIndexChanged += (_, _) => RefreshComparison();
-        _input.KeyDown += (_, e) =>
-        {
-            if (e.KeyData == Keys.Enter)
-            {
-                e.SuppressKeyPress = true;
-                AddSize();
-            }
-        };
         var commands = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, Margin = Padding.Empty, FlowDirection = FlowDirection.TopDown,
             WrapContents = false, AutoScroll = true
         };
         commands.Controls.AddRange([
-            Ui.Row(_input, Ui.Button("追加", (_, _) => AddSize())),
-            Ui.Row(_dimensions.Width, Ui.Label("×"), _dimensions.Height),
+            Ui.Row(Ui.Label("幅 × 高さ"), _dimensions.Width, Ui.Label("×"), _dimensions.Height),
             _dimensions.Lock,
+            Ui.Row(Ui.Label("補足名"), _name),
+            _applyCandidate,
             Ui.Row(_up, _down),
             Ui.Row(_favorite, _remove),
             _restore,
-            Ui.Row(Ui.Label("補足名"), _name),
             _favoritesOnly,
             Ui.Label("比較する解像度"),
             _reference,
@@ -108,22 +102,39 @@ internal sealed class ResolutionPresetsEditor : EditorForm
         content.Controls.Add(_list, 0, 0);
         content.Controls.Add(commands, 1, 0);
         UseResizableContent(content, new Size(880, 840), new Size(610, 360));
+        LoadDraft(_choices.Count > 0 ? _choices[0] : ComparisonDefault);
         RefreshList(_choices.Count > 0 ? _choices[0] : null);
     }
 
-    private void AddSize()
+    private void LoadDraft(ResolutionPreset size)
+    {
+        _dimensions.SetPreset(size);
+        _loadedSize = size;
+        LoadDraftName(size);
+        UpdateDraftDisplay();
+    }
+
+    private void LoadDraftName(ResolutionPreset size)
+    {
+        _loadedName = _labels.GetValueOrDefault(size, "");
+        _name.Text = _loadedName;
+    }
+
+    private void UpdateDraftDisplay()
+    {
+        _applyCandidate.Text = _choices.Contains(_dimensions.Size) ? "補足名を反映" : "追加";
+        _applyCandidate.AccessibleName = _applyCandidate.Text;
+        RefreshComparison();
+    }
+
+    private void ApplyCandidate()
     {
         ResolutionPreset size = _dimensions.Size;
-        if (!string.IsNullOrWhiteSpace(_input.Text) && !ResolutionPreset.TryParse(_input.Text, out size))
-        {
-            ShowError($"幅と高さを {SessionOptions.MinDimension}～{SessionOptions.MaxDimension} ピクセルで入力してください。");
-            _input.Focus();
-            return;
-        }
-        if (!_choices.Contains(size)) _choices.Add(size);
-        _dimensions.SetPreset(size);
-        _input.Clear();
+        if (!_choices.Contains(size))
+            _choices.Add(size);
+        _labels[size] = _name.Text.Trim();
         ShowError("");
+        LoadDraft(size);
         RefreshList(size);
     }
 
@@ -153,6 +164,8 @@ internal sealed class ResolutionPresetsEditor : EditorForm
 
     private void RefreshList(object? selected = null)
     {
+        object? previous = _list.SelectedItem;
+        _refreshingList = true;
         _list.BeginUpdate();
         try
         {
@@ -169,7 +182,10 @@ internal sealed class ResolutionPresetsEditor : EditorForm
         finally
         {
             _list.EndUpdate();
+            _refreshingList = false;
         }
+        if (!Equals(previous, selected) && selected is ResolutionPreset newSelection)
+            LoadDraft(newSelection);
         RefreshButtons();
         _restore.Enabled = ResolutionPresetStore.DefaultSizes.Any(size => !_choices.Contains(size));
         object? reference = _reference.SelectedItem;
@@ -178,16 +194,17 @@ internal sealed class ResolutionPresetsEditor : EditorForm
         _reference.Items.AddRange(_choices.Prepend(ComparisonDefault).Distinct().Cast<object>().ToArray());
         _reference.SelectedItem = reference is ResolutionPreset preset && _reference.Items.Contains(preset) ? preset : ComparisonDefault;
         _reference.EndUpdate();
-        RefreshComparison();
+        UpdateDraftDisplay();
     }
 
     private void RefreshComparison()
     {
         if (_reference.SelectedItem is not ResolutionPreset reference)
             return;
-        var selected = _list.SelectedItem as ResolutionPreset?;
-        _preview.ShowSizes(selected, reference);
-        _selectionLegend.Text = selected is { } size ? $"━ 選択　{size}" : "";
+        ResolutionPreset size = _dimensions.Size;
+        _preview.ShowSizes(size, reference);
+        string subject = Equals(_list.SelectedItem, size) ? "選択" : "入力";
+        _selectionLegend.Text = $"━ {subject}　{size}";
         _referenceLegend.Text = $"┄ 比較　{reference}";
     }
 
@@ -251,8 +268,11 @@ internal sealed class ResolutionPresetsEditor : EditorForm
 
     protected override void ReadValues()
     {
-        if (!string.IsNullOrWhiteSpace(_input.Text))
-            throw new InvalidDataException("入力した解像度を追加するか、入力を消してから保存してください。");
+        ResolutionPreset size = _dimensions.Size;
+        if (_choices.Contains(size))
+            _labels[size] = _name.Text.Trim();
+        else if (size != _loadedSize || _name.Text != _loadedName)
+            throw new InvalidDataException("入力した解像度を「追加」してから保存してください。");
         _store.SaveOrderedChoices(_choices, _favorites, _favoritesOnly.Checked, _groups, _labels);
     }
 }

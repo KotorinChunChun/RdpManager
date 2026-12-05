@@ -226,6 +226,9 @@ try
             var builtIn = new ResolutionPreset(1440, 900);
             var custom = new ResolutionPreset(1438, 900);
             True(store.List().Contains(builtIn), "Missing a built-in resolution for a new store.");
+            IReadOnlyDictionary<ResolutionPreset, string> labels = store.GetLabels();
+            True(ResolutionPresetStore.DefaultSizes.All(size => labels.TryGetValue(size, out string? label) &&
+                !string.IsNullOrWhiteSpace(label)), "A default size lacks its supplementary name.");
             store.Add(builtIn);
             True(!File.Exists(path), "Adding a built-in preset wrote a configuration file.");
             store.Add(custom);
