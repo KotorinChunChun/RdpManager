@@ -67,6 +67,8 @@ internal sealed partial class MainForm
         menu.Items.Add("操作する", null, (_, _) => ActivateTile(tile));
         menu.Items.Add("公式RDPで開く", null, (_, _) => OpenOriginal(tile));
         menu.Items.Add("設定を変えて開き直す", null, (_, _) => ReopenExternal(tile));
+        if ((profile ?? _profiles.Find(item => item.Id == tile.ProfileId)) is { } displayTarget)
+            menu.Items.Add("画面構成・表示先", null, async (_, _) => await EditExternalDisplaysAsync(tile, displayTarget));
         if (profile is not null)
             menu.Items.Add("再接続", null, async (_, _) => await OpenManagedAsync(profile, external: tile,
                 reconnect: true, confirmExternal: true));

@@ -257,6 +257,23 @@ internal sealed partial class MainForm
         RefreshTiles();
     }
 
+    private async Task EditExternalDisplaysAsync(SessionTile tile, Profile profile)
+    {
+        var opening = tile.Monitors.UsesStandardFullScreen ? tile.Monitors : profile.Monitors;
+        using var editor = new FullScreenDestinationEditor(opening, profile.Options, _resolutions);
+        if (editor.ShowDialog(this) != DialogResult.OK || _closing)
+            return;
+        var selected = editor.SelectionResult;
+        if (tile.Monitors.UsesStandardFullScreen && selected.Matches(tile.Monitors))
+            return;
+        var options = profile.Options;
+        if (editor.LayoutResult is { } layout)
+            options = options with { Width = editor.SelectedResolution.Width, Height = editor.SelectedResolution.Height,
+                LockAspectRatio = layout.RatioLocks[0] };
+        await OpenManagedAsync(profile with { Monitors = selected }, options, external: tile, reconnect: true,
+            confirmExternal: true, monitorChange: $"画面構成　{FullScreenDestinationEditor.Describe(opening)} → {FullScreenDestinationEditor.Describe(selected)}");
+    }
+
     private async void ReopenExternal(SessionTile tile)
     {
         Profile? profile = _profiles.Find(item => item.Id == tile.ProfileId) ?? ChooseProfile();

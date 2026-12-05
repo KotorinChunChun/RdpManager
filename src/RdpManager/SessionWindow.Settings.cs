@@ -154,7 +154,7 @@ internal sealed partial class SessionWindow
         if (target == _desktopSize)
             return;
         var options = CurrentOptions with { Width = target.Width, Height = target.Height };
-        if (!TryRequestDesktopResize(new SettingsRequest(options, false, MatchWindow: true)))
+        if (!TryRequestDesktopResize(_request with { Options = options, SaveDefault = false, MatchWindow = true }))
             EndAutomaticResize();
     }
 
@@ -165,7 +165,7 @@ internal sealed partial class SessionWindow
     private void EndAutomaticResize()
     {
         _working = CurrentOptions with { Width = _desktopSize.Width, Height = _desktopSize.Height };
-        _request = new SettingsRequest(_working, false);
+        _request = _request with { Options = _working, SaveDefault = false, MatchWindow = false };
         SetAutomaticResolution(false);
         SetStatus("接続中", "接続先が動的な解像度変更に応じなかったため、自動を解除しました。");
     }

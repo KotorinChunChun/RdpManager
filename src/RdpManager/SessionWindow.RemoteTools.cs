@@ -128,7 +128,7 @@ internal sealed partial class SessionWindow
             return true;
         }
         if (HasConnection)
-            Reconnect(new SettingsRequest(CurrentOptions, false), SaveChoice,
+            Reconnect(_request with { Options = CurrentOptions, SaveDefault = false, MatchWindow = false }, SaveChoice,
                 $"クリップボード　{DescribeClipboardMode(current)} → {DescribeClipboardMode(selected)}");
         else if (SaveChoice())
             UpdateClipboardTools(busy: false);

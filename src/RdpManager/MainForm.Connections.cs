@@ -110,7 +110,7 @@ internal sealed partial class MainForm
     }
 
     private async Task OpenManagedAsync(Profile profile, SessionOptions? initialOptions = null, bool saveDefault = false,
-        SessionTile? external = null, bool reconnect = false, bool confirmExternal = false)
+        SessionTile? external = null, bool reconnect = false, bool confirmExternal = false, string? monitorChange = null)
     {
         if (_closing || _exitInProgress)
             return;
@@ -132,8 +132,9 @@ internal sealed partial class MainForm
                     active.ReconnectFromMenu();
                 return;
             }
-            string display = $"モニター　{MonitorSelectionEditor.Describe(profile.Monitors)}";
-            if (!failed && _global.ConfirmReconnect && !NoticeDialog.ConfirmReconnect(ActiveForm ?? this, profile.Name, display))
+            string display = monitorChange ?? $"モニター　{FullScreenDestinationEditor.Describe(profile.Monitors)}";
+            if (!failed && (_global.ConfirmReconnect || monitorChange is not null) &&
+                !NoticeDialog.ConfirmReconnect(ActiveForm ?? this, profile.Name, display))
                 return;
         }
         if (external is null && !reconnect && FindExternal(profile) is { } attached)
@@ -145,11 +146,11 @@ internal sealed partial class MainForm
             return;
         try
         {
-            if (confirmExternal && external is { IsAlive: true } && _global.ConfirmReconnect)
+            if (confirmExternal && external is { IsAlive: true } && (_global.ConfirmReconnect || monitorChange is not null))
             {
-                string operation = useStandard
-                    ? $"モニター　{MonitorSelectionEditor.Describe(profile.Monitors)}\n標準RDPの全画面で開きます。"
-                    : "Windows 標準の RDP から RdpManager の接続に切り替えます。";
+                string operation = monitorChange ?? (useStandard
+                    ? $"モニター　{FullScreenDestinationEditor.Describe(profile.Monitors)}\n標準RDPの全画面で開きます。"
+                    : "Windows 標準の RDP から RdpManager の接続に切り替えます。");
                 if (initialOptions is not null && SessionWindow.DescribeSettingsChanges(profile.Options, initialOptions) is { } changes)
                     operation += $"\n\n登録設定からの変更\n{changes}";
                 if (!NoticeDialog.ConfirmReconnect(ActiveForm ?? this, profile.Name, operation))
@@ -237,7 +238,7 @@ internal sealed partial class MainForm
             () => _global, SetClipboardTarget, current => _clipboardTarget == current,
             (action, detail) => RecordHistory(profile.Id, action, detail), ChooseDetachedClose,
             (session, point) => SeparateSession(session, point), SaveClipboardOverride, SavePinColor,
-            _lastRecordings, this) { PrefersTab = true };
+            _lastRecordings, this, SwitchToStandardFullScreenAsync) { PrefersTab = true };
         if (options is null && effective.AutomaticResolution)
             window.SetAutomaticResolution(true);
         WatchConnectionMenu(window.DockGrip, window, menu =>
@@ -273,6 +274,13 @@ internal sealed partial class MainForm
         });
         ActivateSession(window);
         BeginInvoke(window.StartInitialConnection);
+    }
+
+    private Task SwitchToStandardFullScreenAsync(SessionWindow window, MonitorSelection selection)
+    {
+        var target = window.OfficialProfile with { Monitors = selection };
+        return OpenManagedAsync(target, window.OfficialProfile.Options, reconnect: true,
+            monitorChange: $"開き方　RdpManager内 → {FullScreenDestinationEditor.Describe(selection)}");
     }
 
     private void ActivateSession(SessionWindow window)
@@ -366,7 +374,7 @@ internal sealed partial class MainForm
         string settings = managed is null ? "登録設定" : "今回の接続設定";
         string route = target.GatewayHost.Length == 0 ? "" : $"\nRD Gateway　{target.GatewayHost}";
         var monitors = managed?.Target.Monitors ?? external?.Monitors ?? target.Monitors;
-        string details = $"{target.Name}　（{mode}）\n接続先　{target.Address}{route}\n利用アカウント　{account}\nモニター　{MonitorSelectionEditor.Describe(monitors)}\n\n{settings}\n{TemplateDetails(options)}";
+        string details = $"{target.Name}　（{mode}）\n接続先　{target.Address}{route}\n利用アカウント　{account}\nモニター　{FullScreenDestinationEditor.Describe(monitors)}\n\n{settings}\n{TemplateDetails(options)}";
         using var dialog = new NoticeDialog(details) { Text = WindowTitle.Create("接続情報"), ClientSize = new Size(560, 250) };
         dialog.ShowDialog(ActiveForm ?? this);
     }

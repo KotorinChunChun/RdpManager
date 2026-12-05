@@ -44,7 +44,7 @@ internal sealed partial class SessionWindow
         _autoRecordingEvaluated = true;
         if (_dualView is not { HasRecordingFrame: true } view)
         {
-            ReportError($"「{ProfileName}」の自動録画を開始できません。接続設定で「図から選択（アプリ内）」を選んでください。");
+            ReportError($"「{ProfileName}」の自動録画を開始できません。「画面構成・表示先」でアプリ内の複数画面か「1画面で録画対応の接続を使う」を選んでください。");
             return;
         }
 
@@ -148,7 +148,7 @@ internal sealed partial class SessionWindow
             new RecordingPreference(RecordingEditor.DefaultDirectory, RecordingFormat.Apng, 5, false);
         if (_dualView is not { HasRecordingFrame: true } view)
         {
-            ReportError("この接続方式からは元解像度の画素を取得できません。接続設定で「図から選択（アプリ内）」を選んで接続してください。");
+            ReportError("この接続方式からは元解像度の画素を取得できません。「画面構成・表示先」でアプリ内の複数画面か「1画面で録画対応の接続を使う」を選んでください。");
             return;
         }
         try
@@ -170,7 +170,7 @@ internal sealed partial class SessionWindow
         if (!HasConnection || _recording is not null || _openingRecording || _recordingSave is not null) return;
         if (_dualView is not { HasRecordingFrame: true } view)
         {
-            ReportError("この接続方式からは元解像度の画素を取得できません。接続設定で「図から選択（アプリ内）」を選んで接続してください。");
+            ReportError("この接続方式からは元解像度の画素を取得できません。「画面構成・表示先」でアプリ内の複数画面か「1画面で録画対応の接続を使う」を選んでください。");
             return;
         }
         _openingRecording = true;

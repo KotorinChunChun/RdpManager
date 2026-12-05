@@ -8,6 +8,24 @@ internal sealed class FullScreenDestinationEditor : EditorForm
 {
     private readonly DesktopMonitor[] _monitors;
     private readonly EmbeddedMonitorLayout? _layout;
+    private readonly MonitorSelection? _saved;
+    private readonly ResolutionPreset _initialSize;
+    private readonly bool _initialRatio;
+    private readonly bool _hasStartupNotice;
+    private readonly DesktopMonitor[] _initialPlacement;
+    private readonly ComboBox _opening = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly ComboBox _standardScope = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly HashSet<string> _standardSelection = new(StringComparer.OrdinalIgnoreCase);
+    private string? _standardPrimary;
+    private bool _missingStandardIds;
+    private bool _expandingOptions;
+    private readonly CheckBox _custom = new() { Text = "カスタム", AutoSize = true };
+    private readonly CheckBox _recordingConnection = new() { Text = "1画面で録画対応の接続を使う", AutoSize = true };
+    private readonly Label _localCount = Ui.Label("");
+    private readonly Label _configurationNotice = Ui.Label("");
+    private readonly Control _countRow;
+    private readonly Control _resolutionRow;
+    private readonly Control _dimensionsRow;
     private readonly NumericUpDown _count = new() { Minimum = 1 };
     private readonly Panel _remoteMap = new() { Height = 148, BackColor = Ui.Sidebar };
     private readonly Panel _localMap = new() { Height = 178, BackColor = Ui.Sidebar };
@@ -34,15 +52,37 @@ internal sealed class FullScreenDestinationEditor : EditorForm
 
     internal string[] Result { get; private set; } = [];
     internal EmbeddedMonitorLayout? LayoutResult { get; private set; }
+    internal MonitorSelection SelectionResult { get; private set; }
     internal ResolutionPreset SelectedResolution => _sizes[0];
 
+    internal FullScreenDestinationEditor(MonitorSelection saved, SessionOptions options, ResolutionPresetStore presets,
+        DesktopMonitor[]? monitors = null, string apply = "適用")
+        : this(PrepareDraft(saved, options, monitors ?? DesktopMonitorMap.Read()), saved, options, presets, apply) { }
+
+    private FullScreenDestinationEditor((DesktopMonitor[] Monitors, DesktopMonitor[] Placement, EmbeddedMonitorLayout? Layout, string? Notice) draft,
+        MonitorSelection saved, SessionOptions options, ResolutionPresetStore presets, string apply)
+        : this(draft.Monitors, draft.Placement, 0, draft.Layout, new ResolutionPreset(options.Width, options.Height),
+            presets, options.LockAspectRatio, saved, draft.Notice, apply) { }
+
     internal FullScreenDestinationEditor(DesktopMonitor[] monitors, DesktopMonitor[] placement, int currentSource,
-        EmbeddedMonitorLayout? layout, ResolutionPreset singleSize, ResolutionPresetStore presets, bool singleRatioLock = true)
-        : base("画面構成・表示先", "適用", width: 740)
+        EmbeddedMonitorLayout? layout, ResolutionPreset singleSize, ResolutionPresetStore presets, bool singleRatioLock = true,
+        MonitorSelection? saved = null, string? startupNotice = null, string apply = "適用")
+        : base("画面構成・表示先", apply, width: 740)
     {
         _monitors = monitors;
         _layout = layout;
+        _saved = saved;
+        _initialSize = singleSize;
+        _initialRatio = singleRatioLock;
+        _hasStartupNotice = startupNotice is not null;
+        _initialPlacement = [.. placement];
+        _opening.Items.AddRange(["RdpManager内", "Windows標準RDPで全画面"]);
+        _standardScope.Items.AddRange(["すべて", "図から選択"]);
+        _opening.SelectedIndex = saved is { UsesStandardFullScreen: true } ? 1 : 0;
+        _standardScope.SelectedIndex = saved is { Mode: MonitorMode.Selected } ? 1 : 0;
+        ReadStandardSelection(saved);
         _sizes = layout is null ? [singleSize] : [.. layout.Resolutions];
+        _recordingConnection.Checked = _sizes.Count == 1 && saved is { Mode: MonitorMode.EmbeddedDual };
         _placement = [.. placement];
         _geometry = layout is null ? [new Rectangle(0, 0, singleSize.Width, singleSize.Height)] : [.. layout.Monitors];
         _ratioLocks = layout is null ? [singleRatioLock] : [.. layout.RatioLocks];
@@ -60,7 +100,16 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             var tile = DiagramButton(caption);
             tile.Click += (_, _) =>
             {
-                _placement[_selected] = monitor;
+                if (UsesStandard)
+                {
+                    _missingStandardIds = false;
+                    _standardSelection.RemoveWhere(name => !_monitors.Any(item =>
+                        StringComparer.OrdinalIgnoreCase.Equals(item.DeviceName, name)));
+                    if (!_standardSelection.Add(monitor.DeviceName))
+                        _standardSelection.Remove(monitor.DeviceName);
+                }
+                else
+                    _placement[_selected] = monitor;
                 RefreshMaps();
             };
             _hints.SetToolTip(tile, $"{caption}　{monitor.Bounds.Width} × {monitor.Bounds.Height}");
@@ -80,15 +129,143 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         };
         _dimensions.Changed += () => SetResolution(_dimensions.Size);
         _dimensions.Lock.CheckedChanged += (_, _) => _ratioLocks[_selected] = _dimensions.Lock.Checked;
-        AddField("リモート画面の枚数", Ui.Row(_count, _remove));
+        _countRow = Ui.Row(_count, _remove);
+        _resolutionRow = Ui.Row(_resolution, _custom);
+        _dimensionsRow = Ui.Row(_dimensions.Width, Ui.Label("×"), _dimensions.Height, _dimensions.Lock);
         _count.AccessibleName = "リモート画面の枚数";
+        _resolution.AccessibleName = "選択画面の解像度";
+        _configurationNotice.ForeColor = Color.Firebrick;
+        _configurationNotice.MaximumSize = new Size(530, 0);
+        AddField("開き方", _opening);
+        AddField("リモート画面の枚数", _countRow);
+        AddField("", _recordingConnection);
         AddField("リモート画面の配置", _remoteMap);
-        AddField("選択画面の解像度", _resolution);
-        AddField("幅 × 高さ", Ui.Row(_dimensions.Width, Ui.Label("×"), _dimensions.Height, _dimensions.Lock));
+        AddField("選択画面の解像度", _resolutionRow);
+        AddField("幅 × 高さ", _dimensionsRow);
+        AddField("標準RDPの表示先", _standardScope);
         AddField("手元のモニター", _localMap);
+        AddField("全画面で使う枚数", _localCount);
+        AddField("", _configurationNotice);
+        _opening.SelectedIndexChanged += (_, _) => RefreshMode();
+        _standardScope.SelectedIndexChanged += (_, _) => RefreshMaps();
+        _custom.CheckedChanged += (_, _) =>
+        {
+            if (!_expandingOptions)
+                SetFieldVisible(_dimensionsRow, !UsesStandard && _custom.Checked);
+        };
         CreateRemoteTiles();
         SelectScreen(Math.Clamp(currentSource, 0, _sizes.Count - 1));
+        RefreshMode();
+        if (startupNotice is not null) ShowError(startupNotice);
         Disposed += (_, _) => _hints.Dispose();
+    }
+
+
+    private bool UsesStandard => _opening.SelectedIndex == 1;
+
+    private void RefreshMode()
+    {
+        SetFieldVisible(_countRow, !UsesStandard);
+        SetFieldVisible(_recordingConnection, !UsesStandard && _sizes.Count == 1);
+        SetFieldVisible(_remoteMap, !UsesStandard);
+        SetFieldVisible(_resolutionRow, !UsesStandard);
+        SetFieldVisible(_dimensionsRow, !UsesStandard && _custom.Checked);
+        SetFieldVisible(_standardScope, UsesStandard);
+        RefreshMaps();
+    }
+
+    private void ReadStandardSelection(MonitorSelection? saved)
+    {
+        if (saved is not { Mode: MonitorMode.Selected } selection)
+            return;
+        if (selection.Displays is { Length: > 0 } displays)
+        {
+            _standardSelection.UnionWith(displays.Select(display => display.DeviceName));
+            _standardPrimary = displays[0].DeviceName;
+            return;
+        }
+        try
+        {
+            var lookup = DesktopMonitorMap.StandardIds(_monitors).ToDictionary(pair => pair.Value, pair => pair.Key);
+            string[] ids = (selection.Ids ?? "").Split(',');
+            foreach (string id in ids)
+                if (int.TryParse(id, out int number) && lookup.TryGetValue(number, out string? device))
+                {
+                    _standardPrimary ??= device;
+                    _standardSelection.Add(device);
+                }
+            _missingStandardIds = _standardSelection.Count != ids.Length;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            _missingStandardIds = true;
+        }
+    }
+
+    private static (DesktopMonitor[] Monitors, DesktopMonitor[] Placement, EmbeddedMonitorLayout? Layout, string? Notice)
+        PrepareDraft(MonitorSelection saved, SessionOptions options, DesktopMonitor[] monitors)
+    {
+        var fallback = monitors.FirstOrDefault(monitor => monitor.Primary) ?? monitors[0];
+        EmbeddedMonitorLayout? layout = null;
+        string? notice = null;
+        if (saved.Mode == MonitorMode.EmbeddedDual)
+        {
+            try
+            {
+                layout = EmbeddedMonitorLayout.FromSession(saved, new Size(options.Width, options.Height), null, monitors);
+            }
+            catch (InvalidDataException ex)
+            {
+                notice = ex.Message;
+                if (saved.Displays is { Length: > 0 } displays)
+                {
+                    var sizes = displays.Take(4).Select(display => display.Resolution ?? new ResolutionPreset(options.Width, options.Height)).ToArray();
+                    var bounds = new Rectangle[sizes.Length];
+                    for (int index = 0; index < bounds.Length; index++)
+                        bounds[index] = new Rectangle(index == 0 ? 0 : bounds[index - 1].Right, 0, sizes[index].Width, sizes[index].Height);
+                    try { layout = EmbeddedMonitorLayout.FromGeometry(bounds, displays.Take(bounds.Length).Select(display => display.LockAspectRatio).ToArray()); }
+                    catch (InvalidDataException) { }
+                }
+            }
+        }
+        string[]? destinationNames = saved.Layout?.Destinations ??
+            (saved.Mode == MonitorMode.EmbeddedDual ? saved.Displays?.Select(display => display.DeviceName).ToArray() : null);
+        var placement = new DesktopMonitor[layout?.Monitors.Length ?? 1];
+        for (int index = 0; index < placement.Length; index++)
+        {
+            string? name = destinationNames?.ElementAtOrDefault(index);
+            var display = monitors.FirstOrDefault(item => StringComparer.OrdinalIgnoreCase.Equals(item.DeviceName, name));
+            if (name is not null && display is null)
+                notice ??= "保存した表示先が見つかりません。手元のモニター図で選び直せます。";
+            placement[index] = display ?? fallback;
+        }
+        return (monitors, placement, layout, notice);
+    }
+
+    internal static string Describe(MonitorSelection selection)
+    {
+        if (selection.Mode == MonitorMode.All)
+            return "標準RDP・全モニター";
+        int count = selection.Layout?.Screens.Length ?? selection.Displays?.Length ??
+            (selection.Mode == MonitorMode.EmbeddedDual ? 2 : 1);
+        if (selection.Mode == MonitorMode.Selected)
+        {
+            int selected = selection.Displays?.Length ?? (selection.Ids ?? "").Split(',').Length;
+            if (selection.Displays is not { } displays)
+                return $"標準RDP・{selected}枚を指定";
+            var local = DesktopMonitorMap.Read();
+            var targets = displays.Select(display => local.FirstOrDefault(monitor =>
+                StringComparer.OrdinalIgnoreCase.Equals(monitor.DeviceName, display.DeviceName))?.Caption ?? "要再選択");
+            return $"標準RDP・{selected}枚・{string.Join("、", targets.Distinct())}";
+        }
+        string[]? names = selection.Layout?.Destinations ?? (selection.Mode == MonitorMode.EmbeddedDual
+            ? selection.Displays?.Select(display => display.DeviceName).ToArray() : null);
+        if (names is null)
+            return $"アプリ内・{count}画面・現在のモニター";
+        var monitors = DesktopMonitorMap.Read();
+        var captions = names.Distinct(StringComparer.OrdinalIgnoreCase).Select(name =>
+            monitors.FirstOrDefault(monitor => StringComparer.OrdinalIgnoreCase.Equals(monitor.DeviceName, name))?.Caption ?? "要再選択");
+        return $"アプリ内・{count}画面・全画面時 {string.Join("、", captions.Distinct())}";
     }
 
     private static Button DiagramButton(string name)
@@ -123,6 +300,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         }
         CreateRemoteTiles();
         SelectScreen(Math.Min(_selected, count - 1));
+        SetFieldVisible(_recordingConnection, !UsesStandard && count == 1);
     }
 
     private void RemoveSelected()
@@ -240,6 +418,10 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         _resolution.SetChoices(_presets.Contains(size) ? _presets : [.. _presets, size], groupOrder: _groupOrder, labels: _labels);
         _resolution.SelectedItem = size;
         _resolution.AccessibleDescription = $"画面 {index + 1} の解像度";
+        _expandingOptions = true;
+        _custom.Checked = !_presets.Contains(size);
+        _expandingOptions = false;
+        SetFieldVisible(_dimensionsRow, !UsesStandard && _custom.Checked);
         RefreshMaps();
     }
 
@@ -263,22 +445,75 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             tile.AccessibleDescription = $"{_sizes[index]}、表示先 {_placement[index].Caption}";
             tile.BackColor = index == _selected ? Ui.Accent : Ui.Sidebar;
         }
+        bool standardAll = UsesStandard && _standardScope.SelectedIndex == 0;
         for (int index = 0; index < _monitors.Length; index++)
         {
+            var monitor = _monitors[index];
             var tile = _localTiles[index];
-            string[] assignments = Enumerable.Range(0, _placement.Count)
-                .Where(source => _placement[source] == _monitors[index]).Select(source => $"画面 {source + 1}").ToArray();
-            tile.Text = assignments.Length == 0 ? tile.AccessibleName : $"{tile.AccessibleName}\n{string.Join("、", assignments)}";
-            tile.AccessibleDescription = assignments.Length == 0 ? "割り当てなし" : string.Join("、", assignments);
-            tile.BackColor = _placement[_selected] == _monitors[index] ? Ui.Accent : Ui.Sidebar;
+            string description = UsesStandard
+                ? (standardAll || _standardSelection.Contains(monitor.DeviceName) ? "使用" : "未使用")
+                : string.Join("、", Enumerable.Range(0, _placement.Count)
+                    .Where(source => _placement[source] == monitor).Select(source => $"画面 {source + 1}"));
+            if (description.Length == 0)
+                description = "未使用";
+            tile.Text = $"{tile.AccessibleName}\n{description}";
+            tile.AccessibleDescription = description;
+            tile.Enabled = !standardAll;
+            bool highlighted = UsesStandard ? description == "使用" : _placement[_selected] == monitor;
+            tile.BackColor = highlighted ? Ui.Accent : Ui.Sidebar;
         }
+        int used = UsesStandard ? (standardAll ? _monitors.Length : StandardSelection().Length) : _placement.Distinct().Count();
+        _localCount.Text = $"{used} 枚";
+        _configurationNotice.Text = UsesStandard && !standardAll ? StandardSelectionError() ?? "" : "";
+        if (AcceptButton is Button apply)
+            apply.Enabled = _configurationNotice.Text.Length == 0;
         PositionTiles();
+    }
+
+    private DesktopMonitor[] StandardSelection() => _monitors.Where(monitor => _standardSelection.Contains(monitor.DeviceName))
+        .OrderByDescending(monitor => StringComparer.OrdinalIgnoreCase.Equals(monitor.DeviceName, _standardPrimary))
+        .ThenByDescending(monitor => monitor.Primary).ToArray();
+
+    private string? StandardSelectionError()
+    {
+        var chosen = StandardSelection();
+        if (_missingStandardIds || chosen.Length != _standardSelection.Count)
+            return "保存したモニターが見つかりません。図で選び直してください。";
+        if (chosen.Length is < 1 or > 16)
+            return "標準RDPで使うモニターを1～16枚選んでください。";
+        return DesktopMonitorMap.IsContiguous(chosen) ? null : "標準RDPでは辺が接するモニターを選んでください。";
     }
 
     protected override void ReadValues()
     {
+        if (UsesStandard)
+        {
+            if (_standardScope.SelectedIndex == 0)
+                SelectionResult = new(MonitorMode.All);
+            else
+            {
+                if (StandardSelectionError() is string issue)
+                    throw new InvalidDataException(issue);
+                SelectionResult = new(MonitorMode.Selected, Displays: StandardSelection()
+                    .Select(monitor => new MonitorDisplay(monitor.DeviceName)).ToArray());
+            }
+            return;
+        }
+
         LayoutResult = _layout is not null && _layout.Monitors.SequenceEqual(_geometry) && _layout.RatioLocks.SequenceEqual(_ratioLocks)
             ? _layout : EmbeddedMonitorLayout.FromGeometry([.. _geometry], [.. _ratioLocks]);
         Result = _placement.Select(monitor => monitor.DeviceName).ToArray();
+        bool sameLayout = _layout is not null ? ReferenceEquals(LayoutResult, _layout) :
+            _sizes.Count == 1 && _sizes[0] == _initialSize && _ratioLocks[0] == _initialRatio;
+        if (_saved is { UsesStandardFullScreen: false } saved && sameLayout && !_hasStartupNotice &&
+            _placement.SequenceEqual(_initialPlacement) &&
+            (_sizes.Count > 1 || _recordingConnection.Checked == (saved.Mode == MonitorMode.EmbeddedDual)))
+            SelectionResult = saved;
+        else
+        {
+            if (Result.Length > 4)
+                throw new InvalidDataException("新しい画面構成は4画面まで指定できます。");
+            SelectionResult = LayoutResult.WithDestinations(Result, _recordingConnection.Checked);
+        }
     }
 }

@@ -27,6 +27,8 @@ internal static partial class Program
             return LiveEmbedded015Test.Run(embeddedHost);
         if (args is ["--embedded-monitor-check", var server])
             return DualMonitorTest.Run(server);
+        if (args is ["--saved-monitor-display-check", var displayFixture])
+            return DualMonitorTest.CheckSavedDisplayConfiguration(displayFixture);
         if (args is ["--system-monitor-map"])
         {
             var monitors = DesktopMonitorMap.Read();
@@ -1926,54 +1928,116 @@ internal static partial class Program
         var favorites = new ResolutionPresetStore();
         var preferred = new ResolutionPreset(1600, 900);
         favorites.SaveChoices(favorites.List(), [preferred], true);
-        using var editor = new MonitorSelectionEditor(default, favorites, monitors);
-        UseModal<MonitorSelectionEditor>(() => editor.ShowDialog(manager), form =>
+        var initialOptions = SessionOptions.Default with { Width = preferred.Width, Height = preferred.Height };
+        using (var unchanged = new FullScreenDestinationEditor(default(MonitorSelection), initialOptions, favorites, monitors))
         {
-            form.CreateControl();
-            form.PerformLayout();
-            var mode = ControlOf<ComboBox>(form, box => box.AccessibleName == "接続時の表示");
-            var left = ControlOf<CheckBox>(form, tile => tile.Text == "モニター 1");
-            var main = ControlOf<CheckBox>(form, tile => tile.Text == "モニター 2（主）");
-            var right = ControlOf<CheckBox>(form, tile => tile.Text == "モニター 3");
-            Require(mode.SelectedIndex == 0 && !left.Enabled && main.Checked, "Single-monitor defaults changed.");
+            UseModal<FullScreenDestinationEditor>(() => unchanged.ShowDialog(manager), form =>
+                ((Button)form.AcceptButton!).PerformClick());
+            Require(unchanged.SelectionResult.Matches(default), "Opening an old one-screen profile changed its connection type.");
+        }
+        using (var recording = new FullScreenDestinationEditor(default(MonitorSelection), initialOptions, favorites, monitors))
+        {
+            UseModal<FullScreenDestinationEditor>(() => recording.ShowDialog(manager), form =>
+            {
+                ControlOf<CheckBox>(form, check => check.Text == "1画面で録画対応の接続を使う").Checked = true;
+                ((Button)form.AcceptButton!).PerformClick();
+            });
+            Require(recording.SelectionResult is { Mode: MonitorMode.EmbeddedDual, Layout.Screens.Length: 1 },
+                "Recording can no longer use one remote screen.");
+        }
+        using var editor = new FullScreenDestinationEditor(default(MonitorSelection), initialOptions, favorites, monitors);
+        UseModal<FullScreenDestinationEditor>(() => editor.ShowDialog(manager), form =>
+        {
+            var mode = ControlOf<ComboBox>(form, box => box.AccessibleName == "開き方");
+            var count = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "リモート画面の枚数");
+            var left = ButtonNamed(form, "モニター 1");
+            var main = ButtonNamed(form, "モニター 2（主）");
+            var right = ButtonNamed(form, "モニター 3");
+            Require(mode.Items.Count == 2 && mode.SelectedIndex == 0 && count.Value == 1 &&
+                main.AccessibleDescription == "画面 1" && left.AccessibleDescription == "未使用",
+                "Creating a profile did not default to one remote screen on the primary local monitor.");
             foreach (var tile in new[] { left, main, right })
                 RequireInsideEditor(form, tile);
-            Require(left.Width >= 60 && left.Height >= 125 && left.Right <= main.Left &&
-                main.Right <= right.Left && left.Top < main.Top && right.Top > main.Top,
+            Require(left.Right <= main.Left && main.Right <= right.Left && left.Top < main.Top && right.Top > main.Top,
                 "Monitor tiles do not represent the negative and vertically offset coordinates.");
-            mode.SelectedIndex = (int)MonitorMode.Selected;
-            left.Checked = right.Checked = true;
-            ButtonNamed(form, "OK").PerformClick();
-            Require(form.DialogResult == DialogResult.None, "An unsupported non-adjacent standard RDP selection was accepted.");
-            mode.SelectedIndex = (int)MonitorMode.EmbeddedDual;
-            main.Checked = true;
-            right.Checked = false;
-            var leftResolution = ControlOf<ComboBox>(form, combo => combo.AccessibleName == "モニター 1の解像度");
-            var mainResolution = ControlOf<ComboBox>(form, combo => combo.AccessibleName == "モニター 2の解像度");
-            var rightResolution = ControlOf<ComboBox>(form, combo => combo.AccessibleName == "モニター 3の解像度");
-            Require(leftResolution.Visible && mainResolution.Visible && !rightResolution.Visible &&
-                leftResolution.Items.Count == 2 && leftResolution.Items.Contains(preferred.ToString()) &&
-                Children(form).OfType<Label>().Any(label => label.Text == "2枚"),
-                "Selected display count, favorite filter or independent resolution fields are incorrect.");
-            leftResolution.Text = "900x1500";
-            mainResolution.Text = preferred.ToString();
-            ButtonNamed(form, "OK").PerformClick();
+            mode.SelectedIndex = 1;
+            var scope = ControlOf<ComboBox>(form, box => box.AccessibleName == "標準RDPの表示先");
+            Require(scope.SelectedIndex == 0 && !left.Enabled && !count.Visible, "Standard all-monitor mode was not shown.");
+            scope.SelectedIndex = 1;
+            left.PerformClick();
+            right.PerformClick();
+            Require(!((Button)form.AcceptButton!).Enabled &&
+                Children(form).OfType<Label>().Any(label => label.Visible && label.Text.Contains("辺が接する", StringComparison.Ordinal)),
+                "Non-adjacent standard RDP selection did not show the reason immediately.");
+            main.PerformClick();
+            Require(((Button)form.AcceptButton!).Enabled, "An adjacent standard selection was refused.");
+            mode.SelectedIndex = 0;
+            count.Value = 2;
+            ButtonNamed(form, "画面 1").PerformClick();
+            left.PerformClick();
+            ButtonNamed(form, "画面 2").PerformClick();
+            right.PerformClick();
+            var resolution = ControlOf<ResolutionComboBox>(form);
+            Require(resolution.Items.Cast<ResolutionPreset>().SequenceEqual([preferred]) &&
+                main.AccessibleDescription == "未使用" && count.Value == 2 &&
+                Children(form).OfType<Label>().Any(label => label.Text == "2 枚"),
+                "Local selection changed the remote count or did not expose unused monitors.");
+            var custom = ControlOf<CheckBox>(form, check => check.Text == "カスタム");
+            var width = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "横幅");
+            var height = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "高さ");
+            Require(!width.Visible, "Custom fields are always visible.");
+            custom.Checked = true;
+            Require(width.Visible && height.Visible, "The custom option did not expose the numeric fields.");
+            ControlOf<CheckBox>(form, check => check.Text == "縦横比を固定").Checked = false;
+            width.Value = 900;
+            height.Value = 1500;
+            ((Button)form.AcceptButton!).PerformClick();
         });
-        var saved = new Profile { Name = "モニター検証", Host = "127.0.0.1", Monitors = editor.Result };
+        var saved = new Profile { Name = "モニター検証", Host = "127.0.0.1", Options = initialOptions, Monitors = editor.SelectionResult };
         var store = new ProfileStore(Path.Combine(directory, "monitors", "profiles.json"));
         store.Save([saved]);
         var reloaded = store.Load().Single();
-        Require(reloaded.Monitors.Matches(saved.Monitors) && saved.Monitors.Displays!.SequenceEqual(
-            [new MonitorDisplay("main", preferred), new MonitorDisplay("left", new(900, 1500))]),
-            "Independent resolution and primary-monitor order were not saved.");
-        using var reopened = new MonitorSelectionEditor(reloaded.Monitors, favorites, monitors);
-        UseModal<MonitorSelectionEditor>(() => reopened.ShowDialog(manager), form =>
+        var configured = reloaded.Monitors.Layout!;
+        Require(reloaded.Monitors.Matches(saved.Monitors) && configured.Destinations.SequenceEqual(["left", "right"]) &&
+            configured.Screens.Select(screen => screen.Resolution).SequenceEqual([preferred, new ResolutionPreset(900, 1500)]),
+            "The remote sizes, order or independent output assignments were not saved.");
+        var savedLayout = EmbeddedMonitorLayout.FromSession(reloaded.Monitors, new Size(800, 600), null, monitors);
+        Require(savedLayout.Resolutions.SequenceEqual(configured.Screens.Select(screen => screen.Resolution)),
+            "Starting the session would lose the saved resolutions.");
+        var outputs = SessionWindow.BuildFullScreenOutputs([monitors[0], monitors[2]], -1);
+        var origin = Rectangle.Union(outputs[0].Bounds, outputs[1].Bounds).Location;
+        using var region = SessionWindow.BuildFullScreenRegion(outputs, origin);
+        bool Visible(Point point) => region.IsVisible(new Point(point.X - origin.X, point.Y - origin.Y));
+        Require(Visible(new Point(-600, 400)) && Visible(new Point(3000, 400)) && !Visible(new Point(1200, 400)),
+            "The unassigned middle monitor is not free in the fullscreen window region.");
+
+        using var reopened = new FullScreenDestinationEditor(reloaded.Monitors, initialOptions, favorites, monitors);
+        UseModal<FullScreenDestinationEditor>(() => reopened.ShowDialog(manager), form =>
         {
-            Require(ControlOf<CheckBox>(form, tile => tile.Text == "モニター 1").Checked &&
-                ControlOf<ComboBox>(form, combo => combo.AccessibleName == "モニター 1の解像度").Text == "900 × 1500",
-                "Reopening lost an independently configured resolution.");
+            Require(ButtonNamed(form, "モニター 3").AccessibleDescription == "画面 2" &&
+                ButtonNamed(form, "モニター 2（主）").AccessibleDescription == "未使用",
+                "Reopening lost the physical monitor assignments.");
+            ButtonNamed(form, "画面 2").PerformClick();
+            Require(ControlOf<NumericUpDown>(form, input => input.AccessibleName == "横幅").Value == 900,
+                "Reopening lost the second remote resolution.");
             ButtonNamed(form, "キャンセル").PerformClick();
         });
+        using var oneOutput = new FullScreenDestinationEditor(reloaded.Monitors, initialOptions, favorites, [monitors[1]]);
+        UseModal<FullScreenDestinationEditor>(() => oneOutput.ShowDialog(manager), form =>
+        {
+            Require(ButtonNamed(form, "モニター 2（主）").AccessibleDescription == "画面 1、画面 2" &&
+                ControlOf<NumericUpDown>(form, input => input.AccessibleName == "リモート画面の枚数").Value == 2 &&
+                Children(form).OfType<Label>().Any(label => label.Text == "1 枚"),
+                "One physical monitor could not keep both independent remote screens.");
+            ((Button)form.AcceptButton!).PerformClick();
+        });
+        Require(oneOutput.SelectionResult.Layout?.Destinations.SequenceEqual(["main", "main"]) == true &&
+            oneOutput.SelectionResult.Layout.Screens.SequenceEqual(configured.Screens),
+            "Changing to one physical destination incorrectly changed the remote layout.");
+        using var official = new FullScreenDestinationEditor(new MonitorSelection(MonitorMode.All), initialOptions, favorites, monitors);
+        UseModal<FullScreenDestinationEditor>(() => official.ShowDialog(manager), form =>
+            ((Button)form.AcceptButton!).PerformClick());
+        Require(official.SelectionResult.Mode == MonitorMode.All, "Standard full-screen with all monitors did not round-trip.");
         var standardIds = DesktopMonitorMap.MatchStandardIds(monitors,
             "7: 1080 x 1920; (-1080, -320, -1, 1599)\r\n4: 2560 x 1440; (0, 0, 2559, 1439)\r\n8: 1920 x 1080; (2560, 160, 4479, 1239)");
         Require(standardIds["left"] == 7 && standardIds["main"] == 4 && standardIds["right"] == 8,

@@ -8,13 +8,33 @@ public enum MonitorMode { Single, All, Selected, EmbeddedDual }
 [method: JsonConstructor]
 public readonly record struct MonitorDisplay(string DeviceName, ResolutionPreset? Resolution = null, bool LockAspectRatio = true);
 
-public readonly record struct MonitorSelection(MonitorMode Mode, string? Ids = null, MonitorDisplay[]? Displays = null)
+public readonly record struct RemoteMonitor(int X, int Y, ResolutionPreset Resolution, bool LockAspectRatio = true);
+
+public sealed record MonitorLayoutPreference(RemoteMonitor[] Screens, string[] Destinations)
+{
+    public bool Matches(MonitorLayoutPreference? other) => other is not null &&
+        Screens.SequenceEqual(other.Screens) && Destinations.SequenceEqual(other.Destinations, StringComparer.OrdinalIgnoreCase);
+
+    internal void Validate(MonitorMode mode)
+    {
+        if (Screens is not { Length: >= 1 and <= 4 } || Destinations is null || Destinations.Length != Screens.Length ||
+            (mode is not (MonitorMode.Single or MonitorMode.EmbeddedDual) || mode == MonitorMode.Single && Screens.Length != 1) ||
+            Screens[0].X != 0 || Screens[0].Y != 0 ||
+            Screens.Any(screen => !screen.Resolution.IsValid || screen.X is < -32766 or > 32766 || screen.Y is < -32766 or > 32766) ||
+            Destinations.Any(name => string.IsNullOrWhiteSpace(name) || name.Any(char.IsControl)))
+            throw new InvalidDataException("リモート画面の構成と全画面の表示先を確認してください。");
+    }
+}
+
+public readonly record struct MonitorSelection(MonitorMode Mode, string? Ids = null, MonitorDisplay[]? Displays = null,
+    MonitorLayoutPreference? Layout = null)
 {
     [JsonIgnore]
     public bool UsesStandardFullScreen => Mode is MonitorMode.All or MonitorMode.Selected;
 
     public bool Matches(MonitorSelection other) => Mode == other.Mode && Ids == other.Ids &&
-        (Displays is null ? other.Displays is null : other.Displays is not null && Displays.SequenceEqual(other.Displays));
+        (Displays is null ? other.Displays is null : other.Displays is not null && Displays.SequenceEqual(other.Displays)) &&
+        (Layout is null ? other.Layout is null : Layout.Matches(other.Layout));
 
     public static MonitorSelection FromSelectedIds(string? value)
     {
@@ -34,6 +54,12 @@ public readonly record struct MonitorSelection(MonitorMode Mode, string? Ids = n
 
     internal void Validate()
     {
+        if (Layout is not null)
+        {
+            if (Displays is not null || Ids is not null)
+                throw new InvalidDataException("使用するモニターの設定を確認してください。");
+            Layout.Validate(Mode);
+        }
         bool standard = Mode == MonitorMode.Selected;
         if (Displays is { } displays &&
             (Mode is not (MonitorMode.Selected or MonitorMode.EmbeddedDual) ||

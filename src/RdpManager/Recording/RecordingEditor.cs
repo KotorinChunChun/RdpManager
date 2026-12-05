@@ -64,7 +64,7 @@ internal sealed class RecordingEditor : EditorForm
         {
             _autoEnabled = new CheckBox { Text = "接続時に自動で録画を開始する", AutoSize = true, Checked = saved is not null };
             AddField("", _autoEnabled);
-            AddField("対応する接続方式", Ui.Label("図から選択（アプリ内）"));
+            AddField("対応する接続方式", Ui.Label("RdpManager内の複数画面、または録画対応の1画面"));
         }
         AddField("保存先", _directory);
         AddField("形式", _format);

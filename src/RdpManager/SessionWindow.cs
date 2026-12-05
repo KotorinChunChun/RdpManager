@@ -109,8 +109,9 @@ internal sealed partial class SessionWindow : Form
     internal string? DisconnectDetail { get; private set; }
     internal bool HasConnection { get; private set; }
     internal bool UsesDualMonitor => UsesEmbeddedMonitor(_request);
-    private bool UsesEmbeddedMonitor(SettingsRequest request) => request.MonitorLayout is not null ||
-        _profile.Monitors.Mode == MonitorMode.EmbeddedDual;
+    private bool UsesEmbeddedMonitor(SettingsRequest request) => request.UseEmbeddedMonitor ??
+        (request.MonitorLayout is { } layout ? layout.Monitors.Length > 1 : _profile.Monitors.Mode == MonitorMode.EmbeddedDual);
+    private readonly Func<SessionWindow, MonitorSelection, Task>? _switchToStandard;
     internal bool HasPendingConnection => IsAutomaticReconnectPending ||
         Status is "接続待ち" or "接続処理中" or "再接続の準備中";
     internal bool IsAutomaticReconnectPending =>
@@ -139,13 +140,16 @@ internal sealed partial class SessionWindow : Form
         Func<SessionWindow, bool>? isClipboardTarget = null, Action<string, string>? recordHistory = null,
         Action<SessionWindow>? closeDetached = null, Action<SessionWindow, Point>? detachAt = null,
         Func<Guid, bool, bool>? saveClipboardOverride = null, Func<Guid, int?, bool>? savePinColor = null,
-        LastRecordingStore? lastRecordings = null, Control? noticeHost = null)
+        LastRecordingStore? lastRecordings = null, Control? noticeHost = null,
+        Func<SessionWindow, MonitorSelection, Task>? switchToStandard = null)
     {
         _profile = profile;
         _lastRecordings = lastRecordings;
         _noticeHost = noticeHost;
         _passwords = new RdpPasswordStore(isTest);
         _request = new SettingsRequest(initial, saveDefault);
+        _switchToStandard = switchToStandard;
+        _fullScreenDestinations = profile.Monitors.Layout?.Destinations;
         _scaleToFit = initial.ShrinkToFit;
         _scaleUp = initial.EnlargeToFit;
         _markConnected = markConnected;
@@ -241,7 +245,7 @@ internal sealed partial class SessionWindow : Form
         _rollback = new ToolbarButton("元の設定で再接続", ToolbarIcon.Undo, _hint, (_, _) =>
         {
             if (_backup is not null)
-                Start(new SettingsRequest(_backup, false));
+                Start(_request with { Options = _backup, SaveDefault = false, MatchWindow = false });
         });
         _disconnectButton = new ToolbarButton("切断", ToolbarIcon.Disconnect, _hint, (_, _) => RequestDisconnect());
         _hideButton = new ToolbarButton("非表示", ToolbarIcon.Hide, _hint, (_, _) => HidePresentation());
@@ -478,6 +482,7 @@ internal sealed partial class SessionWindow : Form
         EmbeddedMonitorLayout? MonitorLayout = null, string[]? FullScreenDestinations = null)
     {
         internal string? MonitorChange { get; init; }
+        internal bool? UseEmbeddedMonitor { get; init; }
     }
 
 }

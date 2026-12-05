@@ -88,6 +88,12 @@ internal abstract class EditorForm : Form
         _fields.Controls.Add(input, 1, row);
     }
 
+    protected void SetFieldVisible(Control input, bool visible)
+    {
+        input.Visible = visible;
+        _fields.GetControlFromPosition(0, _fields.GetRow(input))!.Visible = visible;
+    }
+
     protected static NumericUpDown Number(int value, int min, int max) => new()
     {
         Minimum = min, Maximum = max, Value = Math.Clamp(value, min, max), Width = 105
@@ -180,14 +186,18 @@ internal sealed class ProfileEditor : EditorForm
         AddField("グループ", _group);
         AddField("タグ", _tags);
         AddField("解像度", _options.SizeInput);
-        var monitors = Ui.Button(MonitorSelectionEditor.Describe(profile.Monitors));
+        var monitors = Ui.Button(FullScreenDestinationEditor.Describe(profile.Monitors));
+        monitors.AccessibleName = "画面構成・表示先";
         monitors.Click += (_, _) =>
         {
-            using var editor = new MonitorSelectionEditor(Result.Monitors, resolutions);
+            using var editor = new FullScreenDestinationEditor(Result.Monitors, _options.Read(),
+                resolutions ?? new ResolutionPresetStore());
             if (editor.ShowDialog(this) == DialogResult.OK)
             {
-                Result = Result with { Monitors = editor.Result };
-                monitors.Text = MonitorSelectionEditor.Describe(editor.Result);
+                Result = Result with { Monitors = editor.SelectionResult };
+                if (editor.LayoutResult is { } layout)
+                    _options.SetResolution(editor.SelectedResolution, layout.RatioLocks[0]);
+                monitors.Text = FullScreenDestinationEditor.Describe(Result.Monitors);
                 _refreshPasswordStatus?.Invoke();
             }
         };
@@ -321,6 +331,12 @@ internal sealed class ProfileEditor : EditorForm
             InheritFromGroup = _inherit.Where(pair => pair.Value.Checked)
                 .Aggregate(InheritedSettings.None, (fields, pair) => fields | pair.Key)
         };
+        if (edited.Monitors is { Mode: MonitorMode.Single, Layout: { } layout })
+        {
+            var screen = layout.Screens[0] with { Resolution = new(edited.Options.Width, edited.Options.Height),
+                LockAspectRatio = edited.Options.LockAspectRatio };
+            edited = edited with { Monitors = edited.Monitors with { Layout = layout with { Screens = [screen] } } };
+        }
         var clipboard = _clipboard.SelectedIndex > 0 ? (ClipboardMode?)(_clipboard.SelectedIndex - 1) : null;
         if (clipboard != _originalClipboard)
             edited = edited with { Clipboard = clipboard, AutomaticClipboard = null };
@@ -567,6 +583,12 @@ internal sealed class OptionsFields
         {
             return [];
         }
+    }
+
+    internal void SetResolution(ResolutionPreset size, bool lockAspectRatio)
+    {
+        _size.SetPreset(size);
+        AspectLock.Checked = lockAspectRatio;
     }
 
     internal ComboBox CreatePresetPicker(ResolutionPresetStore store)

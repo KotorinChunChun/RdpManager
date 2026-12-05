@@ -196,10 +196,10 @@ internal sealed partial class SessionWindow
         SetDesktopSize(view.DisplayedSize.Width, view.DisplayedSize.Height);
     }
 
-    private EmbeddedMonitorLayout? CurrentMonitorLayout => _request.MonitorLayout ?? _dualView?.MonitorLayout;
+    private EmbeddedMonitorLayout? CurrentMonitorLayout => UsesDualMonitor ? _request.MonitorLayout ?? _dualView?.MonitorLayout : null;
 
     private int RemoteMonitorCount => UsesDualMonitor
-        ? CurrentMonitorLayout?.Monitors.Length ?? _profile.Monitors.Displays?.Length ?? 2 : 1;
+        ? CurrentMonitorLayout?.Monitors.Length ?? _profile.Monitors.Layout?.Screens.Length ?? _profile.Monitors.Displays?.Length ?? 2 : 1;
 
     private void UpdateRemoteMonitorCommands()
     {

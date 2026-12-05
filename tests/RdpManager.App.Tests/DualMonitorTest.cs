@@ -111,6 +111,90 @@ internal static class DualMonitorTest
         }
     }
 
+    internal static int CheckSavedDisplayConfiguration(string serverExecutable)
+    {
+        using var form = new Form { Text = WindowTitle.Create("保存した画面構成の検証") };
+        int exit = 1;
+        form.Shown += async (_, _) =>
+        {
+            try
+            {
+                await CheckSavedDisplayConfigurationAsync(serverExecutable);
+                exit = 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); }
+            finally { form.Close(); }
+        };
+        Application.Run(form);
+        return exit;
+    }
+
+    private static async Task CheckSavedDisplayConfigurationAsync(string serverExecutable)
+    {
+        using var fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), "--serve-mixed-audio")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        })!;
+        var directory = Directory.CreateTempSubdirectory("RdpManager-display-fixture-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(24));
+        try
+        {
+            string[] ready = (await fixture.StandardOutput.ReadLineAsync(deadline.Token))!.Split(' ');
+            var monitors = DesktopMonitorMap.Read().OrderBy(monitor => monitor.Bounds.Left).ToArray();
+            var primary = monitors.First(monitor => monitor.Primary);
+            string[] onOne = [primary.DeviceName, primary.DeviceName];
+            var remote = EmbeddedMonitorLayout.FromGeometry([new(0, 0, 800, 600), new(-640, 0, 640, 800)], [true, true]);
+            var profile = new Profile
+            {
+                Host = "127.0.0.1", Name = "保存した画面構成の検証", Port = int.Parse(ready[0]), UserName = "monitor-fixture",
+                Monitors = remote.WithDestinations(onOne), Options = new(800, 600, AudioChoice.Disabled, AudioChoice.Disabled)
+            };
+            var store = new ProfileStore(Path.Combine(directory.FullName, "profiles.json"));
+            store.Save([profile]);
+            profile = store.Load().Single();
+            var restored = EmbeddedMonitorLayout.FromSession(profile.Monitors, new Size(800, 600), null, monitors);
+            var history = new List<string>();
+            using var session = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => true, () => { },
+                recordHistory: (operation, _) => history.Add(operation));
+            const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+            typeof(SessionWindow).GetField("_initialStarted", hidden)!.SetValue(session, true);
+            session.ShowDetached();
+            var credentials = Activator.CreateInstance(typeof(SessionWindow).GetNestedType("DualConnection", BindingFlags.NonPublic)!,
+                Convert.FromHexString(ready[1]), Encoding.UTF8.GetBytes("fixture-test"), restored, false, false);
+            var request = typeof(SessionWindow).GetField("_request", hidden)!.GetValue(session);
+            var connection = (Task)typeof(SessionWindow).GetMethod("StartDualConnectionAsync", hidden)!.Invoke(session, [request, credentials])!;
+            while (!session.HasConnection && !connection.IsCompleted)
+                await Task.Delay(60, deadline.Token);
+            Ensure(session.HasConnection, "The loopback fixture did not establish the saved monitor layout.");
+            var active = (DualMonitorView)typeof(SessionWindow).GetField("_dualView", hidden)!.GetValue(session)!;
+            var helper = (Process)typeof(DualMonitorView).GetField("_process", hidden)!.GetValue(active)!;
+            int processId = helper.Id;
+            Ensure(active.MonitorLayout.Monitors.SequenceEqual(remote.Monitors) && session.TryMaximizeAcrossMonitors(),
+                "The connected session did not open the saved remote layout.");
+            Ensure(session.Bounds == primary.Bounds && active.Projections().Count() == 2,
+                "Two saved remote screens were not displayed on one physical monitor.");
+
+            string[] destinations = monitors.Length >= 3 ? [monitors[0].DeviceName, monitors[^1].DeviceName] : onOne;
+            session.ApplyDisplayConfiguration(restored, restored, destinations);
+            session.LeaveFullScreen();
+            Ensure(session.TryMaximizeAcrossMonitors() && session.HasConnection && history.Count(action => action == "ログオン成功") == 1 &&
+                !helper.HasExited && helper.Id == processId && !connection.IsCompleted,
+                "A host-only display change replaced or disconnected the RDP session.");
+            if (monitors.Length >= 3)
+                Ensure(!session.Region!.IsVisible(session.PointToClient(Center(monitors[1].Bounds))),
+                    "The real middle monitor was not left available.");
+            session.DisconnectAndClose();
+            await connection.WaitAsync(deadline.Token);
+            Console.WriteLine($"PASS on {monitors.Length} physical display(s): saved mixed remote layout, two screens on one output, and no reconnect on host-only apply.");
+        }
+        finally
+        {
+            if (!fixture.HasExited)
+                fixture.Kill(entireProcessTree: true);
+            directory.Delete(recursive: true);
+        }
+    }
+
     internal static int Run(string serverExecutable)
     {
         int result = 1;

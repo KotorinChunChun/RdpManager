@@ -40,6 +40,14 @@ internal sealed class EmbeddedMonitorLayout
         IReadOnlyList<ResolutionPreset?>? overrides, IReadOnlyList<DesktopMonitor> current)
     {
         ResolutionPreset? Override(int index) => overrides is null ? null : overrides[index];
+        if (selection.Layout is { } saved)
+        {
+            var currentLayout = FromGeometry(saved.Screens.Select(screen =>
+                new Rectangle(screen.X, screen.Y, screen.Resolution.Width, screen.Resolution.Height)).ToArray(),
+                saved.Screens.Select(screen => screen.LockAspectRatio).ToArray());
+            return overrides is null ? currentLayout : currentLayout.WithResolutions(currentLayout.Resolutions
+                .Select((size, index) => Override(index) ?? size).ToArray());
+        }
         if (selection.Displays is { } displays)
         {
             if (overrides is not null)
@@ -80,6 +88,11 @@ internal sealed class EmbeddedMonitorLayout
             rectangles[i].Offset(-primary.X, -primary.Y);
         return new(rectangles, displays);
     }
+
+    internal MonitorSelection WithDestinations(string[] destinations, bool keepEmbeddedSingle = false) => new(
+        Monitors.Length == 1 && !keepEmbeddedSingle ? MonitorMode.Single : MonitorMode.EmbeddedDual,
+        Layout: new MonitorLayoutPreference(Monitors.Select((screen, index) =>
+            new RemoteMonitor(screen.X, screen.Y, new ResolutionPreset(screen.Width, screen.Height), RatioLocks[index])).ToArray(), destinations));
 
     internal Rectangle Source(int index)
     {

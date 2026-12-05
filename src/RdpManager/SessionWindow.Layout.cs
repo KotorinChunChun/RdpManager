@@ -213,7 +213,7 @@ internal sealed partial class SessionWindow
         _updated();
     }
 
-    private void EditFullScreenDestination()
+    private async void EditFullScreenDestination()
     {
         if (!_fullScreenDestinationButton.Enabled)
             return;
@@ -228,7 +228,8 @@ internal sealed partial class SessionWindow
         var size = _desktopSize.IsEmpty ? new ResolutionPreset(options.Width, options.Height) :
             new ResolutionPreset(_desktopSize.Width, _desktopSize.Height);
         using var dialog = new FullScreenDestinationEditor(monitors, ResolveFullScreenDestinations(monitors),
-            _selectedRemoteMonitor, current, size, _resolution.Presets, options.LockAspectRatio);
+            _selectedRemoteMonitor, current, size, _resolution.Presets, options.LockAspectRatio,
+            new MonitorSelection(UsesDualMonitor ? MonitorMode.EmbeddedDual : MonitorMode.Single));
         if (_fullScreenOutputs is { Length: > 0 } outputs)
         {
             Rectangle area = Screen.FromRectangle(outputs[0].Bounds).WorkingArea;
@@ -238,32 +239,61 @@ internal sealed partial class SessionWindow
         }
         if (dialog.ShowDialog(_presentation.FindForm() ?? this) != DialogResult.OK || _closing)
             return;
+        if (dialog.SelectionResult.UsesStandardFullScreen)
+        {
+            if (_switchToStandard is not null)
+                await _switchToStandard(this, dialog.SelectionResult);
+            else
+                ReportError("標準RDPを開くには接続管理から接続してください。");
+            return;
+        }
         var previous = current ?? EmbeddedMonitorLayout.FromGeometry([new Rectangle(0, 0, size.Width, size.Height)],
             [options.LockAspectRatio]);
-        var layout = dialog.LayoutResult!;
-        if (previous.Monitors.SequenceEqual(layout.Monitors))
+        ApplyDisplayConfiguration(previous, dialog.LayoutResult!, dialog.Result,
+            dialog.SelectionResult.Mode == MonitorMode.EmbeddedDual);
+        FocusLocally();
+    }
+
+    internal void ApplyDisplayConfiguration(EmbeddedMonitorLayout previous, EmbeddedMonitorLayout layout, string[] destinations,
+        bool? recordingConnection = null)
+    {
+        var options = CurrentOptions;
+        bool embedded = recordingConnection ?? (layout.Monitors.Length > 1 || UsesDualMonitor && previous.Monitors.Length == 1);
+        bool sameClient = embedded == UsesDualMonitor;
+        if (sameClient && previous.Monitors.SequenceEqual(layout.Monitors))
         {
-            _request = _request with { FullScreenDestinations = null,
-                MonitorLayout = UsesDualMonitor && !previous.RatioLocks.SequenceEqual(layout.RatioLocks) ? layout : _request.MonitorLayout };
+            if (UsesDualMonitor && !previous.RatioLocks.SequenceEqual(layout.RatioLocks))
+                _request = _request with { MonitorLayout = layout, UseEmbeddedMonitor = true };
             if (!UsesDualMonitor && options.LockAspectRatio != layout.RatioLocks[0])
                 FinishSettings(_request with { Options = options with { LockAspectRatio = layout.RatioLocks[0] } });
-            SetFullScreenDestinations(dialog.Result);
+            SetFullScreenDestinations(destinations);
         }
-        else if (!UsesDualMonitor && layout.Monitors.Length == 1)
+        else if (sameClient && !embedded)
         {
             var fixedSize = layout.Resolutions[0];
             var request = _request with { Options = options with { Width = fixedSize.Width, Height = fixedSize.Height,
-                LockAspectRatio = layout.RatioLocks[0] }, FullScreenDestinations = dialog.Result, SaveDefault = false,
+                LockAspectRatio = layout.RatioLocks[0] }, FullScreenDestinations = destinations, SaveDefault = false,
                 MatchWindow = false, MonitorChange = DescribeMonitorChanges(previous, layout) };
             if (!TryRequestDesktopResize(request))
                 Reconnect(request);
         }
         else
         {
-            Reconnect(_request with { Options = options, SaveDefault = false, MatchWindow = false,
-                MonitorLayout = layout, FullScreenDestinations = dialog.Result, MonitorChange = DescribeMonitorChanges(previous, layout) });
+            var first = layout.Resolutions[0];
+            string change = DescribeMonitorChanges(previous, layout);
+            if (!sameClient)
+            {
+                string mode = embedded ? "録画対応" : "通常の1画面";
+                change = string.Join("\n", new[] { change, $"アプリ内の接続方式　{mode}" }.Where(line => line.Length > 0));
+            }
+            Reconnect(_request with
+            {
+                Options = options with { Width = first.Width, Height = first.Height, LockAspectRatio = layout.RatioLocks[0] },
+                SaveDefault = false, MatchWindow = false, MonitorLayout = layout, FullScreenDestinations = destinations,
+                UseEmbeddedMonitor = embedded,
+                MonitorChange = change
+            });
         }
-        FocusLocally();
     }
 
     private static string DescribeMonitorChanges(EmbeddedMonitorLayout from, EmbeddedMonitorLayout to)
@@ -310,10 +340,7 @@ internal sealed partial class SessionWindow
     {
         DesktopMonitor[] assignments = ResolveFullScreenDestinations(DesktopMonitorMap.Read());
         int selected = _selectedRemoteMonitor >= assignments.Length ? -1 : _selectedRemoteMonitor;
-        var outputs = Enumerable.Range(0, assignments.Length)
-            .Where(index => !UsesDualMonitor || selected < 0 || index == selected)
-            .GroupBy(index => assignments[index].Bounds)
-            .Select(group => new FullScreenOutput(group.Key, group.ToArray())).ToArray();
+        var outputs = BuildFullScreenOutputs(assignments, UsesDualMonitor ? selected : -1);
         _fullScreenOutputs = outputs;
         Rectangle screen = DesktopMonitorMap.BoundsOf(outputs.Select(output => output.Bounds));
         Bounds = screen;
@@ -321,21 +348,28 @@ internal sealed partial class SessionWindow
             Show();
         if (Bounds != screen)
             Bounds = screen;
-        if (UsesDualMonitor)
-        {
-            var visible = new Region();
-            visible.MakeEmpty();
-            foreach (var output in outputs)
-            {
-                Rectangle area = output.Bounds;
-                area.Offset(-screen.X, -screen.Y);
-                visible.Union(area);
-            }
-            SetFullScreenRegion(visible);
-        }
+        SetFullScreenRegion(UsesDualMonitor ? BuildFullScreenRegion(outputs, screen.Location) : null);
         _fullScreenBar.SetViewport(_presentation.RectangleToClient(outputs[0].Bounds));
         _dualView?.SetOutputs(outputs, _fullScreenBar.ReservedHeight);
         LayoutDesktop();
+    }
+
+    internal static FullScreenOutput[] BuildFullScreenOutputs(DesktopMonitor[] assignments, int selected) =>
+        Enumerable.Range(0, assignments.Length).Where(index => selected < 0 || index == selected)
+            .GroupBy(index => assignments[index].Bounds)
+            .Select(group => new FullScreenOutput(group.Key, group.ToArray())).ToArray();
+
+    internal static Region BuildFullScreenRegion(FullScreenOutput[] outputs, Point origin)
+    {
+        var visible = new Region();
+        visible.MakeEmpty();
+        foreach (var output in outputs)
+        {
+            Rectangle area = output.Bounds;
+            area.Offset(-origin.X, -origin.Y);
+            visible.Union(area);
+        }
+        return visible;
     }
 
     private Size MonitorViewport(int index)
