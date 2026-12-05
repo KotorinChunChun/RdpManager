@@ -4,6 +4,59 @@ using RdpManager.Core;
 
 internal static partial class Program
 {
+    private static void VerifySessionFullScreenToolbar()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var profile = new Profile { Name = "全画面バー配置", Host = "fixture.invalid" };
+        using var window = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => false, () => { });
+        typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(window, true);
+        window.Show();
+        var toolbar = ControlOf<SessionToolRow>(window);
+        var resolution = ControlOf<ResolutionComboBox>(toolbar, field => field.AccessibleName == "解像度");
+        var bar = (FullScreenBar)typeof(SessionWindow).GetField("_fullScreenBar", flags)!.GetValue(window)!;
+        var pin = (Control)typeof(FullScreenBar).GetField("_pin", flags)!.GetValue(bar)!;
+        var name = (Control)typeof(FullScreenBar).GetField("_connectionName", flags)!.GetValue(bar)!;
+        int wanted = toolbar.ExpandedWidth;
+        int wide = wanted + window.LogicalToDeviceUnits(300);
+        int middle = wanted + window.LogicalToDeviceUnits(160);
+        var record = ButtonNamed(toolbar, "録画");
+        bar.Enter();
+        bar.SetDesktopTopMargin(500);
+        bar.SetViewport(new Rectangle(0, 0, wide, 500));
+        bar.MovePin(0);
+        AssertRow();
+        Require(Controls().All(control => control.Left >= name.Right), "The left pin did not put all tools on the right.");
+        bar.MovePin(wide);
+        AssertRow();
+        Require(Controls().All(control => control.Right <= pin.Left), "The right pin did not put all tools on the left.");
+
+        bar.SetViewport(new Rectangle(0, 0, middle, 500));
+        bar.MovePin(middle / 2);
+        AssertRow();
+        Require(Math.Abs(pin.Left + name.Right - middle) <= 2 && record.Visible && record.Right <= pin.Left &&
+            resolution.Visible && resolution.Left >= name.Right &&
+            resolution.Width == window.LogicalToDeviceUnits(180), "The centered pin did not split the tools or retain the widened resolution.");
+
+        bar.MovePin(0);
+        bar.SetViewport(new Rectangle(0, 0, window.LogicalToDeviceUnits(380), 500));
+        AssertRow();
+        Require(ButtonNamed(toolbar, "その他").Visible, "The narrow full-screen bar did not expose its overflow menu.");
+        bar.SetViewport(new Rectangle(0, 0, wide, 500));
+        AssertRow();
+        Require(pin.Left == 0, "The temporary centered pin replaced the stored location.");
+        bar.Exit();
+
+        Control[] Controls() => toolbar.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
+
+        void AssertRow()
+        {
+            Rectangle header = Rectangle.Union(pin.Bounds, name.Bounds);
+            Require(pin.Visible && Controls().Length > 0 &&
+                Controls().All(control => toolbar.ClientRectangle.Contains(control.Bounds) && !header.IntersectsWith(control.Bounds)),
+                "The one-row full-screen toolbar clipped or overlaid at least one control.");
+        }
+    }
+
     private static void VerifySessionToolbarOverflow()
     {
         var profile = new Profile { Name = "表示試験", Host = "layout.invalid" };

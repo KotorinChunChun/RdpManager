@@ -71,6 +71,61 @@ internal static partial class Program
         Console.WriteLine("PASS Flat catalog, duplicate nodes, account visibility, range selection, effective settings, empty groups and undo");
     }
 
+    private static void VerifyAccountPersistence(string directory)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var store = new ProfileStore(Path.Combine(directory, "account-qa", "profiles.json"));
+        var saved = new Profile { Name = "保存するアカウント", Host = "127.0.0.1", Port = 1 };
+        var singleUse = new Profile { Name = "今回のみ", Host = "127.0.0.1", Port = 2 };
+        var canceled = new Profile { Name = "取消", Host = "127.0.0.1", Port = 3 };
+        store.Save([saved, singleUse, canceled]);
+
+        using (var manager = new MainForm(store, isTest: true))
+        {
+            manager.Show();
+            Choose(saved, "fixture\\persistent", remember: true);
+            Choose(singleUse, "fixture\\single", remember: false);
+            Choose(canceled, "fixture\\canceled", remember: null);
+
+            void Choose(Profile profile, string account, bool? remember)
+            {
+                UseModal<AccountEditor>(() => OpenAccount(manager, profile), editor =>
+                {
+                    var save = ControlOf<CheckBox>(editor, option => option.Text == "この接続先にアカウント名を保存する");
+                    Require(save.Visible && !save.Checked, "The account-save checkbox is missing or on by default.");
+                    ControlOf<TextBox>(editor).Text = account;
+                    save.Checked = remember != false;
+                    ButtonNamed(editor, remember is null ? "キャンセル" : "接続").PerformClick();
+                });
+                var session = Active(manager).GetValueOrDefault(profile.Id);
+                Require(remember is null ? session is null : session?.Target.UserName == account,
+                    "The chosen account was not passed to the intended connection.");
+                if (session is not null) CloseFixtureTab(manager, session);
+            }
+        }
+
+        Profile[] profiles = store.Load().ToArray();
+        Require(profiles.Single(profile => profile.Id == saved.Id).UserName == "fixture\\persistent" &&
+            profiles.Where(profile => profile.Id != saved.Id).All(profile => profile.UserName.Length == 0),
+            "Saving one account affected another profile or the account was not written.");
+        using var reloaded = new MainForm(store, isTest: true);
+        reloaded.Show();
+        Profile persisted = profiles.Single(profile => profile.Id == saved.Id);
+        OpenAccount(reloaded, persisted);
+        Require(!Application.OpenForms.OfType<AccountEditor>().Any() &&
+            Active(reloaded).GetValueOrDefault(saved.Id)?.Target.UserName == persisted.UserName,
+            "Reopening the catalog did not reuse the saved account.");
+        CloseFixtureTab(reloaded, Active(reloaded)[saved.Id]);
+        Console.WriteLine("PASS Opt-in account saving, one-time use, cancellation and reuse after reloading");
+
+        static Dictionary<Guid, SessionWindow> Active(MainForm manager) =>
+            (Dictionary<Guid, SessionWindow>)typeof(MainForm).GetField("_active", flags)!.GetValue(manager)!;
+
+        static void OpenAccount(MainForm manager, Profile profile) =>
+            ((Task)typeof(MainForm).GetMethod("OpenManagedAsync", flags)!.Invoke(manager,
+                [profile, null, false, null, false, false, null])!).GetAwaiter().GetResult();
+    }
+
     private static void VerifyIsolatedSettings(string directory)
     {
         var store = new ProfileStore(Path.Combine(directory, "isolated-settings", "profiles.json"));
@@ -93,6 +148,23 @@ internal static partial class Program
         ((Button)resolution.CancelButton!).PerformClick();
         ((Button)global.CancelButton!).PerformClick();
         Require(main.Enabled && detached.Enabled, "Closing settings did not restore the main window.");
+        var profile = new Profile { Name = "ウィンドウ設定", Host = "fixture.invalid" };
+        using var session = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => false, () => { },
+            screenshots: new ScreenshotPreferences(Path.Combine(directory, "isolated-settings", "screenshots.json")));
+        typeof(SessionWindow).GetField("_initialStarted", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, true);
+        session.ShowDetached();
+        ButtonNamed(session, "設定").PerformClick();
+        var options = Application.OpenForms.OfType<SessionOptionsEditor>().Single();
+        Require(!session.Enabled && main.Enabled && detached.Enabled,
+            "A session editor disabled an unrelated window.");
+        ButtonNamed(options, "保存先を設定").PerformClick();
+        var screenshot = Application.OpenForms.OfType<ScreenshotFolderEditor>().Single();
+        Require(!options.Enabled && detached.Enabled && main.Enabled, "A nested session editor blocked an unrelated window.");
+        screenshot.Close();
+        options.Close();
+        Application.DoEvents();
+        Require(session.Enabled && main.Enabled && detached.Enabled, "Closing nested editors did not restore their owners.");
+        session.DisconnectAndClose();
         var order = typeof(MainForm).GetMethod("OrderDetachedMenu", BindingFlags.Static | BindingFlags.NonPublic)!;
         using var menu = new ContextMenuStrip();
         foreach (string caption in new[] { "分離", "結合先", "操作する", "設定", "再接続", "WebRTC画面共有", "メインウィンドウに格納", "切断" })

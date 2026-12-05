@@ -12,7 +12,7 @@ internal sealed partial class SessionWindow
             field.RefreshChoices();
     }
 
-    internal void EditSettings()
+    internal async void EditSettings()
     {
         if (!_settings.Enabled)
             return;
@@ -22,8 +22,13 @@ internal sealed partial class SessionWindow
         var currentDisplay = new SessionDisplaySettings(_scaleToFit, _scaleUp, options.ShortcutsToRemote, options.ReleaseFocusWithAltCtrl);
         using var editor = new SessionOptionsEditor($"{_profile.Name}　{_profile.Host}　{_profile.UserName}", options,
             loadRemoteOutput, currentDisplay, _screenshots, _resolution.Presets, UsesDualMonitor);
-        if (editor.ShowDialog(_presentation.FindForm() ?? this) != DialogResult.OK)
+        if (await SettingsWindow.ShowAsync(_presentation.FindForm() ?? this, editor) != DialogResult.OK || _closing || IsDisposed)
             return;
+        if (CurrentOptions != options)
+        {
+            ReportError("接続設定が別の操作で変更されました。設定を開き直してください。");
+            return;
+        }
         var changed = editor.Result with { ShrinkToFit = editor.Display.Shrink, EnlargeToFit = editor.Display.Enlarge,
             ShortcutsToRemote = editor.Display.ShortcutsToRemote, ReleaseFocusWithAltCtrl = editor.Display.ReleaseFocusWithAltCtrl };
         if (changed.Width != options.Width || changed.Height != options.Height)

@@ -7,6 +7,91 @@ using RdpManager.RemoteDesktop;
 
 internal static partial class Program
 {
+    private static void VerifyRecordingSelectionAndHistory(MainForm owner, string root)
+    {
+        Rectangle[] screens = [new(0, 0, 320, 240), new(320, 0, 280, 215), new(600, 0, 272, 204)];
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        string folder = Path.Combine(root, "saved-recordings");
+        string historyFolder = Path.Combine(root, "recording-index");
+        var history = new LastRecordingStore(historyFolder);
+        var profile = new Profile { Name = "試験:PC/?", Host = "fixture.invalid" };
+        var options = new RecordingOptions(folder, RecordingFormat.Apng, 5, false, ScreenMask: 5);
+        using (var editor = new RecordingEditor(profile.Name, false, null, "FFmpegのない試験", [], null, monitors: screens))
+        {
+            UseModal<RecordingEditor>(() => editor.ShowDialog(owner), form =>
+            {
+                var chosen = ControlOf<CheckedListBox>(form);
+                var format = ControlOf<ComboBox>(form, input => input.AccessibleName == "形式");
+                Require(format.SelectedIndex == (int)RecordingFormat.Mp4 && chosen.CheckedItems.Count == 3 && chosen.Visible,
+                    "The manual defaults do not offer MP4 and all screens.");
+                for (int index = 0; index < 3; index++) chosen.SetItemChecked(index, false);
+                format.SelectedIndex = (int)RecordingFormat.Apng;
+                ((Button)form.AcceptButton!).PerformClick();
+                Require(form.Visible && form.Result is null, "Manual recording started with no screens.");
+                chosen.SetItemChecked(0, true);
+                chosen.SetItemChecked(2, true);
+                ControlOf<TextBox>(form, input => input.AccessibleName == "保存先").Text = folder;
+                ((Button)form.AcceptButton!).PerformClick();
+            });
+            Require(editor.Result?.ScreenMask == 5, "The manual editor did not preserve screens 1 and 3.");
+        }
+        using (var editor = new RecordingEditor(profile.Name, false, null, null, [], null, configureAuto: true, monitors: screens))
+            Require(ControlOf<CheckBox>(editor, input => input.Text == "ポインターを含める").Checked,
+                "A new automatic configuration defaults to hiding the pointer.");
+        using (var editor = new RecordingEditor(profile.Name, false, null, null, [], null, configureAuto: true,
+            saved: options.ToPreference(), monitors: screens))
+            Require(!ControlOf<CheckBox>(editor, input => input.Text == "ポインターを含める").Checked &&
+                ControlOf<CheckedListBox>(editor).CheckedIndices.Cast<int>().SequenceEqual([0, 2]),
+                "Saved automatic recording choices were not restored.");
+
+        using var firstView = new DualMonitorView(EmbeddedMonitorLayout.FromGeometry(screens, [true, true, true]));
+        using var laterView = new DualMonitorView(firstView.MonitorLayout);
+        using var missing = new DualMonitorView(EmbeddedMonitorLayout.FromGeometry(screens[..2], [true, true]));
+        foreach (var view in new[] { firstView, laterView, missing })
+            typeof(DualMonitorView).GetField("_hasFrame", flags)!.SetValue(view, true);
+        var firstResults = new System.Collections.Concurrent.ConcurrentBag<SavedRecording>();
+        var secondResults = new System.Collections.Concurrent.ConcurrentBag<SavedRecording>();
+        RecordingSession NewRecording(Action<SavedRecording> completed, Profile target) =>
+            new(options, completed, () => owner.Bounds, owner.Bounds, target, [0, 2]);
+        var first = NewRecording(firstResults.Add, profile);
+        var second = NewRecording(secondResults.Add, profile);
+        var other = NewRecording(_ => { }, profile with { Id = Guid.NewGuid() });
+        Require(first.Directory == second.Directory && other.Directory != first.Directory &&
+            Path.GetFileName(first.Directory).StartsWith("試験_PC__", StringComparison.Ordinal),
+            "Recording folders did not group by profile id or sanitize the name.");
+        firstView.SelectMonitor(1);
+        first.Sample(firstView);
+        first.Sample(missing);
+        Require(first.IsPaused, "Recording substituted another screen when selected screen 3 was removed.");
+        first.Sample(laterView);
+        second.Sample(firstView);
+        string[][] errors = Task.WhenAll(first.FinishAsync(), second.FinishAsync(), other.FinishAsync()).GetAwaiter().GetResult();
+        Require(errors.All(result => result.Length == 0), "A selected recording failed when another recording used the same folder.");
+        var all = firstResults.Concat(secondResults).SelectMany(item => item.Files).ToArray();
+        Require(all.Length == 6 && all.Select(item => item.Path).Distinct().Count() == 6 &&
+            all.All(item => item.Screen is 1 or 3 &&
+                Path.GetFileName(item.Path).Contains($"_画面{item.Screen}", StringComparison.Ordinal)),
+            "A simultaneous recording was overwritten or screen numbers changed.");
+        foreach (var item in all)
+        {
+            using var image = Image.FromFile(item.Path);
+            Require(image.Size == screens[item.Screen - 1].Size, "The recorded image did not preserve its source dimensions.");
+        }
+
+        var newResult = secondResults.Single();
+        var oldSegment = firstResults.Single(item => item.Part == 2);
+        string[] Paths(SavedRecording item) => item.Files.Select(file => file.Path).ToArray();
+        history.Save(profile.Id, newResult.Part, Paths(newResult), newResult.Started);
+        history.Save(profile.Id, oldSegment.Part, Paths(oldSegment), oldSegment.Started);
+        Require(new LastRecordingStore(historyFolder).ExistingFiles(profile.Id).SequenceEqual(Paths(newResult)) &&
+            Paths(oldSegment).All(file => file.EndsWith("_区間02.apng", StringComparison.Ordinal)),
+            "A late interval from an older recording superseded the newer one.");
+        foreach (string path in Paths(newResult)) File.Delete(path);
+        Require(history.ExistingFiles(profile.Id).Length == 0 && history.ExistingFolder(profile.Id) == first.Directory,
+            "The folder is no longer available after removing the recording files.");
+        Console.WriteLine("PASS Manual MP4 defaults, automatic pointer setting, screens 1 and 3, stable folders and latest recording history");
+    }
+
     private static void VerifyRecordingIndependentMp4(string root)
     {
         string directory = Path.Combine(root, "multi-mp4");

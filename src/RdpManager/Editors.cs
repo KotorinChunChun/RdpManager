@@ -204,10 +204,10 @@ internal sealed class ProfileEditor : EditorForm
         AddField("表示名", _name);
         AddField("PC名・IPアドレス", _host);
         AddField("ポート", _port);
-        var route = Ui.Button("RD Gateway・Wake-on-LAN", (_, _) =>
+        var route = Ui.Button("RD Gateway・Wake-on-LAN", async (_, _) =>
         {
             using var editor = new ConnectionRouteEditor(Result, lockTarget);
-            if (editor.ShowDialog(this) == DialogResult.OK)
+            if (await SettingsWindow.ShowAsync(this, editor) == DialogResult.OK && !IsDisposed)
                 Result = editor.Result;
         });
         AddField("接続経路・起動", route);
@@ -236,11 +236,11 @@ internal sealed class ProfileEditor : EditorForm
         }
         var monitors = Ui.Button(FullScreenDestinationEditor.Describe(profile.Monitors));
         monitors.AccessibleName = "画面構成・表示先";
-        monitors.Click += (_, _) =>
+        monitors.Click += async (_, _) =>
         {
             using var editor = new FullScreenDestinationEditor(Result.Monitors, _options.Read(),
                 resolutions ?? new ResolutionPresetStore());
-            if (editor.ShowDialog(this) == DialogResult.OK)
+            if (await SettingsWindow.ShowAsync(this, editor) == DialogResult.OK && !IsDisposed)
             {
                 Result = Result with { Monitors = editor.SelectionResult };
                 if (editor.LayoutResult is { } layout)
@@ -272,9 +272,17 @@ internal sealed class ProfileEditor : EditorForm
             }
             if (IsDisposed) return;
             autoRecording.Enabled = true;
+            Rectangle[]? monitors = null;
+            try
+            {
+                if (Result.Monitors.Mode == MonitorMode.EmbeddedDual)
+                    monitors = EmbeddedMonitorLayout.FromSession(Result.Monitors, new(Result.Options.Width, Result.Options.Height),
+                        null, DesktopMonitorMap.Read()).Monitors;
+            }
+            catch (InvalidDataException ex) { ShowError(ex.Message); return; }
             using var editor = new RecordingEditor(_name.Text, true, ffmpeg, encoderIssue, microphones, microphoneIssue,
-                configureAuto: true, saved: Result.AutoRecording);
-            if (editor.ShowDialog(this) != DialogResult.OK) return;
+                configureAuto: true, saved: Result.AutoRecording, monitors: monitors);
+            if (await SettingsWindow.ShowAsync(this, editor) != DialogResult.OK || IsDisposed) return;
             Result = Result with { AutoRecording = editor.AutoEnabled ? editor.Result?.ToPreference() : null };
             autoRecording.Text = Result.AutoRecording is null ? "無効" : "有効";
         };
@@ -309,12 +317,12 @@ internal sealed class ProfileEditor : EditorForm
         var state = Ui.Label("");
         state.AccessibleName = "保存したパスワードの状態";
         var remove = Ui.Button("保存を削除");
-        remove.Click += (_, _) =>
+        remove.Click += async (_, _) =>
         {
             using var confirmation = new NoticeDialog($"「{Result.Name}」について、RdpManagerに保存したパスワードを削除しますか？", true, "削除");
             confirmation.AcceptButton = confirmation.CancelButton;
             confirmation.ActiveControl = (Control?)confirmation.CancelButton;
-            if (confirmation.ShowDialog(this) != DialogResult.OK)
+            if (await SettingsWindow.ShowAsync(this, confirmation) != DialogResult.OK || IsDisposed)
                 return;
             try
             {
@@ -499,10 +507,10 @@ internal sealed class SessionOptionsEditor : EditorForm
         }
         if (screenshots is not null)
         {
-            var configure = Ui.Button("保存先を設定", (_, _) =>
+            var configure = Ui.Button("保存先を設定", async (_, _) =>
             {
                 using var editor = new ScreenshotFolderEditor(screenshots);
-                editor.ShowDialog(this);
+                await SettingsWindow.ShowAsync(this, editor);
             });
             AddField("スクリーンショット", configure);
         }
@@ -550,12 +558,16 @@ internal sealed class ScreenshotFolderEditor : EditorForm
 internal sealed class AccountEditor : EditorForm
 {
     private readonly TextBox _user = new();
+    private readonly CheckBox _save = new() { Text = "この接続先にアカウント名を保存する", AutoSize = true };
     internal string UserName { get; private set; } = "";
+    internal bool SaveAccount => _save.Checked;
 
-    internal AccountEditor(Profile profile) : base("RDPに使うアカウント", "接続")
+    internal AccountEditor(Profile profile, bool allowSave = false) : base("RDPに使うアカウント", "接続")
     {
         AddField("接続先", new Label { Text = profile.Host, AutoSize = true });
         AddField("利用アカウント", _user);
+        if (allowSave)
+            AddField("", _save);
     }
 
     protected override void ReadValues()

@@ -59,7 +59,7 @@ internal static class DualMonitorTest
                 grouped.All(item => unused.Bounds.Contains(view.RectangleToScreen(item.Destination))),
                 "Two screens assigned to one monitor did not fit independently.");
             session.LeaveFullScreen();
-            Ensure(!session.IsFullScreen && session.Region is null && view.Projections().Count() == 1,
+            Ensure(!session.IsFullScreen && session.Region is null && view.Projections().Count() == 2,
                 "Leaving fullscreen did not restore the windowed layout.");
             session.WindowState = FormWindowState.Maximized;
             Application.DoEvents();
@@ -534,7 +534,7 @@ internal static class DualMonitorTest
             session.ShowDetached();
             session.StartInitialConnection();
             await WaitUntil(() => session.HasConnection && RecordingButton().ToggleState == true, deadline.Token);
-            string output = Directory.GetDirectories(folder.Path, "RDP-*").Single();
+            string output = Directory.GetDirectories(folder.Path, $"*_{profileId:N}").Single();
             Ensure(lastRecordings.ExistingFiles(profileId).Length == 0, "An in-progress recording became browsable before it was saved.");
             if (stopBeforeDrop)
             {
@@ -552,7 +552,8 @@ internal static class DualMonitorTest
                 Directory.GetFiles(output, "*.apng").Length == (stopBeforeDrop ? 2 : 4) &&
                 lastRecordings.ExistingFiles(profileId).Length == 2 &&
                 lastRecordings.ExistingFiles(profileId).All(path =>
-                    path.EndsWith(stopBeforeDrop ? "区間001.apng" : "区間002.apng", StringComparison.Ordinal)),
+                    stopBeforeDrop ? !Path.GetFileName(path).Contains("_区間", StringComparison.Ordinal)
+                        : path.EndsWith("_区間02.apng", StringComparison.Ordinal)),
                 "The connection did not recover once with the expected completed recording intervals.");
             Console.WriteLine(stopBeforeDrop
                 ? "PASS The auto-started recording stayed off after manual stop and transport recovery."
@@ -599,7 +600,8 @@ internal static class DualMonitorTest
                     () => { }, isTest: true);
                 fresh.ShowDetached();
                 fresh.StartInitialConnection();
-                await WaitUntil(() => fresh.HasConnection && Directory.GetDirectories(outputRoot, "RDP-*").Length == 2, token);
+                await WaitUntil(() => fresh.HasConnection && Descendants(fresh).OfType<ToolbarButton>().Any(button =>
+                    button.AccessibleName?.StartsWith("録画を停止", StringComparison.Ordinal) == true), token);
                 fresh.DisconnectAndClose();
                 Ensure(Directory.GetFiles(outputRoot, "*.apng", SearchOption.AllDirectories).Length == 4,
                     "A fresh connection for the same profile did not start and save the configured recording.");
@@ -631,19 +633,19 @@ internal static class DualMonitorTest
         var original = Descendants(session).OfType<ToolbarButton>().Single(button => button.AccessibleName == "原寸表示（1:1）");
         var shrink = Descendants(session).OfType<ToolbarButton>().Single(button => button.AccessibleName == "縮小表示");
         var enlarge = Descendants(session).OfType<ToolbarButton>().Single(button => button.AccessibleName == "拡大表示");
-        Ensure(original.Enabled && shrink.Enabled && enlarge.Enabled &&
-            view.Projections().Single().Destination.Width < view.DisplayedSize.Width,
+        Size ProjectedSize() => DesktopMonitorMap.BoundsOf(view.Projections().Select(item => item.Destination)).Size;
+        Ensure(original.Enabled && shrink.Enabled && enlarge.Enabled && ProjectedSize().Width < view.DisplayedSize.Width,
             "The windowed two-screen view did not expose the scaling controls or shrink the content.");
         original.InvokeFromMenu(session);
         Ensure(original.ToggleState == true && !shrink.Enabled && !enlarge.Enabled &&
-            view.Projections().Single().Destination.Size == view.DisplayedSize && session.FormBorderStyle == FormBorderStyle.FixedSingle,
+            ProjectedSize() == view.DisplayedSize && session.FormBorderStyle == FormBorderStyle.FixedSingle,
             "The original-size toggle did not fit the detached window and display the desktop at native size.");
         original.InvokeFromMenu(session);
         Ensure(original.ToggleState == false && shrink.Enabled && enlarge.Enabled &&
-            view.Projections().Single().Destination.Width < view.DisplayedSize.Width,
+            ProjectedSize().Width < view.DisplayedSize.Width,
             "Turning off original size did not restore shrink-to-fit.");
         shrink.InvokeFromMenu(session);
-        Ensure(view.Projections().Single().Destination.Size == view.DisplayedSize &&
+        Ensure(ProjectedSize() == view.DisplayedSize &&
             view.Controls.OfType<HScrollBar>().Single().Visible && session.FormBorderStyle == FormBorderStyle.Sizable,
             "Disabling shrink should show a scrollbar at native size in a resizable window.");
         Console.WriteLine("PASS Two-screen toolbar toggles original size and shrink in the same RDP connection");
@@ -743,20 +745,24 @@ internal static class DualMonitorTest
                 Click(view, Center(moved.Destination));
                 CheckClick(await fixture.StandardOutput.ReadLineAsync(deadline.Token), first);
                 view.SetOutputs(null, 0);
-                Ensure(view.Projections().Count() == 1, "Leaving fullscreen retained the physical monitor projection.");
+                Ensure(view.Projections().Count() == 2 &&
+                    view.Projections().All(item => item.Clip == view.ClientRectangle),
+                    "Leaving fullscreen did not restore the shared viewport.");
 
                 view.SetScaling(shrink: false, enlarge: false);
                 var horizontal = view.Controls.OfType<HScrollBar>().Single();
                 var vertical = view.Controls.OfType<VScrollBar>().Single();
-                Ensure(horizontal.Visible && vertical.Visible && view.Projections().Single().Destination.Size == layout.Frame.Size,
+                Ensure(horizontal.Visible && vertical.Visible &&
+                    DesktopMonitorMap.BoundsOf(view.Projections().Select(item => item.Destination)).Size == layout.Frame.Size,
                     "The two-screen native-size viewport did not expose both scrollbars.");
                 horizontal.Value = Math.Min(350, horizontal.Maximum - horizontal.LargeChange + 1);
                 vertical.Value = Math.Min(160, vertical.Maximum - vertical.LargeChange + 1);
-                var scrolled = view.Projections().Single();
-                Point click = Center(scrolled.Clip);
+                var scrolled = view.Projections().First(item => item.Destination.IntersectsWith(item.Clip));
+                Point click = Center(Rectangle.Intersect(scrolled.Destination, scrolled.Clip));
                 Click(view, click);
                 CheckClick(await fixture.StandardOutput.ReadLineAsync(deadline.Token),
-                    new Point(click.X + horizontal.Value, click.Y + vertical.Value));
+                    new Point(scrolled.Source.X + click.X - scrolled.Destination.X,
+                        scrolled.Source.Y + click.Y - scrolled.Destination.Y));
 
                 view.SelectMonitor(0);
                 view.SetScaling(shrink: false, enlarge: true);

@@ -293,12 +293,12 @@ internal sealed partial class MainForm
         SeparateMenuItems(menu);
         menu.Items.Add(SessionWindow.OpenLastRecordingLabel, null, (_, _) =>
         {
-            try { Windows.ExplorerSelection.Open(_lastRecordings.ExistingFiles(profile.Id)); }
+            try { Windows.ExplorerSelection.OpenRecordingFolder(_lastRecordings, profile.Id); }
             catch (Exception ex) when (Recording.RecordingSegment.Expected(ex))
             {
                 ShowFailure($"録画ファイルを開けません。{ex.Message}");
             }
-        }).Enabled = _lastRecordings.ExistingFiles(profile.Id).Length > 0;
+        }).Enabled = _lastRecordings.ExistingFolder(profile.Id) is not null;
         SeparateMenuItems(menu);
         if (owner == _catalog)
             AddBatchCommands(menu, SelectedCatalogEntries());

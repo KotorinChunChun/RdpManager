@@ -171,6 +171,17 @@ internal static partial class Program
         toast.Advance(now + 9000, true);
         Require(toast.Visible && (Directory.Exists(ScreenshotDragFiles.Root) ? Directory.GetFiles(ScreenshotDragFiles.Root) : [])
             .Except(prior).Count() == 0, "A hovered toast expired or created a PNG before starting a drag.");
+        var picture = ControlOf<PictureBox>(toast);
+        Require(!Children(toast).Any(control => control.AccessibleName == "保存フォルダを開く"),
+            "A clipboard-only capture offered a save folder.");
+        typeof(Control).GetMethod("OnMouseDoubleClick", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic)!.Invoke(picture, [new MouseEventArgs(MouseButtons.Left, 2, 5, 5, 0)]);
+        Form preview = Application.OpenForms.Cast<Form>().Single(form => form.Text == WindowTitle.Create("スクリーンショット"));
+        Require(ControlOf<PictureBox>(preview).Image is Bitmap previewImage && previewImage.Size == dimensions &&
+            previewImage.GetPixel(4, 4) == screenshot.GetPixel(4, 4) &&
+            (Directory.Exists(ScreenshotDragFiles.Root) ? Directory.GetFiles(ScreenshotDragFiles.Root) : []).Except(prior).Count() == 0,
+            "Opening the memory preview changed the pixels or generated a temporary PNG.");
+        preview.Close();
         var dragData = imageItem.CreateDragData(out string? temporary);
         Require(dragData.GetDataPresent(DataFormats.Bitmap) && dragData.GetDataPresent(DataFormats.FileDrop) &&
             temporary is not null && File.Exists(temporary), "Screenshot drag is missing either image data or a readable PNG.");
@@ -185,6 +196,8 @@ internal static partial class Program
         var secondDrag = new CaptureToastItem("画面 2", null, files[1]);
         using (var deliveryToast = new CaptureToast(workArea, "連続コピー", firstDrag, secondDrag))
         {
+            Require(Children(deliveryToast).Any(control => control.AccessibleName == "保存フォルダを開く"),
+                "The saved capture does not include a folder button.");
             var copies = new List<string>();
             DragDropEffects Deliver(DataObject payload)
             {

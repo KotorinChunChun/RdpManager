@@ -200,6 +200,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         dataSettings.Margin = new Padding(1, 1, 1, 0);
         _rail.Controls.Add(dataSettings, 0, 5);
         _root.Panel1.Controls.Add(_rail);
+        SetSidebarBackground(Ui.DesktopBackground(_global.DesktopBackgroundRgb));
 
         var workspace = Ui.Vertical(SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize);
         var footer = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -666,7 +667,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         if (_exitInProgress || _batchInProgress || _opening.Count > 0 || _launchingOfficial.Count > 0 || _active.Count > 0 ||
             _externalPages.Count > 0 || _tiles.Any(tile => tile.Managed is null && tile.IsAlive))
             return "接続中または取り込み中です。接続を切断し、取り込んだ画面を戻してから停止してください。";
-        if (_settingsWindow is { IsDisposed: false } || Application.OpenForms.Cast<Form>().Any(form => form.Visible && form.Modal))
+        if (_settingsWindow is { IsDisposed: false } ||
+            Application.OpenForms.Cast<Form>().Any(form => form.Visible && (form.Modal || form is EditorForm { Owner: not null })))
             return "ダイアログを閉じてから停止してください。";
         return null;
     }

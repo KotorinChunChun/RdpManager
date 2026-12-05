@@ -50,14 +50,28 @@ internal static partial class Program
                     ButtonNamed(editor, "保存").PerformClick();
                 });
 
+                var split = ControlOf<SplitContainer>(manager, control => control.Panel1.Contains(ControlOf<TreeView>(manager)));
+                var tree = ControlOf<TreeView>(manager);
                 Require(preferences.Load().DesktopBackgroundRgb == rgb && session.HasConnection &&
-                    session.DesktopDropArea.BackColor == selected && ControlOf<DesktopFocusPanel>(external).BackColor == selected,
+                    session.DesktopDropArea.BackColor == selected && ControlOf<DesktopFocusPanel>(external).BackColor == selected &&
+                    split.Panel1.BackColor == selected && tree.BackColor == selected && tree.Parent!.BackColor == selected,
                     "The saved color was not applied to existing presentations without disconnecting.");
                 session.DisconnectAndClose();
                 var nextProfile = fixture with { Id = Guid.NewGuid() };
                 SessionWindow next = OpenFixture(nextProfile);
                 Require(next.DesktopDropArea.BackColor == selected, "A new presentation does not use the saved color.");
                 next.DisconnectAndClose();
+                using var restarted = new MainForm(catalog, isTest: true);
+                Require(ControlOf<TreeView>(restarted).BackColor == selected, "The saved sidebar background did not survive restarting.");
+                restarted.Show();
+                UseModal<GlobalSettingsEditor>(() => ButtonNamed(restarted, "アプリ共通設定").PerformClick(), editor =>
+                {
+                    var choice = ControlOf<ComboBox>(editor, input => input.AccessibleName == "接続画面の余白色");
+                    choice.SelectedIndex = choice.FindStringExact("濃紺（標準）");
+                    ButtonNamed(editor, "保存").PerformClick();
+                });
+                Require(preferences.Load().DesktopBackgroundRgb is null && ControlOf<TreeView>(restarted).BackColor == Ui.Sidebar,
+                    "Resetting the common setting did not restore the standard sidebar background.");
             }
             finally
             {

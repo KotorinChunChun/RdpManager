@@ -17,7 +17,7 @@ internal sealed class ResolutionPresetsEditor : EditorForm
     private static readonly ResolutionPreset ComparisonDefault = new(1920, 1080);
     private readonly HashSet<ResolutionPreset> _favorites;
     private readonly Dictionary<ResolutionPreset, string> _labels;
-    private readonly TextBox _name = new() { Width = 204, AccessibleName = "補足名", PlaceholderText = "例 FHD", MaxLength = ResolutionPresetStore.LabelMaxLength };
+    private readonly TextBox _name = new() { Width = 142, AccessibleName = "補足名", PlaceholderText = "例 FHD", MaxLength = ResolutionPresetStore.LabelMaxLength };
     private readonly ComboBox _reference = new() { Width = 254, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "比較する解像度" };
     private readonly ResolutionComparisonPreview _preview = new();
     private readonly Label _selectionLegend = Ui.Label("");
@@ -49,7 +49,7 @@ internal sealed class ResolutionPresetsEditor : EditorForm
             if (e.ListItem is ResolutionPreset size)
                 e.Value = (_favorites.Contains(size) ? "★ " : "") + size.WithLabel(_labels.GetValueOrDefault(size));
         };
-        _applyCandidate = Ui.Button("追加", (_, _) => ApplyCandidate());
+        _applyCandidate = Ui.Button("適用", (_, _) => ApplyCandidate());
         _up = Ui.Button("上へ", (_, _) => MoveSelection(-1));
         _down = Ui.Button("下へ", (_, _) => MoveSelection(1));
         _remove = Ui.Button("削除", (_, _) => RemoveSelected());
@@ -73,35 +73,45 @@ internal sealed class ResolutionPresetsEditor : EditorForm
             UpdateDraftDisplay();
         };
         _reference.SelectedIndexChanged += (_, _) => RefreshComparison();
-        var commands = new FlowLayoutPanel
+        _dimensions.Width.Width = _dimensions.Height.Width = 62;
+        foreach (var button in new[] { _up, _down, _favorite, _remove })
+            button.Width = 143;
+        _restore.Width = 292;
+        var edit = new FlowLayoutPanel
         {
-            Dock = DockStyle.Fill, Margin = Padding.Empty, FlowDirection = FlowDirection.TopDown,
-            WrapContents = false, AutoScroll = true
+            Dock = DockStyle.Fill, AutoSize = true, Margin = Padding.Empty,
+            FlowDirection = FlowDirection.TopDown, WrapContents = false
         };
-        commands.Controls.AddRange([
-            Ui.Row(Ui.Label("幅 × 高さ"), _dimensions.Width, Ui.Label("×"), _dimensions.Height),
-            _dimensions.Lock,
-            Ui.Row(Ui.Label("補足名"), _name),
-            _applyCandidate,
-            Ui.Row(_up, _down),
-            Ui.Row(_favorite, _remove),
-            _restore,
-            _favoritesOnly,
-            Ui.Label("比較する解像度"),
-            _reference,
-            _preview,
-            _selectionLegend,
-            _referenceLegend
+        edit.Controls.AddRange([
+            Ui.Row(_dimensions.Width, Ui.Label("×"), _dimensions.Height, _dimensions.Lock),
+            Ui.Row(Ui.Label("補足名"), _name, _applyCandidate),
+            Ui.Row(_up, _down), Ui.Row(_favorite, _remove), _restore, _favoritesOnly
         ]);
+        var comparison = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, Margin = Padding.Empty,
+            FlowDirection = FlowDirection.TopDown, WrapContents = false
+        };
+        comparison.Controls.AddRange([
+            Ui.Label("比較する解像度"), _reference, _preview, _selectionLegend, _referenceLegend
+        ]);
+        var column = Ui.Vertical(SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize);
+        column.Controls.Add(edit, 0, 0);
+        column.Controls.Add(comparison, 0, 2);
+        var commands = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, AutoScroll = true,
+            AutoScrollMinSize = new Size(0, edit.GetPreferredSize(Size.Empty).Height + comparison.GetPreferredSize(Size.Empty).Height) };
+        column.Dock = DockStyle.Top;
+        commands.Controls.Add(column);
+        commands.Resize += (_, _) => column.Height = Math.Max(commands.ClientSize.Height, commands.AutoScrollMinSize.Height);
         _selectionLegend.ForeColor = ResolutionComparisonPreview.SelectionColor;
         _referenceLegend.ForeColor = ResolutionComparisonPreview.ReferenceColor;
         var content = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty };
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 306));
+        content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 324));
         content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         content.Controls.Add(_list, 0, 0);
         content.Controls.Add(commands, 1, 0);
-        UseResizableContent(content, new Size(880, 840), new Size(610, 360));
+        UseResizableContent(content, new Size(920, 840), new Size(640, 360));
         LoadDraft(_choices.Count > 0 ? _choices[0] : ComparisonDefault);
         RefreshList(_choices.Count > 0 ? _choices[0] : null);
     }
@@ -122,8 +132,6 @@ internal sealed class ResolutionPresetsEditor : EditorForm
 
     private void UpdateDraftDisplay()
     {
-        _applyCandidate.Text = _choices.Contains(_dimensions.Size) ? "補足名を反映" : "追加";
-        _applyCandidate.AccessibleName = _applyCandidate.Text;
         RefreshComparison();
     }
 
@@ -252,10 +260,23 @@ internal sealed class ResolutionPresetsEditor : EditorForm
         e.DrawBackground();
         object item = _list.Items[e.Index];
         bool selected = e.State.HasFlag(DrawItemState.Selected);
-        if (item is ResolutionPreset)
-            TextRenderer.DrawText(e.Graphics, $"   {_list.GetItemText(item)}", Ui.Body,
-                e.Bounds, selected ? SystemColors.HighlightText : Ui.Ink,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        if (item is ResolutionPreset size)
+        {
+            const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
+            Color color = selected ? SystemColors.HighlightText : Ui.Ink;
+            int width = LogicalToDeviceUnits(25);
+            var cell = e.Bounds with { Width = width };
+            if (_favorites.Contains(size))
+                TextRenderer.DrawText(e.Graphics, "★", Ui.Body, cell, color, flags);
+            cell.X += width;
+            cell.Width = TextRenderer.MeasureText(e.Graphics, "8192 × 8192", Ui.Body).Width + LogicalToDeviceUnits(8);
+            TextRenderer.DrawText(e.Graphics, size.ToString(), Ui.Body, cell, color, flags);
+            cell.X += cell.Width;
+            cell.Width = Math.Max(0, e.Bounds.Right - cell.X);
+            if (cell.Width > 0 && _labels.TryGetValue(size, out string? name))
+                TextRenderer.DrawText(e.Graphics, name, Ui.Body, cell, color, flags);
+        }
         else
         {
             if (!selected) e.Graphics.FillRectangle(SystemBrushes.Control, e.Bounds);
@@ -272,7 +293,7 @@ internal sealed class ResolutionPresetsEditor : EditorForm
         if (_choices.Contains(size))
             _labels[size] = _name.Text.Trim();
         else if (size != _loadedSize || _name.Text != _loadedName)
-            throw new InvalidDataException("入力した解像度を「追加」してから保存してください。");
+            throw new InvalidDataException("入力した解像度を「適用」してから保存してください。");
         _store.SaveOrderedChoices(_choices, _favorites, _favoritesOnly.Checked, _groups, _labels);
     }
 }

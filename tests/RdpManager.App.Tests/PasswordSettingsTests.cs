@@ -33,6 +33,7 @@ internal static partial class Program
                 UseModal<NoticeDialog>(delete.PerformClick, dialog => ((Button)dialog.CancelButton!).PerformClick());
                 Require(vault.GetStatus(profile) == SavedRdpPassword.CurrentTarget, "Cancelling removed the dummy credential.");
                 UseModal<NoticeDialog>(delete.PerformClick, dialog => ButtonNamed(dialog, "削除").PerformClick());
+                Application.DoEvents();
                 Require(status.Text == "保存なし" && !delete.Enabled && vault.Read(profile) is null,
                     "Deleting the dummy credential did not immediately refresh the editor.");
                 ((Button)form.CancelButton!).PerformClick();

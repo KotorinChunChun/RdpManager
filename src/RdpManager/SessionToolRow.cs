@@ -20,6 +20,7 @@ internal sealed class SessionToolRow : Panel
     private Control? _recordCommand;
     private Control? _recordMenu;
     private Rectangle? _pinGap;
+    private bool _splitAtScreenConfiguration;
 
     internal SessionToolRow(IReadOnlyList<QuickResolutionField> resolutions, Control[] left, Control[] right,
         Control[] windowCommands, Control[] priority, Control desktop, ToolTip hint, Action menuClosed)
@@ -78,11 +79,14 @@ internal sealed class SessionToolRow : Panel
         PerformLayout();
     }
 
-    internal void SetPinGap(Rectangle? gap)
+    internal int ExpandedWidth => Commands(fold: false).Sum(WidthOf) + Padding.Horizontal;
+
+    internal void SetPinGap(Rectangle? gap, bool splitAtScreenConfiguration = false)
     {
-        if (_pinGap == gap)
+        if (_pinGap == gap && _splitAtScreenConfiguration == splitAtScreenConfiguration)
             return;
         _pinGap = gap;
+        _splitAtScreenConfiguration = splitAtScreenConfiguration;
         PerformLayout();
     }
 
@@ -92,7 +96,7 @@ internal sealed class SessionToolRow : Panel
 
     public override Size GetPreferredSize(Size proposedSize)
     {
-        int width = Commands(fold: false).Sum(WidthOf) + Padding.Horizontal;
+        int width = ExpandedWidth;
         int height = Controls.Cast<Control>().Select(control => control.Height + control.Margin.Vertical)
             .DefaultIfEmpty().Max() + Padding.Vertical;
         return new Size(proposedSize.Width > 0 ? Math.Min(proposedSize.Width, width) : width, height);
@@ -167,7 +171,8 @@ internal sealed class SessionToolRow : Panel
         }
         var left = new HashSet<Control>();
         var right = new HashSet<Control>();
-        bool overflowOnRight = _pinGap.HasValue && rightWidth >= leftWidth;
+        bool overflowOnRight = _pinGap.HasValue &&
+            (_splitAtScreenConfiguration ? rightWidth >= MoreWidth || rightWidth >= leftWidth : rightWidth >= leftWidth);
         if (placement is null)
         {
             int leftRoom = Math.Max(0, leftWidth - (overflowOnRight ? 0 : MoreWidth));
@@ -238,10 +243,22 @@ internal sealed class SessionToolRow : Panel
         }
     }
 
-    private static ulong? FindPlacement(Control[][] blocks, int leftWidth, int rightWidth)
+    private ulong? FindPlacement(Control[][] blocks, int leftWidth, int rightWidth)
     {
         int[] widths = blocks.Select(block => block.Sum(WidthOf)).ToArray();
         int total = widths.Sum();
+        if (_splitAtScreenConfiguration)
+        {
+            ulong mask = 0;
+            int leftTotal = 0;
+            for (int index = 0; index < blocks.Length; index++)
+            {
+                if (!_left.Contains(blocks[index][0])) continue;
+                mask |= 1UL << index;
+                leftTotal += widths[index];
+            }
+            return leftTotal <= leftWidth && total - leftTotal <= rightWidth ? mask : null;
+        }
         if (total > leftWidth + rightWidth || widths.Any(width => width > Math.Max(leftWidth, rightWidth))) return null;
         int left = 0;
         ulong? placement = null;

@@ -8,13 +8,14 @@ using RdpManager.RemoteDesktop;
 namespace RdpManager.Recording;
 
 internal sealed record RecordingOptions(string Directory, RecordingFormat Format, int Fps, bool Pointer,
-    string? Microphone = null, bool RemoteAudio = false, string? Ffmpeg = null)
+    string? Microphone = null, bool RemoteAudio = false, string? Ffmpeg = null, int ScreenMask = 0)
 {
-    internal RecordingPreference ToPreference() => new(Directory, Format, Fps, Pointer, Microphone, RemoteAudio);
+    internal RecordingPreference ToPreference() => new(Directory, Format, Fps, Pointer, Microphone, RemoteAudio, ScreenMask);
 }
 
 internal sealed record RecordingFile(int Screen, string Path, byte[]? PreviewPng);
-internal sealed record SavedRecording(int Part, TimeSpan Duration, RecordingFile[] Files, Rectangle WorkingArea);
+internal sealed record SavedRecording(int Part, TimeSpan Duration, RecordingFile[] Files, Rectangle WorkingArea,
+    long? Started = null, string? RecordingId = null);
 
 internal sealed class RecordingSession
 {
@@ -28,20 +29,70 @@ internal sealed class RecordingSession
     private long _recordedTicks;
     private int _part;
     private readonly List<string> _failures = [];
+    private readonly int[]? _screens;
+    private readonly string? _filePrefix;
+    private readonly FileStream? _reservation;
+    private readonly long _started = DateTime.UtcNow.Ticks;
     internal bool IsPaused => _segment is null;
     internal TimeSpan Elapsed => TimeSpan.FromTicks(_recordedTicks + (_segment?.Elapsed.Ticks ?? 0));
     internal string Directory { get; }
 
     internal RecordingSession(RecordingOptions options, Action<SavedRecording> completed, Func<Rectangle> visibleArea,
-        Rectangle initialArea)
+        Rectangle initialArea, Profile? profile = null, int[]? screens = null)
     {
         _options = options;
         _completed = completed;
         _visibleArea = visibleArea;
         _lastVisibleArea = initialArea;
-        string id = Guid.NewGuid().ToString("N");
-        Directory = Path.Combine(options.Directory, $"RDP-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{id[..12]}");
-        System.IO.Directory.CreateDirectory(Directory);
+        _screens = screens;
+        var started = new DateTime(_started, DateTimeKind.Utc).ToLocalTime();
+        if (profile is null)
+        {
+            string id = Guid.NewGuid().ToString("N");
+            Directory = Path.Combine(options.Directory, $"RDP-{started:yyyyMMdd-HHmmss-fff}-{id[..12]}");
+            System.IO.Directory.CreateDirectory(Directory);
+        }
+        else
+        {
+            string name = SafeName(profile.Name);
+            string id = profile.Id.ToString("N");
+            System.IO.Directory.CreateDirectory(options.Directory);
+            Directory = System.IO.Directory.EnumerateDirectories(options.Directory, $"*_{id}").FirstOrDefault()
+                ?? Path.Combine(options.Directory, $"{name}_{id}");
+            System.IO.Directory.CreateDirectory(Directory);
+            (_filePrefix, _reservation) = ReservePrefix(Directory, $"{started:yyyyMMdd_HHmmss}_{name}");
+        }
+    }
+
+    private static (string Prefix, FileStream Reservation) ReservePrefix(string directory, string stem)
+    {
+        for (int index = 1; ; index++)
+        {
+            string prefix = index == 1 ? stem : $"{stem}_{index:00}";
+            string marker = Path.Combine(directory, $".{prefix}.recording");
+            FileStream reservation;
+            try { reservation = new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose); }
+            catch (IOException) when (File.Exists(marker)) { continue; }
+            try
+            {
+                if (!System.IO.Directory.EnumerateFiles(directory, $"{prefix}_画面*").Any())
+                    return (prefix, reservation);
+            }
+            catch
+            {
+                reservation.Dispose();
+                throw;
+            }
+            reservation.Dispose();
+        }
+    }
+
+    private static string SafeName(string name)
+    {
+        char[] invalid = Path.GetInvalidFileNameChars();
+        string safe = new string(name.EnumerateRunes().Take(48).SelectMany(rune => rune.ToString())
+            .Select(character => invalid.Contains(character) ? '_' : character).ToArray()).Trim().TrimEnd('.');
+        return safe.Length == 0 ? "接続先" : safe;
     }
 
     internal void Sample(DualMonitorView view)
@@ -52,8 +103,11 @@ internal sealed class RecordingSession
             if (!ReferenceEquals(view, _source))
             {
                 Pause();
+                int[] screens = _screens ?? Enumerable.Range(0, view.MonitorLayout.Monitors.Length).ToArray();
+                if (screens.Any(index => index >= view.MonitorLayout.Monitors.Length)) return;
                 _segment = new RecordingSegment(Directory, ++_part, _options,
-                    view.MonitorLayout.Monitors.Select(monitor => monitor.Size).ToArray(), _completed);
+                    screens.Select(index => view.MonitorLayout.Monitors[index].Size).ToArray(), _completed,
+                    _filePrefix, screens, _filePrefix is null ? null : _started);
                 _source = view;
                 if (_options.RemoteAudio)
                 {
@@ -62,7 +116,7 @@ internal sealed class RecordingSession
                 }
             }
             ReadVisibleArea();
-            _segment!.Sample(screen => view.CopyRecordingFrame(screen, _options.Pointer));
+            _segment!.Sample(screen => view.CopyRecordingFrame(_screens?[screen] ?? screen, _options.Pointer));
         }
         catch (Exception ex) when (RecordingSegment.Expected(ex))
         {
@@ -110,9 +164,13 @@ internal sealed class RecordingSession
 
     internal async Task<string[]> FinishAsync()
     {
-        Pause();
-        string[][] results = await Task.WhenAll(_saved).ConfigureAwait(false);
-        return [.. _failures, .. results.SelectMany(errors => errors)];
+        try
+        {
+            Pause();
+            string[][] results = await Task.WhenAll(_saved).ConfigureAwait(false);
+            return [.. _failures, .. results.SelectMany(errors => errors)];
+        }
+        finally { _reservation?.Dispose(); }
     }
 }
 
@@ -125,6 +183,9 @@ internal sealed class RecordingSegment
     private readonly Size[] _sizes;
     private readonly string _directory;
     private readonly int _part;
+    private readonly string? _filePrefix;
+    private readonly int[]? _screens;
+    private readonly long? _started;
     private readonly Action<SavedRecording>? _completed;
     private readonly Task<string[]> _completion;
     private readonly MicrophoneRecording? _microphone;
@@ -138,22 +199,26 @@ internal sealed class RecordingSegment
     internal TimeSpan Elapsed => _clock.Elapsed;
 
     internal RecordingSegment(string directory, int part, RecordingOptions options, Size[] sizes,
-        Action<SavedRecording>? completed = null)
+        Action<SavedRecording>? completed = null, string? filePrefix = null, int[]? screens = null, long? started = null)
     {
         _directory = directory;
         _part = part;
         _options = options;
         _sizes = sizes;
         _completed = completed;
+        _filePrefix = filePrefix;
+        _screens = screens;
+        _started = started;
+        string tempPrefix = filePrefix is null ? "" : filePrefix + "-";
         if (options.RemoteAudio)
         {
-            _remoteAudioPath = Path.Combine(directory, $".audio-{part:000}.pcm");
+            _remoteAudioPath = Path.Combine(directory, $".{tempPrefix}audio-{part:000}.pcm");
             _remoteAudio = new FileStream(_remoteAudioPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read, bufferSize: 65536);
         }
         try
         {
             if (options.Microphone is { } microphone)
-                _microphone = new MicrophoneRecording(options.Ffmpeg!, Path.Combine(directory, $".mic-{part:000}.wav"), microphone);
+                _microphone = new MicrophoneRecording(options.Ffmpeg!, Path.Combine(directory, $".{tempPrefix}mic-{part:000}.wav"), microphone);
             _completion = Task.Run(WriteFiles);
         }
         catch
@@ -213,11 +278,16 @@ internal sealed class RecordingSegment
         return _completion;
     }
 
+    private int ScreenNumber(int index) => (_screens?[index] ?? index) + 1;
+
     private string[] WriteFiles()
     {
         var errors = new List<string>();
         var writers = new IRecordingWriter?[_sizes.Length];
-        var files = _sizes.Select((_, index) => Path.Combine(_directory, $"画面{index + 1:00}-区間{_part:000}.{Extension()}")).ToArray();
+        string segment = _part > 1 ? $"_区間{_part:00}" : "";
+        var files = _sizes.Select((_, index) => Path.Combine(_directory, _filePrefix is null
+            ? $"画面{ScreenNumber(index):00}-区間{_part:000}.{Extension()}"
+            : $"{_filePrefix}_画面{ScreenNumber(index)}{segment}.{Extension()}")).ToArray();
         byte[][]? previous = null;
         byte[]?[] previews = new byte[]?[_sizes.Length];
         long previousIndex = 0;
@@ -237,7 +307,7 @@ internal sealed class RecordingSegment
                             catch (Exception ex) when (Expected(ex)) { errors.Add($"{files[index]}: {ex.Message}"); }
                             if (_completed is not null)
                                 try { previews[index] = CreatePreview(batch.Frames[index]); }
-                                catch (Exception ex) when (Expected(ex)) { errors.Add($"画面 {index + 1} のサムネイル: {ex.Message}"); }
+                                catch (Exception ex) when (Expected(ex)) { errors.Add($"画面 {ScreenNumber(index)} のサムネイル: {ex.Message}"); }
                         }
                     }
                     else
@@ -300,7 +370,7 @@ internal sealed class RecordingSegment
             try
             {
                 File.Move(ready, file);
-                saved.Add(new RecordingFile(index + 1, file, previews[index]));
+                saved.Add(new RecordingFile(ScreenNumber(index), file, previews[index]));
                 if (ready != partial)
                     DeleteTemporary(partial);
             }
@@ -313,7 +383,7 @@ internal sealed class RecordingSegment
         DeleteTemporary(_remoteAudioPath);
         if (_completed is not null && saved.Count > 0)
         {
-            try { _completed(new SavedRecording(_part, Elapsed, [.. saved], _workingArea)); }
+            try { _completed(new SavedRecording(_part, Elapsed, [.. saved], _workingArea, _started, _filePrefix)); }
             catch (Exception ex) when (Expected(ex)) { errors.Add($"録画履歴: {ex.Message}"); }
         }
         return errors.ToArray();

@@ -68,10 +68,32 @@ internal static partial class Program
                 mouse.GetAwaiter().GetResult();
                 Require(File.ReadAllText(copied) == File.ReadAllText(originals[index]), "Explorer copied the wrong screen.");
             }
-            While(() => !toast.IsDisposed, 6200);
-            Require(toast.IsDisposed, "The toast did not dismiss after consecutive drags.");
-            Require(originals.All(File.Exists), "The drag moved a source file.");
-            Console.WriteLine("PASS Two real Explorer drops from the same recording toast and automatic dismissal");
+            var screenshot = FixtureFrame(new Size(73, 65), variant: true);
+            Color expectedPixel = screenshot.GetPixel(20, 20);
+            string[] before = Directory.GetFiles(destination, "*.png");
+            using var capture = new CaptureToast(area, "クリップボード撮影のドラッグ試験", new CaptureToastItem(
+                "スクリーンショット", screenshot, Screenshot: screenshot));
+            capture.Show();
+            Application.DoEvents();
+            var preview = ControlOf<PictureBox>(capture);
+            Point captureStart = preview.PointToScreen(new Point(preview.Width / 2, preview.Height / 2));
+            Require(NativeCaptureMouse.RootAt(captureStart) == capture.Handle && NativeCaptureMouse.RootAt(drop) == handle,
+                "An unrelated window obstructed the screenshot drag. No click was sent.");
+            Task screenshotDrag = Task.Run(() => NativeCaptureMouse.Drag(captureStart, drop));
+            string[] copiedScreenshots = [];
+            While(() => !screenshotDrag.IsCompleted || (copiedScreenshots = Directory.GetFiles(destination, "*.png").Except(before).ToArray()).Length == 0, 4200);
+            screenshotDrag.GetAwaiter().GetResult();
+            Require(copiedScreenshots.Length == 1, "Explorer did not copy the clipboard-only screenshot.");
+            While(() => !toast.IsDisposed || !capture.IsDisposed, 6200);
+            Require(toast.IsDisposed && capture.IsDisposed, "The capture toasts did not dismiss after their drags.");
+            string png = copiedScreenshots.Single();
+            using (var image = new Bitmap(png))
+                Require(image.Size == new Size(73, 65) && image.GetPixel(20, 20) == expectedPixel,
+                    "The Explorer copy was unreadable after the notification closed.");
+            string temporary = Path.Combine(ScreenshotDragFiles.Root, Path.GetFileName(png));
+            Require(File.Exists(temporary) && originals.All(File.Exists), "A drag moved a source file or removed the retained PNG.");
+            ScreenshotDragFiles.Release(temporary, TimeSpan.FromMilliseconds(150));
+            Console.WriteLine("PASS Two real Explorer recording drops and a clipboard PNG readable after toast dismissal");
         }
         finally
         {

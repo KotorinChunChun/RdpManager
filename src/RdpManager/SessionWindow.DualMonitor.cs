@@ -9,7 +9,9 @@ namespace RdpManager;
 
 internal sealed partial class SessionWindow
 {
-    private int _selectedRemoteMonitor = -1;
+    private int[]? _selectedRemoteScreens;
+    private int _selectedRemoteMonitor => _selectedRemoteScreens is [int screen] ? screen : -1;
+    private ResolutionPreset[] _layoutMenuResolutions = [];
     private bool _promptForPassword;
     private sealed record DualConnection(byte[] Pin, byte[] Password, EmbeddedMonitorLayout Layout,
         bool SavePassword = false, bool FromStore = false);
@@ -83,11 +85,11 @@ internal sealed partial class SessionWindow
                     if (_dualView == view && !_closing)
                         UpdateClipboardTools(busy: !HasConnection);
                 };
-            if (_selectedRemoteMonitor >= connection.Layout.Monitors.Length)
-                _selectedRemoteMonitor = -1;
+            if (_selectedRemoteScreens?.Any(index => index >= connection.Layout.Monitors.Length) == true)
+                _selectedRemoteScreens = null;
             if (request.FullScreenDestinations is { } destinations)
                 _fullScreenDestinations = destinations;
-            view.SelectMonitor(_selectedRemoteMonitor);
+            view.SelectMonitors(_selectedRemoteScreens);
             view.Enter += (_, _) => view.BeginInvoke(() =>
             {
                 if (_dualView == view && HasRemoteFocus(NativeInput.FocusedWindow))
@@ -181,20 +183,27 @@ internal sealed partial class SessionWindow
         _monitorResolutionMenu.Show(anchor, new Point(0, anchor.Height));
     }
 
-    private void AddDualLayoutChoice(string label, int index)
+    private void AddDualLayoutChoice(string label, int[]? screens, ToolStripItemCollection? menu = null)
     {
-        var item = new ToolStripMenuItem(label) { Checked = index == _selectedRemoteMonitor };
+        var item = new ToolStripMenuItem(label)
+        {
+            Checked = screens is null ? _selectedRemoteScreens is null : screens.SequenceEqual(_selectedRemoteScreens ?? [])
+        };
         item.Click += (_, _) =>
         {
-            _selectedRemoteMonitor = index;
-            _dualView?.SelectMonitor(index);
+            _selectedRemoteScreens = screens;
+            _dualView?.SelectMonitors(screens);
             foreach (ToolStripMenuItem choice in _dualLayoutMenu.Items)
+            {
                 choice.Checked = choice == item;
+                foreach (ToolStripMenuItem nested in choice.DropDownItems)
+                    nested.Checked = nested == item;
+            }
             if (_fullScreen)
                 UpdateFullScreenOutputs();
             UpdateDualDesktopSize();
         };
-        _dualLayoutMenu.Items.Add(item);
+        (menu ?? _dualLayoutMenu.Items).Add(item);
     }
 
     private void UpdateDualDesktopSize()
@@ -222,13 +231,28 @@ internal sealed partial class SessionWindow
         _toolbar.SetAvailable(!embedded, _resolution.Input, _audio.Microphone, _audio.Speaker, _keyButton);
         _toolbar.SetAvailable(count > 1, _dualLayoutButton);
         _toolbar.SetRemoteResolutionCount(embedded ? count : 0);
-        if (_dualLayoutMenu.Items.Count == count + 1)
+        var resolutions = CurrentMonitorLayout?.Resolutions ??
+            Enumerable.Repeat(new ResolutionPreset(CurrentOptions.Width, CurrentOptions.Height), count).ToArray();
+        if (_layoutMenuResolutions.SequenceEqual(resolutions))
             return;
+        _layoutMenuResolutions = resolutions;
         while (_dualLayoutMenu.Items.Count > 0)
             _dualLayoutMenu.Items[0].Dispose();
-        bool pair = count == 2 && _profile.Monitors.Displays is null;
-        AddDualLayoutChoice(pair ? "左右表示" : "すべての画面", -1);
-        for (int index = 0; index < count; index++)
-            AddDualLayoutChoice(pair ? index == 0 ? "左画面" : "右画面" : $"画面 {index + 1}", index);
+        AddDualLayoutChoice("すべての画面", null);
+        for (int index = 0; index < resolutions.Length; index++)
+            AddDualLayoutChoice($"画面 {index + 1}（{resolutions[index]}）", [index]);
+        for (int countSelected = 2; countSelected < resolutions.Length; countSelected++)
+        {
+            var group = resolutions.Length == 4 ? new ToolStripMenuItem($"{countSelected}画面を表示") : null;
+            if (group is not null)
+                _dualLayoutMenu.Items.Add(group);
+            for (int mask = 1; mask < 1 << resolutions.Length; mask++)
+            {
+                int[] screens = Enumerable.Range(0, resolutions.Length).Where(index => (mask & (1 << index)) != 0).ToArray();
+                if (screens.Length == countSelected)
+                    AddDualLayoutChoice(string.Join(" ＋ ", screens.Select(index => $"画面 {index + 1}（{resolutions[index]}）")),
+                        screens, group?.DropDownItems);
+            }
+        }
     }
 }

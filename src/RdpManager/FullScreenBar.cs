@@ -374,18 +374,27 @@ internal sealed class FullScreenBar : IDisposable
             TextRenderer.MeasureText(line, _connectionName.Font, Size.Empty,
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width) + _presentation.LogicalToDeviceUnits(14));
         int headerWidth = pinWidth + nameWidth;
-        int headerLeft = Math.Clamp(_relativeLeft is double ratio ? (int)Math.Round(ratio * viewport.Width)
-            : (viewport.Width - headerWidth) / 2, 0, viewport.Width - headerWidth);
+        int centeredLeft = (viewport.Width - headerWidth) / 2;
+        int requested = Math.Clamp(_relativeLeft is double ratio ? (int)Math.Round(ratio * viewport.Width)
+            : centeredLeft, 0, viewport.Width - headerWidth);
+        int toolsWidth = row.ExpandedWidth;
+        bool canUseLeft = requested >= toolsWidth;
+        bool canUseRight = viewport.Width - requested - headerWidth >= toolsWidth;
+        bool split = !canUseLeft && !canUseRight;
+        bool toolsOnLeft = canUseLeft && (requested > centeredLeft || !canUseRight);
         int expandedHeight = Math.Max(pinWidth, row.GetPreferredSize(new Size(viewport.Width, 0)).Height);
         bool automatic = _clock.Enabled && !_capturing && _desktopTopMargin >= expandedHeight;
         bool show = _expanded || automatic;
+        int headerLeft = show && split ? centeredLeft : requested;
         int offset = show ? headerLeft : 0;
         _bar.SuspendLayout();
         _bar.SetBounds(viewport.X + (show ? 0 : headerLeft), viewport.Y,
             show ? viewport.Width : headerWidth, show ? expandedHeight : pinWidth);
         _pin.SetBounds(offset, 0, pinWidth, pinWidth);
         _connectionName.SetBounds(offset + pinWidth, 0, nameWidth, pinWidth);
-        row.SetPinGap(new Rectangle(headerLeft, 0, headerWidth, expandedHeight));
+        int gapLeft = split || toolsOnLeft ? headerLeft : 0;
+        int gapRight = split || !toolsOnLeft ? headerLeft + headerWidth : viewport.Width;
+        row.SetPinGap(Rectangle.FromLTRB(gapLeft, 0, gapRight, expandedHeight), split);
         _middle.SetBounds(0, 0, viewport.Width, expandedHeight);
         _middle.Visible = show;
         _middle.SendToBack();

@@ -176,13 +176,22 @@ internal sealed partial class MainForm
                 }
                 else
                 {
-                    using var editor = new AccountEditor(profile);
+                    Profile? registeredAtOpen = _profiles.Find(p => p.Id == profile.Id);
+                    using var editor = new AccountEditor(profile, allowSave: registeredAtOpen is not null);
                     if (editor.ShowDialog(this) != DialogResult.OK)
                         return;
                     profile = profile with { UserName = editor.UserName };
-                    if (external is not null && _profiles.Find(p => p.Id == profile.Id) is { UserName.Length: 0 } registered &&
-                        !SaveProfile(registered with { UserName = profile.UserName }))
-                        return;
+                    if (editor.SaveAccount)
+                    {
+                        if (_profiles.Find(p => p.Id == profile.Id) is not { } registered ||
+                            Endpoint(registered) != endpoint || registered.UserName != registeredAtOpen?.UserName)
+                        {
+                            ShowFailure("アカウントを保存できません。接続先の登録が変更されました。");
+                            return;
+                        }
+                        if (!SaveProfile(registered with { UserName = profile.UserName }))
+                            return;
+                    }
                 }
             }
             if (external is not null && (_active.Values.Any(w => Endpoint(w.Target) == endpoint) ||

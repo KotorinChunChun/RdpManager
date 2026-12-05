@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using System.Drawing.Imaging;
+using RdpManager.Windows;
 using System.Runtime.InteropServices;
 
 namespace RdpManager;
@@ -85,6 +87,7 @@ internal sealed class CaptureToast : Form
 {
     private static readonly List<CaptureToast> Active = [];
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 50 };
+    private readonly ToolTip _hint = new();
     private readonly CaptureToastItem[] _items;
     private readonly Rectangle _area;
     private long _remaining = 5000;
@@ -117,11 +120,20 @@ internal sealed class CaptureToast : Form
             AutoSize = true, ForeColor = ForeColor, Text = message, Margin = new Padding(0, 3, 5, 0),
             MaximumSize = new Size(370, 0)
         };
-        var heading = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 };
+        string? folder = items.Select(item => Path.GetDirectoryName(item.File)).FirstOrDefault(Directory.Exists);
+        var heading = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3 };
         heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         heading.Controls.Add(title, 0, 0);
-        heading.Controls.Add(close, 1, 0);
+        if (folder is not null)
+        {
+            var openFolder = new ToolbarButton("保存フォルダを開く", ToolbarIcon.Folder, _hint,
+                (_, _) => OpenSavedPath(folder, title))
+                { Size = new Size(28, 26), Margin = Padding.Empty };
+            heading.Controls.Add(openFolder, 1, 0);
+        }
+        heading.Controls.Add(close, 2, 0);
         var previews = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
         foreach (var item in items)
         {
@@ -135,7 +147,16 @@ internal sealed class CaptureToast : Form
             var panel = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
             panel.Controls.Add(picture);
             if (items.Length > 1) panel.Controls.Add(new Label { Text = item.Label, AutoSize = true });
-            if (item.File is not null || item.Screenshot is not null) EnableDrag(picture, item, title);
+            if (item.File is not null || item.Screenshot is not null)
+            {
+                EnableDrag(picture, item, title);
+                picture.MouseDoubleClick += (_, e) =>
+                {
+                    if (e.Button != MouseButtons.Left) return;
+                    if (item.File is { } file) OpenSavedPath(file, title);
+                    else if (item.Screenshot is { } screenshot) ShowPreview(screenshot);
+                };
+            }
             previews.Controls.Add(panel);
         }
         layout.Controls.Add(heading, 0, 0);
@@ -145,6 +166,38 @@ internal sealed class CaptureToast : Form
         SizeChanged += (_, _) => Locate();
         Locate();
         _timer.Tick += (_, _) => Advance(Environment.TickCount64, Bounds.Contains(Cursor.Position));
+    }
+
+    private static void OpenSavedPath(string path, Label status)
+    {
+        try
+        {
+            if (!File.Exists(path) && !Directory.Exists(path))
+                throw new FileNotFoundException("保存先が見つかりません。", path);
+            ExplorerSelection.OpenPath(path);
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            status.Text = $"保存先を開けません。{ex.Message}";
+        }
+    }
+
+    private void ShowPreview(Bitmap screenshot)
+    {
+        Rectangle area = Screen.FromRectangle(Bounds).WorkingArea;
+        var image = new Bitmap(screenshot);
+        var window = new Form
+        {
+            Text = WindowTitle.Create("スクリーンショット"), StartPosition = FormStartPosition.Manual,
+            BackColor = Ui.Sidebar, AutoScaleMode = AutoScaleMode.Dpi, MinimumSize = new Size(280, 160)
+        };
+        window.Size = new Size(Math.Min(area.Width, Math.Max(window.MinimumSize.Width, image.Width + 20)),
+            Math.Min(area.Height, Math.Max(window.MinimumSize.Height, image.Height + 55)));
+        window.Location = new Point(area.X + (area.Width - window.Width) / 2, area.Y + (area.Height - window.Height) / 2);
+        window.Controls.Add(new PictureBox { Dock = DockStyle.Fill, Image = image, SizeMode = PictureBoxSizeMode.Zoom });
+        window.Disposed += (_, _) => image.Dispose();
+        try { window.Show(); }
+        catch { window.Dispose(); throw; }
     }
 
     private void Locate()
@@ -279,6 +332,7 @@ internal sealed class CaptureToast : Form
             if (Active.Remove(this))
                 foreach (var toast in Active.Where(toast => toast._area == _area)) toast.Locate();
             _timer.Dispose();
+            _hint.Dispose();
             foreach (var item in _items)
             {
                 item.Preview?.Dispose();

@@ -15,7 +15,7 @@ internal sealed class QuickResolutionField : IDisposable
 
     internal ResolutionComboBox Input { get; } = new()
     {
-        Width = 140, MaxDropDownItems = 16, DropDownWidth = 230, DropDownStyle = ComboBoxStyle.DropDownList,
+        Width = 180, MaxDropDownItems = 16, DropDownWidth = 230, DropDownStyle = ComboBoxStyle.DropDownList,
         AccessibleName = "解像度", Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 10, 0)
     };
 

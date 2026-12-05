@@ -77,6 +77,7 @@ internal static partial class Program
                     .Invoke(picker, [EventArgs.Empty]);
                 ((Button)config.AcceptButton!).PerformClick();
             });
+            Application.DoEvents();
             Require(summary.Text.Contains($"画面 1　{initial}", StringComparison.Ordinal) &&
                 summary.Text.Contains($"画面 2　{changed}", StringComparison.Ordinal), "The parent summary lost the changed screen.");
             ((Button)dialog.AcceptButton!).PerformClick();

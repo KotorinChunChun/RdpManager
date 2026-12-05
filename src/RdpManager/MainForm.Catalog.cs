@@ -68,6 +68,7 @@ internal sealed partial class MainForm
             _catalog.InvalidateColumn(account.Index);
         }
         Color background = Ui.DesktopBackground(settings.DesktopBackgroundRgb);
+        SetSidebarBackground(background);
         foreach (SessionWindow session in _active.Values)
         {
             session.SetDesktopBackground(background);
@@ -79,6 +80,15 @@ internal sealed partial class MainForm
             DismissFailure();
         _globalLoadFailure = null;
     }
+
+    private void SetSidebarBackground(Color background)
+    {
+        _rail.BackColor = _root.Panel1.BackColor = _groups.BackColor = background;
+        _groups.ForeColor = DesignForeground(background);
+        _groups.Invalidate();
+    }
+
+    private static Color DesignForeground(Color background) => background.GetBrightness() >= .54f ? Ui.Ink : Ui.SidebarInk;
 
     private void ShowFailure(string message)
     {
@@ -255,12 +265,21 @@ internal sealed partial class MainForm
         bool compact = _groups.CompactNames;
         bool group = node.Tag is string || node == _allGroupNode;
         bool highContrast = SystemInformation.HighContrast;
+        bool standardPalette = _groups.BackColor == Ui.Sidebar;
+        bool light = _groups.BackColor.GetBrightness() >= .54f;
+        Color groupBackground = standardPalette ? RootGroupBackground :
+            light ? ControlPaint.Dark(_groups.BackColor, .08f) : ControlPaint.Light(_groups.BackColor, .12f);
         Color background = highlighted ? SystemColors.Highlight : group && !highContrast
-            ? RootGroupBackground : _groups.BackColor;
-        Color foreground = highlighted ? SystemColors.HighlightText : _groups.ForeColor;
+            ? groupBackground : _groups.BackColor;
+        Color foreground = highlighted ? SystemColors.HighlightText : highContrast ? SystemColors.WindowText : DesignForeground(background);
         if (device && compact && !highContrast)
         {
-            foreground = GroupStatusColor(node.ImageKey);
+            foreground = selected || !light ? GroupStatusColor(node.ImageKey) : node.ImageKey switch
+            {
+                "接続中" => Color.DarkGreen,
+                "到達不可" => Color.DarkRed,
+                _ => Ui.Ink
+            };
             if (selected)
                 background = Color.FromArgb(42, 70, 111);
         }
@@ -268,7 +287,8 @@ internal sealed partial class MainForm
         using var brush = new SolidBrush(background);
         e.Graphics.FillRectangle(brush, row);
 
-        using var guide = new SolidBrush(highlighted || highContrast ? foreground : GroupGuideColor);
+        using var guide = new SolidBrush(highlighted || highContrast ? foreground : standardPalette ? GroupGuideColor :
+            light ? ControlPaint.Dark(_groups.BackColor, .3f) : ControlPaint.Light(_groups.BackColor, .3f));
         int lineWidth = _groups.LogicalToDeviceUnits(1);
         if (group)
             e.Graphics.FillRectangle(guide, row.Left, row.Top, row.Width, lineWidth);
@@ -661,8 +681,8 @@ internal sealed partial class MainForm
         }
         var candidates = _profiles.OrderByDescending(profile => selected.Contains(profile.Id))
             .ThenBy(profile => profile.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
-        using var editor = new BulkProfileEditor(candidates, selected, resolutions, Save, order, labels);
-        editor.ShowDialog(this);
+        var editor = new BulkProfileEditor(candidates, selected, resolutions, Save, order, labels);
+        SettingsWindow.Show(this, editor, _ => { });
 
         string? Save(HashSet<Guid> targets, Func<Profile, Profile> apply)
         {
@@ -680,11 +700,16 @@ internal sealed partial class MainForm
     {
         if (_loadError is not null)
             return;
-        using var editor = new ProfileEditor(profile, IsProfileInUse(profile.Id), value =>
-            SaveProfile(value) ? null : _catalogSaveError ?? "接続先を保存できませんでした。",
-            isNew: !_profiles.Any(item => item.Id == profile.Id), globalClipboard: _global.Clipboard, resolutions: _resolutions,
-            passwords: _passwords);
-        editor.ShowDialog(this);
+        Profile? original = _profiles.Find(item => item.Id == profile.Id);
+        var editor = new ProfileEditor(profile, IsProfileInUse(profile.Id), value =>
+        {
+            Profile? current = _profiles.Find(item => item.Id == profile.Id);
+            if (current is null ? original is not null : current with { LastConnectedAt = original?.LastConnectedAt } != original)
+                return "編集中に接続先の設定が変更されました。設定を開き直してください。";
+            return SaveProfile(value with { LastConnectedAt = current?.LastConnectedAt ?? value.LastConnectedAt })
+                ? null : _catalogSaveError ?? "接続先を保存できませんでした。";
+        }, isNew: original is null, globalClipboard: _global.Clipboard, resolutions: _resolutions, passwords: _passwords);
+        SettingsWindow.Show(this, editor, _ => { });
     }
 
     private void DuplicateProfile(Profile profile)

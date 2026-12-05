@@ -4,7 +4,7 @@ namespace RdpManager.Core;
 
 public sealed class LastRecordingStore(string directory)
 {
-    private sealed record Completed(int Part, string[] Files);
+    private sealed record Completed(int Part, string[] Files, long? Started = null, string? RecordingId = null);
     private readonly object _gate = new();
 
     public string[] ExistingFiles(Guid profile)
@@ -13,16 +13,30 @@ public sealed class LastRecordingStore(string directory)
             return Read(profile)?.Files.Where(File.Exists).ToArray() ?? [];
     }
 
-    public void Save(Guid profile, int part, string[] files)
+    public string? ExistingFolder(Guid profile)
+    {
+        lock (_gate)
+        {
+            string? folder = Path.GetDirectoryName(Read(profile)?.Files[0]);
+            return Directory.Exists(folder) ? folder : null;
+        }
+    }
+
+    public void Save(Guid profile, int part, string[] files, long? started = null, string? recordingId = null)
     {
         if (files.Length == 0) return;
         lock (_gate)
         {
             var prior = Read(profile);
-            if (prior is not null && prior.Part > part &&
+            if (prior is { Started: long priorStart } && started is long currentStart)
+            {
+                if (priorStart > currentStart ||
+                    priorStart == currentStart && prior.RecordingId == recordingId && prior.Part > part) return;
+            }
+            else if (prior is { Started: null } && started is null && prior.Part > part &&
                 string.Equals(Path.GetDirectoryName(prior.Files[0]), Path.GetDirectoryName(files[0]), StringComparison.OrdinalIgnoreCase))
                 return;
-            ProfileStore.WriteAtomically(FileFor(profile), new Completed(part, files));
+            ProfileStore.WriteAtomically(FileFor(profile), new Completed(part, files, started, recordingId));
         }
     }
 

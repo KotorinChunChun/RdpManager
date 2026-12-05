@@ -23,7 +23,7 @@ internal sealed class DualMonitorView : Control
     private Process? _process;
     private bool _hasFrame;
     private bool _closing;
-    private int _selection = -1;
+    private int[]? _selectedScreens;
     private FullScreenOutput[]? _outputs;
     private int _reservedHeight;
     private int _lastOutput;
@@ -63,9 +63,13 @@ internal sealed class DualMonitorView : Control
 
     internal void SetLayout(DualMonitorLayout layout) => SelectMonitor((int)layout - 1);
 
-    internal void SelectMonitor(int index)
+    internal void SelectMonitor(int index) => SelectMonitors(index < 0 ? null : [index]);
+
+    internal void SelectMonitors(int[]? indices)
     {
-        _selection = index;
+        if (indices is not null && (indices.Length == 0 || indices.Any(index => (uint)index >= _monitors.Monitors.Length)))
+            throw new ArgumentOutOfRangeException(nameof(indices));
+        _selectedScreens = indices;
         _lastOutput = 0;
         ArrangeViewports();
     }
@@ -89,7 +93,7 @@ internal sealed class DualMonitorView : Control
         ArrangeViewports();
     }
 
-    internal Bitmap CopyDisplayedFrame() => _frame.Clone(Source, PixelFormat.Format32bppRgb);
+    internal Bitmap CopyDisplayedFrame() => CopyShareFrame(Source, SelectedSources);
 
     internal Bitmap CopyShareFrame(Rectangle source, IReadOnlyList<Rectangle> monitors)
     {
@@ -277,7 +281,10 @@ internal sealed class DualMonitorView : Control
         return new(1, 0, null);
     }
 
-    private Rectangle Source => _monitors.Source(_selection);
+    private Rectangle[] SelectedSources => (_selectedScreens ?? Enumerable.Range(0, _monitors.Monitors.Length))
+        .Select(_monitors.Source).ToArray();
+
+    private Rectangle Source => _selectedScreens is null ? _monitors.Source(-1) : DesktopMonitorMap.BoundsOf(SelectedSources);
 
     protected override void OnResize(EventArgs e)
     {
@@ -304,7 +311,7 @@ internal sealed class DualMonitorView : Control
             int reserve = output is not null && index == 0 ? Math.Min(_reservedHeight, area.Height) : 0;
             area.Y += reserve;
             area.Height -= reserve;
-            Rectangle[] sources = output is null ? [Source] : output.Sources.Select(_monitors.Source).ToArray();
+            Rectangle[] sources = output is null ? SelectedSources : output.Sources.Select(_monitors.Source).ToArray();
             var combined = DesktopMonitorMap.BoundsOf(sources);
             double scale = Math.Min(area.Width / (double)combined.Width, area.Height / (double)combined.Height);
             bool fit = scale < 1 ? _shrink || reserve > 0 : _enlarge;

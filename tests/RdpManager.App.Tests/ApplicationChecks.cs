@@ -82,7 +82,8 @@ internal static partial class Program
             new("group-drag", () => VerifyTreeGroupDrop(directory), "Tree drops move profiles into groups and keep the catalog and thumbnails in sync"),
             new("group-move", () => VerifyGroupMove(directory)),
             new("isolated-settings", () => VerifyIsolatedSettings(directory)),
-            new("fullscreen-bar", VerifyFullScreenBar, "Full-screen bar fits on either side of the pin and keeps its hover and pinned modes"),
+            new("fullscreen-bar", () => { VerifyFullScreenBar(); VerifySessionFullScreenToolbar(); },
+                "Full-screen bar fits on either side of the pin and keeps its hover and pinned modes"),
             new("tab-integration", () => VerifyTabIntegration(Catalog()), "Session drop handlers integrate, reorder and detach the same presentation"),
             new("global-settings", () =>
             {
@@ -110,11 +111,13 @@ internal static partial class Program
             new("disconnect", VerifyDisconnectConfirmation, "Disconnect in a tab asks for confirmation and cancellation keeps the session"),
             new("screenshot", () => VerifyScreenshotPreferences(Catalog(), directory), "Screenshot folder settings and optional PNG use the specified path"),
             new("recording", () => VerifyRecording(Catalog(), directory)),
+            new("recording-selection", () => VerifyRecordingSelectionAndHistory(Catalog(), directory)),
             new("recording-independent-save", () => VerifyRecordingIndependentMp4(directory)),
             new("recording-notification-placement", () => VerifyRecordingNotificationPlacement(Catalog(), directory)),
             new("capture-delivery", () => VerifyCaptureDelivery(Catalog(), directory)),
             new("capture-drag-explorer", () => VerifyNativeConsecutiveCaptureDrag(directory), Interactive: true),
             new("account-choice", () => VerifyAccountChoice(Catalog()), "An unspecified connection asks for its account and can be cancelled"),
+            new("account-persistence", () => VerifyAccountPersistence(directory)),
             new("compact-tree", () => VerifyCompactTree(Catalog()), "Group and device names align and groups can be opened at minimum sidebar width")
         ];
 

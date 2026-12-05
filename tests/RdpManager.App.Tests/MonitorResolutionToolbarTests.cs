@@ -87,11 +87,15 @@ internal static partial class Program
         Require(screenMenu.Items[1].Text == "画面 2 の解像度（900 × 700）" && window.HasConnection,
             "Cancelling the resolution change did not restore the live value.");
         screenMenu.Close();
-        CancelChange(() => UseModal<FullScreenDestinationEditor>(destination.PerformClick, editor =>
+        CancelChange(() =>
         {
-            ControlOf<NumericUpDown>(editor).Value = 2;
-            ((Button)editor.AcceptButton!).PerformClick();
-        }), "リモート画面の枚数　4枚 → 2枚");
+            UseModal<FullScreenDestinationEditor>(destination.PerformClick, editor =>
+            {
+                ControlOf<NumericUpDown>(editor).Value = 2;
+                ((Button)editor.AcceptButton!).PerformClick();
+            });
+            Application.DoEvents();
+        }, "リモート画面の枚数　4枚 → 2枚");
         Require(window.HasConnection && view.MonitorLayout.Monitors.Length == 4,
             "Cancelling a monitor-count change interrupted the live configuration.");
 
@@ -107,6 +111,28 @@ internal static partial class Program
         var option = Choices(fourth).Single(item => item.Text!.StartsWith(chosen.ToString(), StringComparison.Ordinal));
         CancelChange(option.PerformClick, "画面 4 の解像度　1200 × 900 → 1024 × 768");
         screenMenu.Close();
+
+        var displayMenu = (ContextMenuStrip)typeof(SessionWindow).GetField("_dualLayoutMenu", flags)!.GetValue(window)!;
+        var pairs = displayMenu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "2画面を表示").DropDownItems;
+        var oneAndThree = pairs.OfType<ToolStripMenuItem>().Single(item => item.Text ==
+            $"画面 1（{original[0]}） ＋ 画面 3（{original[2]}）");
+        oneAndThree.PerformClick();
+        var shown = view.Projections().ToArray();
+        Require(window.HasConnection && oneAndThree.Checked && shown.Select(item => item.Source)
+            .SequenceEqual([layout.Source(0), layout.Source(2)]) &&
+            shown[0].Destination.Right < shown[1].Destination.Left,
+            "Switching to screens 1 and 3 either reconnected, projected screen 2, or changed the original arrangement.");
+        var outputs = SessionWindow.BuildFullScreenOutputs(monitors, new[] { 0, 2 });
+        using var region = SessionWindow.BuildFullScreenRegion(outputs, Point.Empty);
+        Require(region.IsVisible(20, 20) && region.IsVisible(1620, 20) && !region.IsVisible(820, 20) &&
+            outputs.Length == 2, "Full screen did not release the unselected local output.");
+        displayMenu.Items[0].PerformClick();
+        Require(view.Projections().Count() == 4 && window.HasConnection, "Restoring all screens interrupted the session.");
+        using var vertical = new DualMonitorView(EmbeddedMonitorLayout.FromGeometry([new(0, 0, 800, 600),
+            new(0, 600, 700, 500), new(0, 1100, 600, 480)], [true, true, true])) { Size = new Size(800, 600) };
+        vertical.SelectMonitors([0, 2]);
+        Require(vertical.Projections().ToArray() is [var top, var bottom] && top.Destination.Bottom < bottom.Destination.Top,
+            "A vertical selection changed the relative positions of the source screens.");
 
         var updated = EmbeddedMonitorLayout.FromSession(selection, new Size(640, 480), [null, chosen, null, null], monitors);
         Require(updated.Monitors.Select(m => new ResolutionPreset(m.Width, m.Height)).SequenceEqual([original[0], chosen, original[2], original[3]]) &&

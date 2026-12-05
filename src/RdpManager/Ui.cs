@@ -101,9 +101,11 @@ internal sealed class NoticeDialog : Form
         var label = new Label { Text = message, Dock = DockStyle.Fill, UseMnemonic = false };
         var ok = Ui.Button(confirm ? confirmText : "閉じる", primary: true);
         ok.DialogResult = DialogResult.OK;
+        ok.Click += (_, _) => { if (!Modal) Close(); };
         ok.Enabled = allowConfirmation;
         var cancel = Ui.Button("キャンセル");
         cancel.DialogResult = DialogResult.Cancel;
+        cancel.Click += (_, _) => { if (!Modal) Close(); };
         var actions = confirm ? Ui.Row(ok, cancel) : Ui.Row(ok);
         if (alternative is not null)
         {

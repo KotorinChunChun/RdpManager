@@ -6,7 +6,7 @@ internal enum ToolbarIcon
 {
     None, Add, Connect, Edit, Templates, Export, Menu, Camera, Keys, Microphone, Speaker,
     Hide, FullScreen, Restore, Disconnect, Reconnect, Undo, Settings, ClipboardSend, ClipboardReceive, Shrink, Enlarge,
-    List, Thumbnails, ClipboardSync, StopReconnect, More, MonitorTarget, ScreenResolution, Record, DownArrow
+    List, Thumbnails, ClipboardSync, StopReconnect, More, MonitorTarget, ScreenResolution, Record, DownArrow, Folder
 }
 
 internal sealed class ToolbarButton : Button
@@ -141,6 +141,10 @@ internal sealed class ToolbarButton : Button
                 Lines(new(6, 2), new(18, 2), new(18, 15));
                 g.DrawLine(pen, 5, 8, 13, 8);
                 g.DrawLine(pen, 5, 12, 13, 12);
+                break;
+            case ToolbarIcon.Folder:
+                Lines(new(2, 16), new(2, 4), new(8, 4), new(10, 6), new(17, 6), new(17, 8));
+                Lines(new(2, 16), new(5, 9), new(19, 9), new(16, 16), new(2, 16));
                 break;
             case ToolbarIcon.Export:
                 Lines(new(2, 12), new(2, 17), new(18, 17), new(18, 12));

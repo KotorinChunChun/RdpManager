@@ -28,9 +28,11 @@ internal sealed class RecordingEditor : EditorForm
     internal RecordingOptions? Result { get; private set; }
     internal bool AutoEnabled => _autoEnabled?.Checked == true;
     private readonly CheckBox? _autoEnabled;
+    private readonly CheckedListBox? _screens;
 
     internal RecordingEditor(string connection, bool remoteReady, string? ffmpeg, string? encoderIssue,
-        string[] microphones, string? microphoneIssue, bool configureAuto = false, RecordingPreference? saved = null)
+        string[] microphones, string? microphoneIssue, bool configureAuto = false, RecordingPreference? saved = null,
+        IReadOnlyList<Rectangle>? monitors = null)
         : base(configureAuto ? "自動録画の設定" : "録画設定", configureAuto ? "適用" : "録画開始", width: 650)
     {
         _ffmpeg = ffmpeg;
@@ -59,7 +61,15 @@ internal sealed class RecordingEditor : EditorForm
             if (saved.Microphone is not null) _microphone.SelectedItem = saved.Microphone;
             _remote.Checked = saved.RemoteAudio;
         }
+        _pointer.Checked = saved?.Pointer ?? configureAuto;
         AddField("録画する接続", Ui.Label(connection));
+        if (monitors is { Count: > 1 })
+        {
+            int[]? selected = saved is { ScreenMask: not 0 }
+                ? RecordingPreference.SelectedScreens(saved.ScreenMask, monitors.Count) : null;
+            _screens = MonitorTargetEditor.ScreenChoices(monitors, selected);
+            AddField("録画する画面", _screens);
+        }
         if (configureAuto)
         {
             _autoEnabled = new CheckBox { Text = "接続時に自動で録画を開始する", AutoSize = true, Checked = saved is not null };
@@ -79,7 +89,7 @@ internal sealed class RecordingEditor : EditorForm
         _microphone.SelectedIndexChanged += (_, _) => UpdateChoices();
         _recordMicrophone.CheckedChanged += (_, _) => UpdateChoices();
         _remote.CheckedChanged += (_, _) => UpdateChoices();
-        _format.SelectedIndex = (int)(saved?.Format ?? (ffmpeg is null ? RecordingFormat.Apng : RecordingFormat.Mp4));
+        _format.SelectedIndex = (int)(saved?.Format ?? RecordingFormat.Mp4);
     }
 
     private bool IsMp4 => _format.SelectedIndex == (int)RecordingFormat.Mp4;
@@ -113,9 +123,13 @@ internal sealed class RecordingEditor : EditorForm
             throw new InvalidDataException(_encoderIssue ?? "FFmpegを利用できません。");
         if (IsMp4 && (_recordMicrophone.Checked && _microphone.SelectedItem is null || _remote.Checked && !_remoteReady))
             throw new InvalidDataException("利用できる音源を選ぶか「映像のみで開始」を選んでください。");
+        if (_screens?.CheckedItems.Count == 0)
+            throw new InvalidDataException("録画する画面を1枚以上選んでください。");
+        int mask = _screens is null || _screens.CheckedItems.Count == _screens.Items.Count ? 0 :
+            _screens.CheckedIndices.Cast<int>().Aggregate(0, (value, index) => value | (1 << index));
         string directory = Path.GetFullPath(_directory.Text);
         if (_autoEnabled is null) Directory.CreateDirectory(directory);
         Result = new RecordingOptions(directory, format, IsMp4 ? 30 : (int)_fps.SelectedItem!, _pointer.Checked,
-            IsMp4 && _recordMicrophone.Checked ? (string?)_microphone.SelectedItem : null, IsMp4 && _remote.Checked, _ffmpeg);
+            IsMp4 && _recordMicrophone.Checked ? (string?)_microphone.SelectedItem : null, IsMp4 && _remote.Checked, _ffmpeg, mask);
     }
 }

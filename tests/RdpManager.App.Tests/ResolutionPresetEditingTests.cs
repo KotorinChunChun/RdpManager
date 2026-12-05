@@ -52,7 +52,7 @@ internal static partial class Program
                 form.PerformLayout();
                 Require(list.Height == listHeight - (original.Height - form.Height) && form.Height < original.Height,
                     "The list height did not follow the window height.");
-                foreach (string action in new[] { "補足名を反映", "上へ", "既定サイズを追加", "候補を保存", "キャンセル" })
+                foreach (string action in new[] { "適用", "上へ", "既定サイズを追加", "候補を保存", "キャンセル" })
                     RequireInsideEditor(form, ButtonNamed(form, action));
                 form.Size = original;
                 var restore = ButtonNamed(form, "既定サイズを追加");
@@ -63,6 +63,15 @@ internal static partial class Program
                 RequireInsideEditor(form, preview);
                 var width = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "横幅");
                 var height = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "高さ");
+                var ratio = ControlOf<CheckBox>(form, input => input.Text == "縦横比を固定");
+                var apply = ButtonNamed(form, "適用");
+                var top = ButtonNamed(form, "上へ");
+                var bottom = ButtonNamed(form, "下へ");
+                Require(ReferenceEquals(height.Parent, ratio.Parent) && height.Right <= ratio.Left &&
+                    ReferenceEquals(name.Parent, apply.Parent) && name.Right <= apply.Left &&
+                    top.Width == bottom.Width && top.Top == bottom.Top &&
+                    reference.PointToScreen(Point.Empty).Y > top.PointToScreen(Point.Empty).Y,
+                    "Resolution commands and comparison area did not align in the right column.");
                 list.SelectedItem = firstPreset;
                 Require(width.Value == 800 && height.Value == 600 && name.Text == "SVGA",
                     "A selected preset did not populate all editing fields.");
@@ -94,7 +103,7 @@ internal static partial class Program
                 name.Text = "キャンセルする補足名";
                 Require(list.GetItemText(portrait)?.Contains("FHD", StringComparison.Ordinal) == true,
                     "A draft name replaced a stored caption before it was applied.");
-                ButtonNamed(form, "補足名を反映").PerformClick();
+                ButtonNamed(form, "適用").PerformClick();
                 Require(list.GetItemText(portrait)?.Contains(name.Text, StringComparison.Ordinal) == true,
                     "Applying a name did not update its row.");
                 Require(list.Items.Contains(builtIn) && list.Items.Contains(legacy) && !restore.Enabled,
@@ -134,15 +143,15 @@ internal static partial class Program
                 Require(preview.AccessibleDescription?.Contains("1234 × 900", StringComparison.Ordinal) == true,
                     "The comparison did not update for the draft dimensions.");
                 ButtonNamed(form, "候補を保存").PerformClick();
-                Require(form.Visible && Children(form).OfType<Label>().Any(label => label.Text.Contains("「追加」", StringComparison.Ordinal)),
+                Require(form.Visible && Children(form).OfType<Label>().Any(label => label.Text.Contains("「適用」", StringComparison.Ordinal)),
                     "Saving did not identify an unapplied draft resolution.");
                 int existingCount = list.Items.OfType<ResolutionPreset>().Count();
-                ButtonNamed(form, "追加").PerformClick();
+                ButtonNamed(form, "適用").PerformClick();
                 Require(list.Items.OfType<ResolutionPreset>().Count() == existingCount + 1 && Equals(list.SelectedItem, added) &&
                     list.GetItemText(firstPreset)?.Contains("SVGA", StringComparison.Ordinal) == true &&
                     list.GetItemText(added)?.Contains("業務用", StringComparison.Ordinal) == true,
                     "Adding exact dimensions changed the previously selected preset or lost the draft label.");
-                ButtonNamed(form, "補足名を反映").PerformClick();
+                ButtonNamed(form, "適用").PerformClick();
                 Require(list.Items.OfType<ResolutionPreset>().Count() == existingCount + 1,
                     "Applying a supplementary name duplicated the registered size.");
                 Remove(form, builtIn);

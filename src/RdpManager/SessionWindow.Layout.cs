@@ -237,7 +237,7 @@ internal sealed partial class SessionWindow
             dialog.Load += (_, _) => dialog.Location = new Point(area.Left + Math.Max(0, (area.Width - dialog.Width) / 2),
                 area.Top + Math.Max(0, (area.Height - dialog.Height) / 2));
         }
-        if (dialog.ShowDialog(_presentation.FindForm() ?? this) != DialogResult.OK || _closing)
+        if (await SettingsWindow.ShowAsync(_presentation.FindForm() ?? this, dialog) != DialogResult.OK || _closing || IsDisposed)
             return;
         if (dialog.SelectionResult.UsesStandardFullScreen)
         {
@@ -339,8 +339,9 @@ internal sealed partial class SessionWindow
     private void UpdateFullScreenOutputs()
     {
         DesktopMonitor[] assignments = ResolveFullScreenDestinations(DesktopMonitorMap.Read());
-        int selected = _selectedRemoteMonitor >= assignments.Length ? -1 : _selectedRemoteMonitor;
-        var outputs = BuildFullScreenOutputs(assignments, UsesDualMonitor ? selected : -1);
+        int[]? selected = UsesDualMonitor && _selectedRemoteScreens?.All(index => index < assignments.Length) == true
+            ? _selectedRemoteScreens : null;
+        var outputs = BuildFullScreenOutputs(assignments, selected);
         _fullScreenOutputs = outputs;
         Rectangle screen = DesktopMonitorMap.BoundsOf(outputs.Select(output => output.Bounds));
         Bounds = screen;
@@ -355,7 +356,10 @@ internal sealed partial class SessionWindow
     }
 
     internal static FullScreenOutput[] BuildFullScreenOutputs(DesktopMonitor[] assignments, int selected) =>
-        Enumerable.Range(0, assignments.Length).Where(index => selected < 0 || index == selected)
+        BuildFullScreenOutputs(assignments, selected < 0 ? null : [selected]);
+
+    internal static FullScreenOutput[] BuildFullScreenOutputs(DesktopMonitor[] assignments, int[]? selected) =>
+        (selected ?? Enumerable.Range(0, assignments.Length))
             .GroupBy(index => assignments[index].Bounds)
             .Select(group => new FullScreenOutput(group.Key, group.ToArray())).ToArray();
 

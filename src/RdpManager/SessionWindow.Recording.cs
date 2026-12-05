@@ -16,7 +16,7 @@ internal sealed partial class SessionWindow
     private bool _recordingStoppedManually;
     private RecordingPreference? _manualRecordingOptions;
 
-    internal const string OpenLastRecordingLabel = "最後の録画を選択して開く";
+    internal const string OpenLastRecordingLabel = "録画フォルダを開く";
 
     private void ShowRecordingMenu(Control anchor)
     {
@@ -24,15 +24,14 @@ internal sealed partial class SessionWindow
         _recordMenu.Items.Add("録画設定から開始…", null, async (_, _) => await OpenRecordingEditorAsync())
             .Enabled = HasConnection && _dualView is not null && _recording is null && _recordingSave is null && !_openingRecording;
         _recordMenu.Items.Add(new ToolStripSeparator());
-        string[] files = _lastRecordings?.ExistingFiles(ProfileId) ?? [];
         _recordMenu.Items.Add(OpenLastRecordingLabel, null, (_, _) =>
         {
-            try { ExplorerSelection.Open(_lastRecordings?.ExistingFiles(ProfileId) ?? []); }
+            try { ExplorerSelection.OpenRecordingFolder(_lastRecordings, ProfileId); }
             catch (Exception ex) when (RecordingSegment.Expected(ex))
             {
                 ReportError($"録画ファイルを開けません。{ex.Message}");
             }
-        }).Enabled = files.Length > 0;
+        }).Enabled = _lastRecordings?.ExistingFolder(ProfileId) is not null;
         _recordMenu.Show(anchor, new Point(0, anchor.Height));
     }
 
@@ -66,7 +65,7 @@ internal sealed partial class SessionWindow
             }
             if (!_closing && !IsDisposed && HasConnection && _dualView == view && !_recordingStoppedManually)
                 StartRecording(new RecordingOptions(options.Directory, options.Format, options.Fps, options.Pointer,
-                    options.Microphone, options.RemoteAudio, ffmpeg));
+                    options.Microphone, options.RemoteAudio, ffmpeg, options.ScreenMask));
         }
         catch (Exception ex) when (RecordingSegment.Expected(ex))
         {
@@ -101,7 +100,11 @@ internal sealed partial class SessionWindow
 
     private void RecordingCompleted(SavedRecording recording)
     {
-        try { _lastRecordings?.Save(ProfileId, recording.Part, recording.Files.Select(file => file.Path).ToArray()); }
+        try
+        {
+            _lastRecordings?.Save(ProfileId, recording.Part, recording.Files.Select(file => file.Path).ToArray(),
+                recording.Started, recording.RecordingId);
+        }
         finally
         {
             Control dispatcher = _noticeHost ?? this;
@@ -143,26 +146,7 @@ internal sealed partial class SessionWindow
             await StopRecordingAsync();
             return;
         }
-        if (!HasConnection || _openingRecording || _recordingSave is not null) return;
-        var options = _manualRecordingOptions ?? _profile.AutoRecording ??
-            new RecordingPreference(RecordingEditor.DefaultDirectory, RecordingFormat.Apng, 5, false);
-        if (_dualView is not { HasRecordingFrame: true } view)
-        {
-            ReportError("この接続方式からは元解像度の画素を取得できません。「画面構成・表示先」でアプリ内の複数画面か「1画面で録画対応の接続を使う」を選んでください。");
-            return;
-        }
-        try
-        {
-            if (options.RemoteAudio && !view.CanRecordRemoteAudio)
-                throw new InvalidOperationException("このRDP接続で録画用の再生音チャンネルを確認できません。");
-            string? ffmpeg = options.Format == RecordingFormat.Mp4 ? FfmpegRecording.Find() : null;
-            StartRecording(new RecordingOptions(options.Directory, options.Format, options.Fps, options.Pointer,
-                options.Microphone, options.RemoteAudio, ffmpeg));
-        }
-        catch (Exception ex) when (RecordingSegment.Expected(ex))
-        {
-            ReportError($"録画を開始できません。{ex.Message}");
-        }
+        await OpenRecordingEditorAsync();
     }
 
     private async Task OpenRecordingEditorAsync()
@@ -188,8 +172,8 @@ internal sealed partial class SessionWindow
             }
             if (_closing || !HasConnection || _dualView != view || IsDisposed) return;
             using var editor = new RecordingEditor(ProfileName, view.CanRecordRemoteAudio, ffmpeg, encoderIssue, microphones, microphoneIssue,
-                saved: _manualRecordingOptions ?? _profile.AutoRecording);
-            if (editor.ShowDialog(_presentation.FindForm() ?? this) != DialogResult.OK || editor.Result is not { } options ||
+                saved: _manualRecordingOptions, monitors: view.MonitorLayout.Monitors);
+            if (await SettingsWindow.ShowAsync(_presentation.FindForm() ?? this, editor) != DialogResult.OK || editor.Result is not { } options ||
                 _closing || !HasConnection || _dualView != view)
                 return;
             _manualRecordingOptions = options.ToPreference();
@@ -205,11 +189,14 @@ internal sealed partial class SessionWindow
 
     internal string StartRecording(RecordingOptions options)
     {
-        if (_recording is not null || !HasConnection || _dualView is not { HasRecordingFrame: true })
+        if (_recording is not null || !HasConnection || _dualView is not { HasRecordingFrame: true } view)
             throw new InvalidOperationException("この接続から録画を開始できません。");
+        var screens = RecordingPreference.SelectedScreens(options.ScreenMask, view.MonitorLayout.Monitors.Length);
+        if (screens.Length == 0 || (options.ScreenMask >> view.MonitorLayout.Monitors.Length) != 0)
+            throw new InvalidOperationException("指定された録画対象の画面が見つかりません。");
         var recording = new RecordingSession(options, RecordingCompleted,
             () => _presentation.Visible && _presentation.FindForm() is { WindowState: not FormWindowState.Minimized }
-                ? CaptureWorkingArea() : Rectangle.Empty, CaptureWorkingArea());
+                ? CaptureWorkingArea() : Rectangle.Empty, CaptureWorkingArea(), _profile, screens);
         _recording = recording;
         _recordingTimer.Start();
         CaptureRecordingTick();

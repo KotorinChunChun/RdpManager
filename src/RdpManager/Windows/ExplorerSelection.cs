@@ -1,9 +1,22 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using RdpManager.Core;
 
 namespace RdpManager.Windows;
 
 internal static class ExplorerSelection
 {
+    internal static void OpenRecordingFolder(LastRecordingStore? store, Guid profile)
+    {
+        string[] files = store?.ExistingFiles(profile) ?? [];
+        if (files.Length != 0)
+            Open(files);
+        else if (store?.ExistingFolder(profile) is string folder)
+            OpenPath(folder);
+    }
+
+    internal static void OpenPath(string path) => Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
+
     internal static void Open(string[] files)
     {
         if (files.Length == 0) return;

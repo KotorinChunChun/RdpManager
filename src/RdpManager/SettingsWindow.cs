@@ -2,6 +2,15 @@ namespace RdpManager;
 
 internal static class SettingsWindow
 {
+    internal static Task<DialogResult> ShowAsync(Form parent, Form window)
+    {
+        var closed = new TaskCompletionSource<DialogResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        window.FormClosed += (_, e) => closed.TrySetResult(parent.Disposing || parent.IsDisposed ||
+            e.CloseReason == CloseReason.FormOwnerClosing ? DialogResult.Cancel : window.DialogResult);
+        Show(parent, window, _ => { });
+        return closed.Task;
+    }
+
     internal static void Show(Form parent, Form window, Action<DialogResult> completed)
     {
         bool enabled = parent.Enabled;
