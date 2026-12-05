@@ -27,8 +27,19 @@ internal sealed class RemoteOutputField
         _status.Text = load is null ? "接続後に選択できます。" : "";
         var layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize);
         layout.AutoSize = true;
-        _devices.Margin = new Padding(0, 4, 5, 0);
-        layout.Controls.Add(Ui.Row(_devices, _refresh), 0, 0);
+        _devices.Margin = new Padding(0, 0, 5, 0);
+        var deviceRow = Ui.Row(_devices, _refresh);
+        deviceRow.Padding = new Padding(0, 4, 0, 2);
+        void FitDeviceRow()
+        {
+            int buttonHeight = _refresh.Visible ? _refresh.PreferredSize.Height : 0;
+            deviceRow.MinimumSize = new Size(0, Math.Max(_devices.PreferredHeight, buttonHeight) + deviceRow.Padding.Vertical);
+        }
+        _devices.FontChanged += (_, _) => FitDeviceRow();
+        _refresh.VisibleChanged += (_, _) => FitDeviceRow();
+        deviceRow.DpiChangedAfterParent += (_, _) => FitDeviceRow();
+        FitDeviceRow();
+        layout.Controls.Add(deviceRow, 0, 0);
         layout.Controls.Add(_status, 0, 1);
         Control = layout;
         Populate(selected, null);

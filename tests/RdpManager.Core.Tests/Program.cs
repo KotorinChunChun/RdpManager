@@ -13,15 +13,19 @@ try
             var store = new ProfileStore(Path.Combine(testDirectory.FullName, "new", "profiles.json"));
             Equal(0, store.Load().Count);
         }),
-        ("Group defaults are opt-in and nearest group wins without changing stored choices", () =>
+        ("New group names match exactly and migrated nested groups retain inherited defaults", () =>
         {
             var group = new GroupConnectionDefaults(SessionOptions.Default with { Width = 1024, Height = 768 },
                 true, ClipboardMode.ManualText);
             var settings = new GlobalPreferences { GroupDefaults = new() { ["Lab"] = group } };
             var store = new GlobalPreferenceStore(Path.Combine(testDirectory.FullName, "group-defaults.json"));
-            store.Save(settings);
             var saved = Entry("Fixture", 1) with { Group = "lab/West", Clipboard = ClipboardMode.Off };
-            var defaults = store.Load().DefaultsFor(saved.Group)!;
+            store.Save(settings.CaptureLegacyGroups([saved.Group]));
+            var loaded = store.Load();
+            Equal(null, loaded.DefaultsFor("lab/East"));
+            Equal(group, loaded.DefaultsFor("LAB"));
+            Equal(group, (loaded with { GroupDefaults = new() { ["QA/Remote"] = group } }).DefaultsFor("qa/remote"));
+            var defaults = loaded.DefaultsFor(saved.Group)!;
             Equal((saved, false), defaults.Apply(saved));
             var inheriting = saved with { InheritFromGroup = InheritedSettings.Resolution | InheritedSettings.Clipboard };
             var effective = defaults.Apply(inheriting);

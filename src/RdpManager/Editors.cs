@@ -77,6 +77,37 @@ internal abstract class EditorForm : Form
         };
     }
 
+    protected void UseScrollableFields(Rectangle? testArea = null)
+    {
+        AutoSize = false;
+        StartPosition = FormStartPosition.Manual;
+        _layout.AutoSize = false;
+        _layout.Dock = DockStyle.Fill;
+        _layout.RowStyles[0] = new RowStyle(SizeType.Percent, 100);
+        _fields.Dock = DockStyle.Top;
+        _fields.ColumnStyles[1] = new ColumnStyle(SizeType.Percent, 100);
+        _layout.Controls.Remove(_fields);
+        var viewport = new Panel { AutoScroll = true, Dock = DockStyle.Fill, Margin = Padding.Empty,
+            AccessibleName = "設定項目" };
+        viewport.Controls.Add(_fields);
+        _layout.Controls.Add(viewport, 0, 0);
+        Load += (_, _) =>
+        {
+            Rectangle area = testArea ?? Screen.FromControl(Owner ?? this).WorkingArea;
+            Rectangle anchor = Owner?.Bounds ?? area;
+            MinimumSize = new Size(Math.Min(MinimumSize.Width, area.Width), 0);
+            int width = Math.Min(Width, area.Width);
+            int innerWidth = Math.Max(1, width - (Width - ClientSize.Width) - _layout.Padding.Horizontal -
+                SystemInformation.VerticalScrollBarWidth);
+            int content = _fields.GetPreferredSize(new Size(innerWidth, 0)).Height;
+            int footer = _layout.GetControlFromPosition(0, 2)!.PreferredSize.Height + _error.PreferredSize.Height;
+            int height = Math.Min(SizeFromClientSize(new Size(innerWidth, content + footer + _layout.Padding.Vertical)).Height,
+                area.Height);
+            Bounds = new Rectangle(Math.Clamp(anchor.Left + (anchor.Width - width) / 2, area.Left, area.Right - width),
+                Math.Clamp(anchor.Top + (anchor.Height - height) / 2, area.Top, area.Bottom - height), width, height);
+        };
+    }
+
     protected void AddField(string caption, Control input)
     {
         int row = _fields.RowCount++;
@@ -141,7 +172,7 @@ internal sealed class ProfileEditor : EditorForm
 
     internal ProfileEditor(Profile profile, bool lockTarget = false, Func<Profile, string?>? save = null, bool isNew = false,
         string? importSource = null, ClipboardMode globalClipboard = ClipboardMode.AutomaticAll,
-        ResolutionPresetStore? resolutions = null, RdpPasswordStore? passwords = null)
+        ResolutionPresetStore? resolutions = null, RdpPasswordStore? passwords = null, Rectangle? workArea = null)
         : base(importSource is null ? "接続先の設定" : "RDP取込：接続設定の確認")
     {
         Result = profile;
@@ -158,7 +189,7 @@ internal sealed class ProfileEditor : EditorForm
             _name.PlaceholderText = "空欄ならPC名またはIPv4の末尾";
         _host = new TextBox { Text = profile.Host };
         _user = new TextBox { Text = profile.UserName };
-        _group = new TextBox { Text = profile.Group, PlaceholderText = "例　管理部/検証用" };
+        _group = new TextBox { Text = profile.Group, PlaceholderText = "例　検証用" };
         _tags = new TextBox { Text = profile.Tags };
         _favorite = new CheckBox { Text = "お気に入り", Checked = profile.Favorite, AutoSize = true };
         _port = Number(profile.Port, 1, 65535);
@@ -186,6 +217,23 @@ internal sealed class ProfileEditor : EditorForm
         AddField("グループ", _group);
         AddField("タグ", _tags);
         AddField("解像度", _options.SizeInput);
+        var resolutionSummary = new Label { AutoSize = true, MaximumSize = new Size(420, 0),
+            AccessibleName = "画面別の解像度" };
+        AddField("解像度", resolutionSummary);
+        AddField("", _options.AspectLock);
+        ComboBox? picker = resolutions is null ? null : _options.CreatePresetPicker(resolutions);
+        if (picker is not null)
+            AddField("解像度の候補", picker);
+        void RefreshResolutionFields()
+        {
+            string? summary = FullScreenDestinationEditor.DescribeResolutions(Result.Monitors, _options.Read());
+            resolutionSummary.Text = summary ?? "";
+            SetFieldVisible(resolutionSummary, summary is not null);
+            SetFieldVisible(_options.SizeInput, summary is null);
+            SetFieldVisible(_options.AspectLock, summary is null);
+            if (picker is not null)
+                SetFieldVisible(picker, summary is null);
+        }
         var monitors = Ui.Button(FullScreenDestinationEditor.Describe(profile.Monitors));
         monitors.AccessibleName = "画面構成・表示先";
         monitors.Click += (_, _) =>
@@ -198,12 +246,11 @@ internal sealed class ProfileEditor : EditorForm
                 if (editor.LayoutResult is { } layout)
                     _options.SetResolution(editor.SelectedResolution, layout.RatioLocks[0]);
                 monitors.Text = FullScreenDestinationEditor.Describe(Result.Monitors);
+                RefreshResolutionFields();
                 _refreshPasswordStatus?.Invoke();
             }
         };
-        AddField("", _options.AspectLock);
-        if (resolutions is not null)
-            AddField("解像度の候補", _options.CreatePresetPicker(resolutions));
+        RefreshResolutionFields();
         AddField("使用するモニター", monitors);
         AddField("表示", Ui.Row(_shrink, _enlarge));
         AddField("マイク", _options.Input);
@@ -252,6 +299,7 @@ internal sealed class ProfileEditor : EditorForm
             _reconnect = new CheckBox { Text = "元の標準RDPを閉じ、保存した設定で再接続する", Checked = true, AutoSize = true };
             AddField("保存後の操作", _reconnect);
         }
+        UseScrollableFields(workArea);
     }
 
     private Action? _refreshPasswordStatus;

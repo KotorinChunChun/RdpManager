@@ -13,6 +13,16 @@ public sealed record GlobalPreferences(ClipboardMode Clipboard = ClipboardMode.A
     public Dictionary<string, GroupConnectionDefaults>? GroupDefaults { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? LegacyNestedGroups { get; init; }
+
+    public GlobalPreferences CaptureLegacyGroups(IEnumerable<string> existingGroups) =>
+        LegacyNestedGroups is not null ? this : this with
+        {
+            LegacyNestedGroups = existingGroups.Concat(GroupDefaults?.Keys.AsEnumerable() ?? [])
+                .Where(group => group.Contains('/')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
+        };
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FullScreenSourceName { get; init; }
 
     public bool ShowCatalogAccounts { get; init; }
@@ -21,12 +31,13 @@ public sealed record GlobalPreferences(ClipboardMode Clipboard = ClipboardMode.A
     {
         if (GroupDefaults is null)
             return null;
+        bool legacy = LegacyNestedGroups?.Contains(group, StringComparer.OrdinalIgnoreCase) == true;
         while (group.Length > 0)
         {
             var match = GroupDefaults.FirstOrDefault(pair => pair.Key.Equals(group, StringComparison.OrdinalIgnoreCase)).Value;
             if (match is not null)
                 return match;
-            int parent = group.LastIndexOf('/');
+            int parent = legacy ? group.LastIndexOf('/') : -1;
             if (parent < 0)
                 break;
             group = group[..parent];

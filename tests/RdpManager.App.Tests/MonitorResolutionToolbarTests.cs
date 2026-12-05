@@ -181,9 +181,11 @@ internal static partial class Program
             sizes.SelectedItem = resolution;
             typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", flags)!.Invoke(sizes, [EventArgs.Empty]);
             ButtonNamed(local, "モニター 3").PerformClick();
-            Require(fourth.Text.Contains(resolution.ToString(), StringComparison.Ordinal) &&
+            var details = ControlOf<Label>(form, label => label.AccessibleName == "選択中の画面と表示先");
+            Require(details.Text.Contains(resolution.ToString(), StringComparison.Ordinal) &&
+                details.Text.Contains("モニター 3", StringComparison.Ordinal) &&
                 ButtonNamed(local, "モニター 3").Text.Contains("画面 4", StringComparison.Ordinal),
-                "The draft resolution and local destination did not update the diagrams.");
+                "The draft resolution and local destination did not update the diagram and its details.");
             ((Button)form.AcceptButton!).PerformClick();
         });
         var result = editor.LayoutResult ?? throw new InvalidOperationException("The editor did not return a remote layout.");

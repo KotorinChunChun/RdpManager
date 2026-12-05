@@ -118,7 +118,15 @@ internal sealed partial class MainForm
         SeparateMenuItems(menu);
         menu.Items.Add("操作する", null, (_, _) => ActivateSession(window));
         menu.Items.Add("設定", null, (_, _) => { ActivateSession(window); window.EditSettings(); });
-        if (!window.IsAutomaticReconnectPending)
+        if (window.IsAwaitingCredentials)
+        {
+            menu.Items.Add(SessionWindow.CredentialRetryCommand, null, (_, _) =>
+            {
+                ActivateSession(window);
+                window.ReconnectFromMenu();
+            });
+        }
+        else if (!window.IsAutomaticReconnectPending)
         {
             menu.Items.Add("再接続", null, async (_, _) =>
             {
@@ -212,7 +220,8 @@ internal sealed partial class MainForm
             menu.Items.Add("メインウィンドウに格納", null, (_, _) => window.HidePresentation());
         if (transientTile is not null)
             menu.Items.Add("一覧から分離", null, (_, _) => Detach(transientTile));
-        menu.Items.Add(window.IsAutomaticReconnectPending ? SessionWindow.StopReconnectCommand : "切断",
+        menu.Items.Add(window.IsAwaitingCredentials ? "中止" :
+            window.IsAutomaticReconnectPending ? SessionWindow.StopReconnectCommand : "切断",
             null, (_, _) => window.RequestDisconnect(menu.SourceControl?.FindForm() ?? this));
     }
 

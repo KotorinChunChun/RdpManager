@@ -14,7 +14,9 @@ internal sealed partial class SessionWindow
 
     internal void ReconnectFromMenu()
     {
-        if (_settings.Enabled)
+        if (IsAwaitingCredentials)
+            Start(_request);
+        else if (_settings.Enabled)
             Reconnect(_request with { Options = CurrentOptions, SaveDefault = false, MatchWindow = false });
     }
 
@@ -22,7 +24,7 @@ internal sealed partial class SessionWindow
     {
         if (_closing || IsDisposed)
             return;
-        if (IsAutomaticReconnectPending ||
+        if (IsAwaitingCredentials || IsAutomaticReconnectPending ||
             NoticeDialog.ConfirmDisconnect(owner ?? _presentation.FindForm() ?? this, ProfileName) &&
             !_closing && !IsDisposed)
             DisconnectAndClose();
@@ -38,7 +40,7 @@ internal sealed partial class SessionWindow
 
     private void Start(SettingsRequest request, bool automatic = false, DualConnection? prepared = null)
     {
-        if (_closing)
+        if (_closing || automatic && _credentialRecovery)
             return;
         _initialStarted = true;
         _networkRetryTimer.Stop();
@@ -54,6 +56,14 @@ internal sealed partial class SessionWindow
             else
                 _retryAttempt = 0;
             return;
+        }
+        byte[]? enteredPassword = null;
+        if (!useEmbedded && _credentialRecovery)
+        {
+            using var dialog = new DualMonitorPasswordDialog(_profile, allowSaving: false);
+            if (dialog.ShowDialog(_presentation.FindForm() ?? this) != DialogResult.OK)
+                return;
+            enteredPassword = dialog.PasswordBytes;
         }
         if (!automatic)
         {
@@ -112,18 +122,25 @@ internal sealed partial class SessionWindow
             _surface.Controls.Add(view);
             LayoutDesktop();
             bool smart = ShouldFitDesktop;
-            view.Connect(_profile, request.Options, smart, request.Options.ShortcutsToRemote, PreferredClipboardMode);
+            view.ConnectWithPassword(_profile, request.Options, smart, request.Options.ShortcutsToRemote, PreferredClipboardMode, enteredPassword);
             _smartSizingApplied = smart;
             LayoutDesktop();
         }
         catch (Exception ex) when (Expected(ex))
         {
             ReleaseView();
-            if (IsRestarting)
+            if (_credentialRecovery)
+                WaitForCredentials(ex.Message);
+            else if (IsRestarting)
                 SetStatus("再起動中", $"再接続に失敗しました。{ex.Message}");
             else
                 SetStatus("接続できません", ex.Message);
             _recordHistory?.Invoke("接続失敗", $"RDPの開始に失敗（0x{ex.HResult:X8}）");
+        }
+        finally
+        {
+            if (enteredPassword is not null)
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(enteredPassword);
         }
     }
 
@@ -132,8 +149,10 @@ internal sealed partial class SessionWindow
         if (_closing || HasConnection)
             return;
         HasConnection = true;
+        bool recovered = _credentialRecovery;
+        _credentialRecovery = false;
         _retryAttempt = 0;
-        if (IsRestarting)
+        if (IsRestarting || recovered)
         {
             _restartDeadline = 0;
             _networkRetryTimer.Stop();
@@ -227,6 +246,11 @@ internal sealed partial class SessionWindow
             return;
         }
         string detail = info.IsUserDisconnect ? info.Detail : _fatalError ?? info.Detail;
+        if (_credentialRecovery && info.IsUserDisconnect)
+        {
+            WaitForCredentials("再接続を中止しました。");
+            return;
+        }
         if (info.IsUserDisconnect)
         {
             _recordHistory?.Invoke("切断", detail);
@@ -237,6 +261,11 @@ internal sealed partial class SessionWindow
             return;
         }
         _recordHistory?.Invoke(info.IsServerReboot ? "接続先の再起動" : wasConnected ? "接続中断" : "接続失敗", detail);
+        if (_credentialRecovery || IsRestarting && info.AuthenticationRejected)
+        {
+            WaitForCredentials(detail);
+            return;
+        }
         if (info.IsServerReboot && !IsRestarting)
         {
             _restartDeadline = Environment.TickCount64 + RestartWaitMilliseconds;
@@ -270,6 +299,20 @@ internal sealed partial class SessionWindow
         SetStatus("切断済み", detail);
     }
 
+    private void WaitForCredentials(string detail)
+    {
+        _credentialRecovery = true;
+        _promptForPassword = true;
+        _restartDeadline = 0;
+        _retryAt = long.MaxValue;
+        _retryAttempt = 0;
+        _networkRetryTimer.Stop();
+        ReleaseView();
+        if (_fullScreen)
+            LeaveFullScreen();
+        SetStatus(CredentialRequired, $"ユーザー名　{_profile.UserName}\n{detail}");
+    }
+
     private void WaitForReconnect(bool canRetry)
     {
         ReleaseView();
@@ -286,6 +329,11 @@ internal sealed partial class SessionWindow
 
     private void TickNetworkRetry()
     {
+        if (_credentialRecovery)
+        {
+            _networkRetryTimer.Stop();
+            return;
+        }
         long now = Environment.TickCount64;
         if (IsRestarting && !_closing)
         {

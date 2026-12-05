@@ -67,8 +67,16 @@ public sealed class RdpView : AxHost
     public void Connect(Profile profile, SessionOptions options, bool scaleToFit = true, bool shortcutsToRemote = true,
         ClipboardMode clipboardMode = ClipboardMode.Off)
     {
-        dynamic client = Configure(profile, options, scaleToFit, shortcutsToRemote, clipboardMode);
-        client.Connect();
+        ConnectWithPassword(profile, options, scaleToFit, shortcutsToRemote, clipboardMode, null);
+    }
+
+    internal void ConnectWithPassword(Profile profile, SessionOptions options, bool scaleToFit, bool shortcutsToRemote,
+        ClipboardMode clipboardMode, byte[]? password)
+    {
+        object client = Configure(profile, options, scaleToFit, shortcutsToRemote, clipboardMode);
+        if (password is not null)
+            ((IRdpClientNonScriptable)client).SetClearTextPassword(System.Text.Encoding.UTF8.GetString(password));
+        ((dynamic)client).Connect();
     }
 
     internal void SetSmartSizing(bool scaleToFit)
@@ -471,8 +479,11 @@ public sealed class RdpView : AxHost
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IRdpClientNonScriptable
     {
-        // Ten IMsTscNonScriptable methods, followed by NotifyRedirectDeviceChange.
-        void _VtblGap1_11();
+        // The password setter is the first IMsTscNonScriptable method.
+        void SetClearTextPassword([MarshalAs(UnmanagedType.BStr)] string password);
+
+        // The remaining nine IMsTscNonScriptable methods and NotifyRedirectDeviceChange.
+        void _VtblGap1_10();
 
         void SendKeys(int keyCount,
             [In, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] short[] keyUp,

@@ -98,7 +98,12 @@ internal sealed partial class SessionWindow : Form
     internal Guid ProfileId => _profile.Id;
     internal string ProfileName => _profile.Name;
     internal bool IsRestarting => _restartDeadline != 0;
-    internal string TabCaption => IsRestarting ? $"{ProfileName}（再起動中…）" : Status switch
+    private bool _credentialRecovery;
+    private readonly Control _credentialBar;
+    internal const string CredentialRetryCommand = "資格情報を入力して再接続";
+    private const string CredentialRequired = "資格情報の確認が必要";
+    internal bool IsAwaitingCredentials => _credentialRecovery && Status == CredentialRequired;
+    internal string TabCaption => IsAwaitingCredentials ? $"{ProfileName}（資格情報待ち）" : IsRestarting ? $"{ProfileName}（再起動中…）" : Status switch
     {
         "自動再接続待ち" => $"{ProfileName}（再接続待ち…）",
         "自動再接続中" => $"{ProfileName}（再接続中…）",
@@ -264,10 +269,14 @@ internal sealed partial class SessionWindow : Form
         _toolbar.SetAvailable(hideHost is not null, _dockGrip);
         UpdateRemoteMonitorCommands();
         _detail.Margin = new Padding(10, 2, 10, 6);
-        _layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent);
+        _credentialBar = Ui.Row(Ui.Button(CredentialRetryCommand, (_, _) => ReconnectFromMenu(), primary: true),
+            Ui.Button("中止", (_, _) => RequestDisconnect()));
+        _credentialBar.Padding = new Padding(10, 0, 0, 6);
+        _layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent);
         _layout.Controls.Add(_toolbar, 0, 0);
         _layout.Controls.Add(_detail, 0, 1);
-        _layout.Controls.Add(_surface, 0, 2);
+        _layout.Controls.Add(_credentialBar, 0, 2);
+        _layout.Controls.Add(_surface, 0, 3);
         _presentation.Controls.Add(_layout);
         _fullScreenBar = new FullScreenBar(_presentation, _toolbar, _profile.Name, ToggleFullScreen,
             () => _takingScreenshot || _resolution.Input.DroppedDown || _monitorResolutions.Any(field => field.Input.DroppedDown) ||
@@ -349,8 +358,9 @@ internal sealed partial class SessionWindow : Form
             ReportError(detail is null ? "" : $"{status}　{detail}");
         bool busy = status is "接続処理中" or "再接続の準備中" or "解像度を変更中" or "再生機器を切り替え中"
             or "自動再接続待ち" or "自動再接続中" or "再起動中";
-        _settings.Enabled = !busy;
-        _fullScreenDestinationButton.Enabled = !busy;
+        _credentialBar.Visible = IsAwaitingCredentials;
+        _settings.Enabled = !busy && !IsAwaitingCredentials;
+        _fullScreenDestinationButton.Enabled = !busy && !IsAwaitingCredentials;
         _disconnectButton.SetCommand(IsAutomaticReconnectPending ? StopReconnectCommand : "切断",
             IsAutomaticReconnectPending ? ToolbarIcon.StopReconnect : ToolbarIcon.Disconnect, _hint);
         UpdateWindowTools();
@@ -367,7 +377,7 @@ internal sealed partial class SessionWindow : Form
         _keyButton.Enabled = HasConnection && !busy && !UsesDualMonitor;
         if (!_keyButton.Enabled)
             _keyMenu.Close();
-        bool canRetry = !HasConnection && !busy;
+        bool canRetry = !HasConnection && !busy && !IsAwaitingCredentials;
         _toolbar.SetAvailable(canRetry, _retry);
         _toolbar.SetAvailable(canRetry && _backup is not null && _backup != _request.Options, _rollback);
         ScheduleAutomaticResize();

@@ -80,7 +80,10 @@ internal sealed partial class MainForm
             ApplyRestoredCatalog(_store.Load());
         if (selected.Contains("application-settings.json"))
         {
-            var restored = _globalStore.Load();
+            var loaded = _globalStore.Load();
+            var restored = loaded.CaptureLegacyGroups(_profiles.Select(profile => profile.Group));
+            if (restored != loaded)
+                _globalStore.Save(restored);
             ApplyGlobalSettings(restored);
             root.ReloadRestoredSettings(restored);
         }

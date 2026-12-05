@@ -214,6 +214,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
             _confirmReconnect.Checked, _newConnectionOptions, rgb)
         {
             GroupDefaults = Settings.GroupDefaults,
+            LegacyNestedGroups = Settings.LegacyNestedGroups,
             ShowCatalogAccounts = _showAccounts.Checked,
             FullScreenSourceName = _useMachineName ? null : _sourceName.Text.Trim()
         };

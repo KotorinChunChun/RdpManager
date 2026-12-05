@@ -219,12 +219,16 @@ internal sealed class DualMonitorView : Control
                     case (byte)'N':
                         return new(516, 0, "接続先とのネットワーク接続を確立できません。");
                     case (byte)'L':
-                        return new(2055, 0, "リモートのWindowsが指定したモニター構成を受け付けませんでした。");
+                        return new(0, 0, "リモートのWindowsが指定したモニター構成を受け付けませんでした。");
+                    case (byte)'R':
+                        return new(3, 0x1a, null);
+                    case (byte)'Q':
+                        return new(2055, 0, "資格情報が拒否されました。", LogonUnconfirmed: true);
                     case (byte)'E':
                         return _hasFrame ? new(772, 0, "複数画面の接続が中断されました。") :
-                            new(2055, 0, "Windowsへのログオンを確認できません。アカウント、パスワード、接続先を確認してください。", LogonUnconfirmed: true);
+                            new(0, 0, "Windowsへのログオンを確認できませんでした。");
                     default:
-                        return new(2055, 0, "複数画面の接続で未対応の応答を受信しました。");
+                        return new(0, 0, "複数画面の接続で未対応の応答を受信しました。");
                 }
             }
         }
@@ -472,12 +476,16 @@ internal sealed class DualMonitorPasswordDialog : EditorForm
     internal byte[] PasswordBytes { get; private set; } = [];
     internal bool SavePassword => _savePassword.Checked;
 
-    internal DualMonitorPasswordDialog(Profile profile, string? notice = null) : base("複数画面接続の資格情報", "接続")
+    internal DualMonitorPasswordDialog(Profile profile, string? notice = null, bool allowSaving = true)
+        : base(allowSaving ? "複数画面接続の資格情報" : "再接続の資格情報", "接続")
     {
         AddField("接続先", Ui.Label(profile.Name));
         AddField("ユーザー名", Ui.Label(profile.UserName));
         AddField("パスワード", _password);
-        AddField("", _savePassword);
+        if (allowSaving)
+            AddField("", _savePassword);
+        else
+            Disposed += (_, _) => _savePassword.Dispose();
         if (notice is not null)
             ShowError(notice);
         Shown += (_, _) => _password.Focus();

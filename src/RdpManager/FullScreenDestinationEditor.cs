@@ -22,6 +22,8 @@ internal sealed class FullScreenDestinationEditor : EditorForm
     private readonly CheckBox _custom = new() { Text = "カスタム", AutoSize = true };
     private readonly CheckBox _recordingConnection = new() { Text = "1画面で録画対応の接続を使う", AutoSize = true };
     private readonly Label _localCount = Ui.Label("");
+    private readonly Label _selectedDetails = new() { AutoSize = true, MaximumSize = new Size(540, 0),
+        AccessibleName = "選択中の画面と表示先" };
     private readonly Label _configurationNotice = Ui.Label("");
     private readonly Control _countRow;
     private readonly Control _resolutionRow;
@@ -140,6 +142,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         AddField("リモート画面の枚数", _countRow);
         AddField("", _recordingConnection);
         AddField("リモート画面の配置", _remoteMap);
+        AddField("選択中の画面", _selectedDetails);
         AddField("選択画面の解像度", _resolutionRow);
         AddField("幅 × 高さ", _dimensionsRow);
         AddField("標準RDPの表示先", _standardScope);
@@ -168,6 +171,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         SetFieldVisible(_countRow, !UsesStandard);
         SetFieldVisible(_recordingConnection, !UsesStandard && _sizes.Count == 1);
         SetFieldVisible(_remoteMap, !UsesStandard);
+        SetFieldVisible(_selectedDetails, !UsesStandard);
         SetFieldVisible(_resolutionRow, !UsesStandard);
         SetFieldVisible(_dimensionsRow, !UsesStandard && _custom.Checked);
         SetFieldVisible(_standardScope, UsesStandard);
@@ -240,6 +244,16 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             placement[index] = display ?? fallback;
         }
         return (monitors, placement, layout, notice);
+    }
+
+    internal static string? DescribeResolutions(MonitorSelection selection, SessionOptions options)
+    {
+        if (selection.Mode != MonitorMode.EmbeddedDual)
+            return null;
+        var draft = PrepareDraft(selection, options, DesktopMonitorMap.Read());
+        return draft.Layout is { Monitors.Length: > 1 } layout
+            ? string.Join("　", layout.Resolutions.Select((size, index) => $"画面 {index + 1}　{size}"))
+            : null;
     }
 
     internal static string Describe(MonitorSelection selection)
@@ -429,7 +443,15 @@ internal sealed class FullScreenDestinationEditor : EditorForm
     {
         Rectangle[] sourceRectangles = DesktopMonitorMap.DiagramBounds(_geometry, _remoteMap.ClientSize);
         for (int index = 0; index < Math.Min(sourceRectangles.Length, _remoteTiles.Count); index++)
-            _remoteTiles[index].Bounds = sourceRectangles[index];
+        {
+            var tile = _remoteTiles[index];
+            tile.Bounds = sourceRectangles[index];
+            string full = $"画面 {index + 1}\n{_sizes[index]}";
+            Size needed = TextRenderer.MeasureText(full, tile.Font);
+            int padding = LogicalToDeviceUnits(5);
+            tile.Text = tile.Width >= needed.Width + padding && tile.Height >= needed.Height + padding
+                ? full : (index + 1).ToString();
+        }
 
         Rectangle[] monitorRectangles = DesktopMonitorMap.DiagramBounds(_monitors, _localMap.ClientSize);
         for (int index = 0; index < monitorRectangles.Length; index++)
@@ -441,7 +463,6 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         for (int index = 0; index < _remoteTiles.Count; index++)
         {
             var tile = _remoteTiles[index];
-            tile.Text = $"画面 {index + 1}\n{_sizes[index]}";
             tile.AccessibleDescription = $"{_sizes[index]}、表示先 {_placement[index].Caption}";
             tile.BackColor = index == _selected ? Ui.Accent : Ui.Sidebar;
         }
@@ -462,6 +483,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             bool highlighted = UsesStandard ? description == "使用" : _placement[_selected] == monitor;
             tile.BackColor = highlighted ? Ui.Accent : Ui.Sidebar;
         }
+        _selectedDetails.Text = $"画面 {_selected + 1}　{_sizes[_selected]}　→ {_placement[_selected].Caption}";
         int used = UsesStandard ? (standardAll ? _monitors.Length : StandardSelection().Length) : _placement.Distinct().Count();
         _localCount.Text = $"{used} 枚";
         _configurationNotice.Text = UsesStandard && !standardAll ? StandardSelectionError() ?? "" : "";

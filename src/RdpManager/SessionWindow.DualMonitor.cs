@@ -31,6 +31,8 @@ internal sealed partial class SessionWindow
         {
             if (HasConnection)
                 ReportError(ex.Message);
+            else if (_credentialRecovery)
+                WaitForCredentials(ex.Message);
             else if (IsRestarting)
                 SetStatus("再起動中", ex.Message);
             else
@@ -57,7 +59,7 @@ internal sealed partial class SessionWindow
         using var editor = new DualMonitorPasswordDialog(_profile, notice);
         if (editor.ShowDialog(_presentation.FindForm() ?? this) == DialogResult.OK)
             return new(pin, editor.PasswordBytes, layout, SavePassword: editor.SavePassword);
-        if (!HasConnection)
+        if (!HasConnection && !_credentialRecovery)
             DisconnectAndClose();
         return null;
     }
@@ -127,8 +129,13 @@ internal sealed partial class SessionWindow
         {
             if (!_closing && !IsDisposed && _dualView == view)
             {
-                ReleaseView();
-                SetStatus("接続できません", ex.Message);
+                if (_credentialRecovery)
+                    WaitForCredentials(ex.Message);
+                else
+                {
+                    ReleaseView();
+                    SetStatus("接続できません", ex.Message);
+                }
             }
         }
         finally

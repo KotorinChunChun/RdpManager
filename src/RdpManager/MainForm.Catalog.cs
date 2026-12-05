@@ -23,6 +23,16 @@ internal sealed partial class MainForm
             _storageStatus = _loadError;
             ShowFailure(_loadError);
         }
+        if (_loadError is null && _globalLoadFailure is null && _global.LegacyNestedGroups is null)
+        {
+            _global = _global.CaptureLegacyGroups(_profiles.Select(profile => profile.Group));
+            if (File.Exists(_globalStore.FilePath) || _global.LegacyNestedGroups is { Length: > 0 })
+            {
+                try { _globalStore.Save(_global); }
+                catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+                { ShowFailure($"旧グループの継承設定を保存できません。{ex.Message}"); }
+            }
+        }
         RefreshGroups();
         RefreshCatalog();
     }
@@ -606,10 +616,13 @@ internal sealed partial class MainForm
         bool hasSession = managed is not null || external is not null;
         bool stopRetry = managed?.IsAutomaticReconnectPending == true;
         _editButton.Enabled = profile is not null;
-        var (name, icon) = stopRetry ? (SessionWindow.StopReconnectCommand, ToolbarIcon.StopReconnect) :
+        var (name, icon) = managed?.IsAwaitingCredentials == true ? ("中止", ToolbarIcon.StopReconnect) :
+            stopRetry ? (SessionWindow.StopReconnectCommand, ToolbarIcon.StopReconnect) :
             hasSession ? ("切断", ToolbarIcon.Disconnect) : ("接続", ToolbarIcon.Connect);
         _connectButton.SetCommand(name, icon, _toolbarHint);
         _connectButton.Enabled = hasSession || (profile is not null && !_launchingOfficial.ContainsKey(Endpoint(profile)));
+        _reconnectButton.SetCommand(managed?.IsAwaitingCredentials == true ? SessionWindow.CredentialRetryCommand : "再接続",
+            ToolbarIcon.Reconnect, _toolbarHint);
         _reconnectButton.Enabled = !stopRetry && (managed is not null || (external is not null && profile is not null));
     }
 
@@ -736,6 +749,9 @@ internal sealed partial class MainForm
             return false;
         try
         {
+            if (_globalLoadFailure is null && profiles.Any(profile => profile.Group.Contains('/')) &&
+                (!File.Exists(_globalStore.FilePath) || _globalStore.Load().LegacyNestedGroups is null))
+                _globalStore.Save(_global);
             _store.Save(profiles);
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)

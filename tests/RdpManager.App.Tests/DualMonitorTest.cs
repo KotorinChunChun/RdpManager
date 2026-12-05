@@ -195,6 +195,134 @@ internal static class DualMonitorTest
         }
     }
 
+    internal static int RunCredentialRecovery(string serverExecutable)
+    {
+        using var folder = new TemporaryRecordingFolder();
+        using var manager = new MainForm(new ProfileStore(Path.Combine(folder.Path, "profiles.json")), isTest: true);
+        int result = 1;
+        manager.Shown += async (_, _) =>
+        {
+            try
+            {
+                await CheckCredentialRecoveryAsync(manager, serverExecutable);
+                result = 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); }
+            finally { manager.Close(); }
+        };
+        Application.Run(manager);
+        return result;
+    }
+
+    private static async Task CheckCredentialRecoveryAsync(MainForm manager, string serverExecutable)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        using var fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), "--serve-reboot")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+            RedirectStandardError = true, RedirectStandardInput = true
+        })!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(24));
+        var settings = new GlobalPreferences { AutoReconnect = true };
+        var vault = new RdpPasswordStore(isTest: true);
+        Guid profileId = Guid.NewGuid();
+        using var servers = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Terminal Server Client\Servers")!;
+        string? ownedKey = null;
+        SessionWindow? session = null;
+        try
+        {
+            string[] ready = (await fixture.StandardOutput.ReadLineAsync(deadline.Token))!.Split(' ');
+            string display = DesktopMonitorMap.Read()[0].DeviceName;
+            var layout = new MonitorLayoutPreference(
+                [new(0, 0, new(800, 600)), new(800, 0, new(800, 600))], [display, display]);
+            var profile = new Profile { Id = profileId, Name = "再認証の模擬試験", Host = "127.0.0.1",
+                Port = int.Parse(ready[0]), UserName = "monitor-fixture", Monitors = new(MonitorMode.EmbeddedDual, Layout: layout),
+                Options = new(800, 600, AudioChoice.Disabled, AudioChoice.Disabled) };
+            using (var existing = servers.OpenSubKey(profile.Address))
+                Ensure(existing is null, "The fixture endpoint already has a saved certificate.");
+            using (var certificate = servers.CreateSubKey(profile.Address)!)
+            {
+                ownedKey = profile.Address;
+                certificate.SetValue("CertHash", Convert.FromHexString(ready[1]), RegistryValueKind.Binary);
+            }
+            SaveDummy("fixture-test");
+            Ensure(vault.GetStatus(profile) == SavedRdpPassword.CurrentTarget, "The fixture password could not be staged.");
+            typeof(MainForm).GetField("_global", flags)!.SetValue(manager, settings);
+            var history = (ConnectionHistoryStore)typeof(MainForm).GetField("_history", flags)!.GetValue(manager)!;
+            typeof(MainForm).GetMethod("ShowManaged", flags)!.Invoke(manager, [profile, profile.Options, false]);
+            session = ((Dictionary<Guid, SessionWindow>)typeof(MainForm).GetField("_active", flags)!.GetValue(manager)!)[profile.Id];
+            var pages = (Dictionary<SessionWindow, TabPage>)typeof(MainForm).GetField("_pages", flags)!.GetValue(manager)!;
+            TabPage page = pages[session];
+            session.StartInitialConnection();
+            await Until(() => session.HasConnection);
+            SaveDummy("fixture-test-invalid");
+            await fixture.StandardInput.WriteLineAsync("reboot");
+            await fixture.StandardInput.FlushAsync(deadline.Token);
+            await Until(() => session.IsRestarting);
+            await Until(() => session.IsAwaitingCredentials);
+            var timer = (System.Windows.Forms.Timer)typeof(SessionWindow).GetField("_networkRetryTimer", flags)!.GetValue(session)!;
+            var prompt = typeof(SessionWindow).GetField("_promptForPassword", flags)!;
+            Ensure(!timer.Enabled && (bool)prompt.GetValue(session)! && pages[session] == page &&
+                history.ForProfile(profileId).Count(item => item.Action == "自動再接続") == 1,
+                "The rejected password was not suppressed or the session lost its original tab.");
+            var previousDeadline = typeof(SessionWindow).GetField("_restartDeadline", flags)!;
+            previousDeadline.SetValue(session, Environment.TickCount64 - 1);
+            typeof(SessionWindow).GetMethod("TickNetworkRetry", flags)!.Invoke(session, null);
+            Ensure(session.IsAwaitingCredentials && pages[session] == page, "The previous deadline closed the credential tab.");
+            previousDeadline.SetValue(session, 0L);
+
+            Program.UseModal<DualMonitorPasswordDialog>(session.ReconnectFromMenu, dialog =>
+                ((Button)dialog.CancelButton!).PerformClick());
+            Ensure(session.IsAwaitingCredentials && pages[session] == page, "Cancel did not return to credential wait.");
+            Enter("fixture-test-invalid");
+            await Until(() => session.IsAwaitingCredentials);
+            Ensure(pages[session] == page && !timer.Enabled, "A second rejection resumed automatic retry.");
+            Enter("fixture-test");
+            await Until(() => session.HasConnection);
+            var view = (DualMonitorView)typeof(SessionWindow).GetField("_dualView", flags)!.GetValue(session)!;
+            Ensure(pages[session] == page && !session.IsAwaitingCredentials && !timer.Enabled &&
+                view.MonitorLayout.Resolutions.SequenceEqual([new(800, 600), new(800, 600)]),
+                "The resumed dual-monitor session lost the original tab or layout.");
+            var disconnected = typeof(SessionWindow).GetMethod("Disconnected", flags)!;
+            disconnected.Invoke(session, [new RdpDisconnectInfo(3, 0x1a, null)]);
+            disconnected.Invoke(session, [new RdpDisconnectInfo(2055, 0, "fixture", LogonUnconfirmed: true)]);
+            Descendants(page).OfType<Button>().Single(button => button.Text == "中止").PerformClick();
+            Ensure(session.IsDisposed && !pages.ContainsKey(session) && !timer.Enabled,
+                "Stopping credential recovery did not close its original tab or cancel its timer.");
+            Console.WriteLine("PASS Loopback NLA: reboot, refused auto-retry, expired deadline, cancel, repeated denial, same-tab recovery and explicit stop.");
+
+            async Task Until(Func<bool> ready)
+            {
+                while (!ready() && !deadline.IsCancellationRequested)
+                    await Task.Delay(40);
+                Ensure(ready(), $"Credential test was waiting while status was {session.Status}. " +
+                    string.Join(" | ", history.ForProfile(profileId).Select(item => $"{item.Action}: {item.Detail}")));
+            }
+
+            void SaveDummy(string value)
+            {
+                byte[] password = Encoding.UTF8.GetBytes(value);
+                try { vault.Save(profile, password); }
+                finally { CryptographicOperations.ZeroMemory(password); }
+            }
+
+            void Enter(string dummy) => Program.UseModal<DualMonitorPasswordDialog>(session.ReconnectFromMenu, dialog =>
+            {
+                Ensure(Descendants(dialog).OfType<Label>().Any(label => label.Text.Contains(profile.UserName, StringComparison.Ordinal)),
+                    "The retry dialog did not identify the user name.");
+                Descendants(dialog).OfType<TextBox>().Single().Text = dummy;
+                ((Button)dialog.AcceptButton!).PerformClick();
+            });
+        }
+        finally
+        {
+            if (session is { IsDisposed: false }) session.DisconnectAndClose();
+            vault.Delete(profileId);
+            if (ownedKey is not null) servers.DeleteSubKey(ownedKey, throwOnMissingSubKey: false);
+            if (!fixture.HasExited) fixture.Kill(entireProcessTree: true);
+        }
+    }
+
     internal static int Run(string serverExecutable)
     {
         int result = 1;

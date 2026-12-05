@@ -59,7 +59,7 @@ internal sealed partial class MainForm
         if (e.Index < 0 || e.Index >= tabs.TabCount)
             return;
         TabPage page = tabs.TabPages[e.Index];
-        bool restarting = page.Tag is SessionWindow { IsRestarting: true };
+        bool restarting = page.Tag is SessionWindow { IsRestarting: true } or SessionWindow { IsAwaitingCredentials: true };
         bool selected = (e.State & DrawItemState.Selected) != 0;
         if (TabRenderer.IsSupported)
             TabRenderer.DrawTabItem(e.Graphics, e.Bounds, selected ? TabItemState.Selected : TabItemState.Normal);

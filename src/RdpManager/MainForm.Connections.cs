@@ -12,7 +12,7 @@ internal sealed partial class MainForm
         var managed = entry?.Session?.Managed;
         if (managed is null && entry?.Profile is { } profile)
             managed = FindManaged(profile);
-        if (managed is { HasConnection: true } or { IsAutomaticReconnectPending: true })
+        if (managed is { HasConnection: true } or { IsAutomaticReconnectPending: true } or { IsAwaitingCredentials: true })
             return (managed, null);
         if (entry?.Session is { Managed: null, IsAlive: true } external)
             return (null, external);
@@ -26,7 +26,12 @@ internal sealed partial class MainForm
         var (managed, external) = GetSelectedConnection(entry);
         if (managed is not null)
         {
-            if (reconnect && entry.Profile is { } saved && saved.Monitors.UsesStandardFullScreen)
+            if (reconnect && managed.IsAwaitingCredentials)
+            {
+                ActivateSession(managed);
+                managed.ReconnectFromMenu();
+            }
+            else if (reconnect && entry.Profile is { } saved && saved.Monitors.UsesStandardFullScreen)
                 await OpenManagedAsync(saved, reconnect: true);
             else if (reconnect)
                 managed.ReconnectFromMenu();
@@ -123,6 +128,13 @@ internal sealed partial class MainForm
         }
         if (external is null && (reconnect ? _active.GetValueOrDefault(profile.Id) : FindManaged(profile)) is { } active)
         {
+            if (active.IsAwaitingCredentials)
+            {
+                ActivateSession(active);
+                if (reconnect)
+                    active.ReconnectFromMenu();
+                return;
+            }
             bool failed = active.Status is "切断済み" or "接続できません";
             bool sameClient = !useStandard && active.Target.Monitors.Matches(profile.Monitors);
             if (sameClient || (!reconnect && !failed))

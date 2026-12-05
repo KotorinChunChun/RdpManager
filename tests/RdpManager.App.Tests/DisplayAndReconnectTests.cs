@@ -39,7 +39,7 @@ internal static partial class Program
     private static void VerifyServerRestartTab(MainForm manager)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var profile = new Profile { Name = "再起動の試験", Host = "fixture.invalid" };
+        var profile = new Profile { Name = "再起動の試験", Host = "fixture.invalid", UserName = @"fixture\user" };
         var active = (Dictionary<Guid, SessionWindow>)typeof(MainForm).GetField("_active", flags)!.GetValue(manager)!;
         var pages = (Dictionary<SessionWindow, TabPage>)typeof(MainForm).GetField("_pages", flags)!.GetValue(manager)!;
         typeof(MainForm).GetMethod("ShowManaged", flags)!.Invoke(manager, [profile, profile.Options, false]);
@@ -94,16 +94,39 @@ internal static partial class Program
             }
             preferences.SetValue(manager, oldPreferences with { AutoReconnect = true });
             disconnect.Invoke(window, [reboot]);
-            long authDeadline = (long)deadline.GetValue(window)!;
-            disconnect.Invoke(window, [new RdpDisconnectInfo(2055, 0, "模擬の認証拒否", LogonUnconfirmed: true)]);
+            var denied = new RdpDisconnectInfo(2055, 0, "模擬の認証拒否", LogonUnconfirmed: true);
+            disconnect.Invoke(window, [denied]);
+            var timer = (System.Windows.Forms.Timer)typeof(SessionWindow).GetField("_networkRetryTimer", flags)!.GetValue(window)!;
             long retryAt = (long)typeof(SessionWindow).GetField("_retryAt", flags)!.GetValue(window)!;
-            Require(window.IsRestarting && !window.IsDisposed && retryAt == long.MaxValue &&
-                (long)deadline.GetValue(window)! == authDeadline && pages[window] == page,
-                "An authentication rejection must suspend retries without extending or replacing the reboot tab.");
+            Require(window.IsAwaitingCredentials && !window.IsRestarting && !window.IsDisposed &&
+                !timer.Enabled && retryAt == long.MaxValue && (long)deadline.GetValue(window)! == 0 &&
+                pages[window] == page && page.Text.Contains("資格情報待ち", StringComparison.Ordinal) &&
+                ButtonNamed(page, SessionWindow.CredentialRetryCommand).Visible,
+                "Authentication rejection did not keep the original tab and stop automatic retries.");
+            var tick = typeof(SessionWindow).GetMethod("TickNetworkRetry", flags)!;
             deadline.SetValue(window, Environment.TickCount64 - 1);
-            typeof(SessionWindow).GetMethod("TickNetworkRetry", flags)!.Invoke(window, null);
+            tick.Invoke(window, null);
+            Require(window.IsAwaitingCredentials && pages[window] == page, "Credential wait expired with the previous deadline.");
+            UseModal<DualMonitorPasswordDialog>(window.ReconnectFromMenu, dialog =>
+            {
+                Require(Children(dialog).OfType<Label>().Any(label => label.Text.Contains(profile.UserName, StringComparison.Ordinal)) &&
+                    Children(dialog).OfType<TextBox>().Single().UseSystemPasswordChar,
+                    "The ActiveX retry prompt did not show the user and mask the password.");
+                ((Button)dialog.CancelButton!).PerformClick();
+            });
+            Require(window.IsAwaitingCredentials && pages[window] == page, "Cancelling ActiveX credentials lost the tab.");
+            disconnect.Invoke(window, [denied]);
+            Require(window.IsAwaitingCredentials && pages[window] == page, "A second refusal destroyed the tab.");
+            typeof(SessionWindow).GetMethod("LoginCompleted", flags)!.Invoke(window, null);
+            Require(!window.IsAwaitingCredentials && window.HasConnection && pages[window] == page,
+                "New credentials did not restore the same tab.");
+            preferences.SetValue(manager, oldPreferences with { AutoReconnect = false });
+            disconnect.Invoke(window, [reboot]);
+            disconnect.Invoke(window, [new RdpDisconnectInfo(516, 0, null)]);
+            deadline.SetValue(window, Environment.TickCount64 - 1);
+            tick.Invoke(window, null);
             Require(window.IsDisposed && !pages.ContainsKey(window) && !active.ContainsKey(profile.Id),
-                "The expired reboot tab was not removed.");
+                "The expired network-only reboot tab was not removed.");
         }
         finally
         {

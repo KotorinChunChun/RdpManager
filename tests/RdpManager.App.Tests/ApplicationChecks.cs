@@ -7,6 +7,9 @@ internal static partial class Program
 
     private static int RunApplicationChecks(string[] args)
     {
+        if (args is ["--reboot-credential-check", var fixture])
+            return DualMonitorTest.RunCredentialRecovery(fixture);
+
         string directory = Path.Combine(Path.GetTempPath(), $"RdpManager.App.Tests.{Guid.NewGuid():N}");
         var store = new ProfileStore(Path.Combine(directory, "profiles.json"));
         MainForm? manager = null;
@@ -64,6 +67,7 @@ internal static partial class Program
             new("external-picker", VerifyExternalPicker, "External window picker reloads candidates and returns multiple selections"),
             new("add-menu", () => VerifyAddMenu(Catalog()), "Both views offer RDP attachment and import in the same toolbar menu"),
             new("profile-editor", () => VerifyProfileEditor(Catalog(), store), "Add and persist a profile through the editor"),
+            new("profile-fit", () => VerifyProfileEditorFit(Catalog(), directory)),
             new("storage-settings", () => VerifyStorageInformationAndFailedSave(directory), "Storage info identifies the edition and a failed save preserves input for retry"),
             new("failure-notice", () => VerifyFailureNoticeTimeout(directory), "Failure notice expires, renews for new errors and can be dismissed manually"),
             new("global-settings-error", () => VerifyGlobalSettingsLoadFailure(directory), "Global settings reports its file and error"),

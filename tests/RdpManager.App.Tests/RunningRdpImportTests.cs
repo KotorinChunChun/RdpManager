@@ -126,7 +126,9 @@ internal static partial class Program
         UseModal<ProfileEditor>(Import, dialog =>
         {
             Require(dialog.ReconnectAfterImport, "Reconnection should be selected on import.");
-            RequireInsideEditor(dialog, ControlOf<CheckBox>(dialog, c => c.Text.Contains("再接続")));
+            var reconnect = ControlOf<CheckBox>(dialog, c => c.Text.Contains("再接続"));
+            ControlOf<Panel>(dialog, panel => panel.AccessibleName == "設定項目").ScrollControlIntoView(reconnect);
+            RequireInsideEditor(dialog, reconnect);
             ButtonNamed(dialog, "キャンセル").PerformClick();
         });
         Require(store.Load().Count == 0 && DesktopWindows.IsAlive(window.Handle, window.ProcessId), "Cancel changed the source or saved a profile.");

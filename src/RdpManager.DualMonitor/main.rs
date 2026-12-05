@@ -12,6 +12,9 @@ use ironrdp_client::{
     output_channel::output_channel,
     rdp::{RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent},
 };
+use ironrdp_connector::ConnectorErrorKind;
+use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
+use sspi::{ErrorKind, credssp::NStatusCode};
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
 use ironrdp_pdu::gcc::{ClientMonitorData, Monitor, MonitorFlags};
 use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
@@ -222,13 +225,24 @@ async fn connect() -> anyhow::Result<()> {
                     })
                 {
                     b"N"
+                } else if matches!(error.kind(), ConnectorErrorKind::AccessDenied)
+                    || matches!(error.kind(), ConnectorErrorKind::Credssp(error)
+                        if error.error_type == ErrorKind::LogonDenied
+                        || matches!(error.nstatus, Some(NStatusCode::LOGON_FAILURE | NStatusCode::WRONG_PASSWORD)))
+                {
+                    b"Q"
                 } else {
                     b"E"
                 })?;
                 break;
             }
             RdpOutputEvent::Terminated(result) => {
-                pipe.write_all(if result.is_ok() { b"D" } else { b"E" })?;
+                pipe.write_all(match result {
+                    Ok(reason) if reason.description()
+                        == ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::ServerReboot).description() => b"R",
+                    Ok(_) => b"D",
+                    Err(_) => b"E",
+                })?;
                 break;
             }
             _ => {}

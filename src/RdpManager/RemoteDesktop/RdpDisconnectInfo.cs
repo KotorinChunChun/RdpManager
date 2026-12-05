@@ -4,6 +4,8 @@ internal sealed record RdpDisconnectInfo(int Reason, int Extended, string? Descr
 {
     // ERRINFO_SERVER_REBOOT from the server's Set Error Info PDU.
     internal bool IsServerReboot => Extended == 0x1a;
+    internal bool AuthenticationRejected => LogonUnconfirmed ||
+        Reason is 2055 or 2567 or 2823 or 3079 or 3335 or 3591 or 3847 or 4615 or 8455;
     internal bool IsUserDisconnect => Extended is 11 or 12 || Extended == 0 && Reason is 1 or 2;
     internal bool Retryable => Extended == 0 && Reason is 264 or 516 or 772 or 1028 or 1796 or 2308;
 

@@ -10,6 +10,7 @@ use ironrdp_client::rdp::{RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEve
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation};
 use ironrdp_pdu::gcc::{ClientMonitorData, Monitor, MonitorFlags};
 use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
+use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp_rdpsnd::{
     pdu::{AudioFormat, WaveFormat},
     server::{NegotiatedFormat, RdpsndError, RdpsndServerHandler},
@@ -258,7 +259,8 @@ async fn main() -> anyhow::Result<()> {
 
 async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
     let recover = mode == Some("--serve-recover");
-    let fixture_only = recover
+    let reboot = mode == Some("--serve-reboot");
+    let fixture_only = recover || reboot
         || matches!(
             mode,
             Some(
@@ -333,7 +335,25 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
             domain: None,
         }));
     }
+    if reboot {
+        let disconnect = server.error_info_disconnect_handle();
+        tokio::task::spawn_blocking(move || {
+            let mut command = String::new();
+            if io::stdin().read_line(&mut command).is_ok() && command.trim() == "reboot" {
+                let _ = disconnect.disconnect(ErrorInfo::ProtocolIndependentCode(
+                    ProtocolIndependentCode::ServerReboot,
+                ));
+            }
+        });
+    }
     let mut server_task = tokio::task::spawn_local(async move {
+        if reboot {
+            loop {
+                let (stream, _) = listener.accept().await?;
+                // An intentionally refused logon must leave the next reconnect possible.
+                let _ = server.run_connection(stream).await;
+            }
+        }
         let (stream, _) = listener.accept().await?;
         if recover {
             let cut = tokio::task::spawn_blocking(|| {
