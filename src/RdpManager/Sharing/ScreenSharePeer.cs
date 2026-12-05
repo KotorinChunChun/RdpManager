@@ -12,10 +12,12 @@ internal sealed class ScreenSharePeer : IDisposable
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 125 };
     private readonly Func<Bitmap> _capture;
     private readonly Action<SharedInput> _input;
+    private readonly bool _nativeResolution;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _connected, _allowed, _paused = true, _disposed;
     private long _frameSentAt;
     private long _pairDeadline;
+    private int _sourceRevision;
 
     internal event Action<string>? Answer;
     internal event Action<string>? State;
@@ -24,10 +26,11 @@ internal sealed class ScreenSharePeer : IDisposable
 
     internal bool Connected => _connected;
 
-    internal ScreenSharePeer(Control host, Func<Bitmap> capture, Action<SharedInput> input)
+    internal ScreenSharePeer(Control host, Func<Bitmap> capture, Action<SharedInput> input, bool nativeResolution = false)
     {
         _capture = capture;
         _input = input;
+        _nativeResolution = nativeResolution;
         host.Controls.Add(_browser);
         _browser.SendToBack();
         _timer.Tick += (_, _) => Tick();
@@ -71,7 +74,7 @@ internal sealed class ScreenSharePeer : IDisposable
         await _ready.Task.WaitAsync(TimeSpan.FromSeconds(12));
         if (_disposed)
             return;
-        Post(new { type = "pair", sdp });
+        Post(new { type = "pair", sdp, nativeResolution = _nativeResolution });
         _pairDeadline = Environment.TickCount64 + 5 * 60 * 1000;
         _timer.Start();
     }
@@ -83,6 +86,19 @@ internal sealed class ScreenSharePeer : IDisposable
             _input(new SharedInput("release"));
         SendPermissions();
     }
+
+    internal void RefreshSource()
+    {
+        _sourceRevision++;
+        SetPaused(true);
+        _input(new SharedInput("release"));
+        SendPermissions();
+    }
+
+    private bool IsCurrentSource(JsonElement input) =>
+        input.TryGetProperty("sourceRevision", out JsonElement revision)
+            ? revision.TryGetInt32(out int value) && value == _sourceRevision
+            : _sourceRevision == 0;
 
     private void MessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
@@ -115,7 +131,8 @@ internal sealed class ScreenSharePeer : IDisposable
                     _input(new SharedInput("release"));
                     break;
                 case "input" when _connected && _allowed && !_paused &&
-                    message.TryGetProperty("input", out JsonElement element) && SharedInput.Parse(element) is SharedInput input:
+                    message.TryGetProperty("input", out JsonElement element) && element.ValueKind == JsonValueKind.Object &&
+                    IsCurrentSource(element) && SharedInput.Parse(element) is SharedInput input:
                     _input(input);
                     break;
             }
@@ -164,20 +181,30 @@ internal sealed class ScreenSharePeer : IDisposable
         try
         {
             using Bitmap original = _capture();
-            double scale = Math.Min(1, Math.Min(1280d / original.Width, 720d / original.Height));
-            int width = Math.Max(2, (int)(original.Width * scale));
-            int height = Math.Max(2, (int)(original.Height * scale));
-            using var resized = new Bitmap(original, width, height);
+            Size size = PublicationSize(original.Size, _nativeResolution);
+            using var resized = size == original.Size ? null : new Bitmap(original, size);
             using var encoded = new MemoryStream();
-            resized.Save(encoded, ImageFormat.Jpeg);
+            (resized ?? original).Save(encoded, ImageFormat.Jpeg);
             SetPaused(false);
             _frameSentAt = now;
-            Post(new { type = "frame", jpeg = Convert.ToBase64String(encoded.GetBuffer(), 0, (int)encoded.Length), width, height });
+            Post(new
+            {
+                type = "frame", jpeg = Convert.ToBase64String(encoded.GetBuffer(), 0, (int)encoded.Length),
+                width = size.Width, height = size.Height, sourceRevision = _sourceRevision
+            });
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
             SetPaused(true);
         }
+    }
+
+    internal static Size PublicationSize(Size source, bool nativeResolution)
+    {
+        if (nativeResolution)
+            return source;
+        double scale = Math.Min(1, Math.Min(1280d / source.Width, 720d / source.Height));
+        return new Size(Math.Max(2, (int)(source.Width * scale)), Math.Max(2, (int)(source.Height * scale)));
     }
 
     private void SetPaused(bool paused)
@@ -191,7 +218,7 @@ internal sealed class ScreenSharePeer : IDisposable
         PausedChanged?.Invoke(paused);
     }
 
-    private void SendPermissions() => Post(new { type = "permissions", allowed = _allowed, paused = _paused });
+    private void SendPermissions() => Post(new { type = "permissions", allowed = _allowed, paused = _paused, sourceRevision = _sourceRevision });
 
     private void Post<T>(T message)
     {

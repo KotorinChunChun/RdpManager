@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 bytemuck = "1"
-ironrdp-client = { path = "../ironrdp-client", features = ["rustls", "rdpdr"] }
+ironrdp-client = { path = "../ironrdp-client", features = ["rustls", "rdpdr", "clipboard"] }
 ironrdp-cfg = { path = "../ironrdp-cfg" }
 ironrdp-connector = { path = "../ironrdp-connector" }
 sspi = "=0.23.1"
@@ -18,3 +18,7 @@ ironrdp-pdu = { path = "../ironrdp-pdu" }
 sha2 = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync"] }
 zeroize = "1"
+ironrdp-cliprdr = { path = "../ironrdp-cliprdr" }
+ironrdp-cliprdr-format = { path = "../ironrdp-cliprdr-format" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

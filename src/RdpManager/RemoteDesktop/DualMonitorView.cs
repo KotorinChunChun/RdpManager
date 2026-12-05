@@ -33,9 +33,16 @@ internal sealed class DualMonitorView : Control
 
     internal DualMonitorView(Size monitorSize) : this(EmbeddedMonitorLayout.Legacy(monitorSize)) { }
 
-    internal DualMonitorView(EmbeddedMonitorLayout monitors)
+    internal DualMonitorView(EmbeddedMonitorLayout monitors, ClipboardMode clipboardMode = ClipboardMode.Off,
+        IClipboardDataSource? systemClipboard = null, string? clipboardDirectory = null)
     {
         _monitors = monitors;
+        if (clipboardMode != ClipboardMode.Off)
+        {
+            try { NativeClipboard = new DualMonitorClipboard(clipboardMode, SendClipboardPacket, systemClipboard, clipboardDirectory); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { ClipboardUnavailableReason = "クリップボード転送用のフォルダーを作成できません。"; }
+        }
         _frame = new Bitmap(monitors.Frame.Width, monitors.Frame.Height, PixelFormat.Format32bppRgb);
         Dock = DockStyle.Fill;
         AccessibleName = "リモートの複数画面";
@@ -45,6 +52,8 @@ internal sealed class DualMonitorView : Control
     }
 
     internal EmbeddedMonitorLayout MonitorLayout => _monitors;
+    internal DualMonitorClipboard? NativeClipboard { get; }
+    internal string? ClipboardUnavailableReason { get; }
     internal Size DisplayedSize => Source.Size;
     internal bool HasRecordingFrame => _hasFrame;
     internal bool? RecordingAudioAvailability { get; private set; }
@@ -81,6 +90,24 @@ internal sealed class DualMonitorView : Control
     }
 
     internal Bitmap CopyDisplayedFrame() => _frame.Clone(Source, PixelFormat.Format32bppRgb);
+
+    internal Bitmap CopyShareFrame(Rectangle source, IReadOnlyList<Rectangle> monitors)
+    {
+        if (monitors.Count == 1)
+            return _frame.Clone(source, PixelFormat.Format32bppRgb);
+        var bitmap = new Bitmap(source.Width, source.Height, PixelFormat.Format32bppRgb);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        graphics.Clear(Color.Black);
+        foreach (Rectangle monitor in monitors)
+        {
+            Rectangle destination = monitor;
+            destination.Offset(-source.X, -source.Y);
+            graphics.DrawImage(_frame, destination, monitor, GraphicsUnit.Pixel);
+        }
+        return bitmap;
+    }
+
+    internal void SendSharedInput(char action, int x, int y, int button, bool down) => Send(action, x, y, button, down);
 
     internal Bitmap CopyRecordingFrame(int screen, bool pointer) =>
         CopyRecordingFrame(screen, pointer && Focused ? RecordingPointer(PointToClient(Cursor.Position)) : null);
@@ -128,6 +155,8 @@ internal sealed class DualMonitorView : Control
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
                 RedirectStandardOutput = true, RedirectStandardError = true
             };
+            if (NativeClipboard is { } clipboard)
+                start.Environment["RDPMANAGER_CLIPBOARD_DIRECTORY"] = clipboard.DirectoryPath;
             foreach (string value in new[] { profile.Address, profile.UserName, Convert.ToHexString(pin) })
                 start.ArgumentList.Add(value);
             if (_monitors.Displays is null && _monitors.Monitors is [var first, var second] && first.Size == second.Size &&
@@ -211,6 +240,15 @@ internal sealed class DualMonitorView : Control
                         var audio = new byte[length];
                         await pipe.ReadExactlyAsync(audio, read);
                         RecordingAudio?.Invoke(audio);
+                        break;
+                    case (byte)'P':
+                        await pipe.ReadExactlyAsync(audioHeader, read);
+                        int clipboardSize = BinaryPrimitives.ReadInt32LittleEndian(audioHeader);
+                        if (clipboardSize is <= 0 or > 65535)
+                            return new(0, 0, "クリップボードの通知サイズが無効です。");
+                        var clipboardPacket = new byte[clipboardSize];
+                        await pipe.ReadExactlyAsync(clipboardPacket, read);
+                        NativeClipboard?.Receive(clipboardPacket);
                         break;
                     case (byte)'D':
                         return new(2, 0, null);
@@ -443,10 +481,29 @@ internal sealed class DualMonitorView : Control
         catch (InvalidOperationException) { }
     }
 
+    private bool SendClipboardPacket(byte[] payload)
+    {
+        if (_closing || _process is null || payload.Length > ushort.MaxValue)
+            return false;
+        var frame = new byte[7 + payload.Length];
+        frame[0] = (byte)'P';
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(1), (ushort)payload.Length);
+        payload.CopyTo(frame, 7);
+        try
+        {
+            Stream pipe = _process.StandardInput.BaseStream;
+            pipe.Write(frame);
+            pipe.Flush();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException) { return false; }
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing && !_closing)
         {
+            NativeClipboard?.Dispose();
             _closing = true;
             _stop.Cancel();
             if (_process is not null)

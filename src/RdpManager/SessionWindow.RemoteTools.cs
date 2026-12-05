@@ -9,7 +9,11 @@ internal sealed partial class SessionWindow
 {
     private CompressionSettingsWindow? _compressionSettings;
 
-    internal void ResetClipboardSync() => _textClipboard.Reset();
+    internal void ResetClipboardSync()
+    {
+        _textClipboard.Reset();
+        _dualView?.NativeClipboard?.Reset();
+    }
 
     internal void ShowCompressionSettings()
     {
@@ -72,9 +76,16 @@ internal sealed partial class SessionWindow
 
     internal async Task TransferClipboardAsync(bool toRemote)
     {
-        if (!CanTransferClipboard || _view is not { } view)
+        if (!CanTransferClipboard)
             return;
         _selectClipboardTarget?.Invoke(this);
+        if (_dualView?.NativeClipboard is { } native)
+        {
+            await SyncNativeClipboardAsync(native, toRemote);
+            return;
+        }
+        if (_view is not { } view)
+            return;
         try
         {
             if (view.ClipboardMode == ClipboardMode.ManualText ||
@@ -95,18 +106,19 @@ internal sealed partial class SessionWindow
         }
     }
 
-    internal static ClipboardMode ResolveClipboardMode(ClipboardMode global, bool? automatic) => (global, automatic) switch
+    internal static ClipboardMode ResolveClipboardMode(ClipboardMode global, bool? automatic, bool native = false) => (global, automatic) switch
     {
         (ClipboardMode.Off, _) => ClipboardMode.Off,
         (ClipboardMode.AutomaticText, false) => ClipboardMode.ManualText,
         (ClipboardMode.ManualText, false) => ClipboardMode.ManualText,
         (_, false) => ClipboardMode.Manual,
+        (ClipboardMode.Manual, true) when native => ClipboardMode.AutomaticAll,
         (ClipboardMode.Manual or ClipboardMode.ManualText, true) => ClipboardMode.AutomaticText,
         _ => global
     };
 
     private ClipboardMode PreferredClipboardMode => _preferences().Clipboard == ClipboardMode.Off
-        ? ClipboardMode.Off : ResolveClipboardMode(_profile.Clipboard ?? _preferences().Clipboard, _clipboardOverride);
+        ? ClipboardMode.Off : ResolveClipboardMode(_profile.Clipboard ?? _preferences().Clipboard, _clipboardOverride, UsesDualMonitor);
 
     private static bool IsAutomatic(ClipboardMode mode) => mode is ClipboardMode.AutomaticText or ClipboardMode.AutomaticAll;
 
@@ -114,9 +126,9 @@ internal sealed partial class SessionWindow
     {
         if (!_clipboardToggle.Enabled)
             return;
-        ClipboardMode current = _view?.ClipboardMode ?? PreferredClipboardMode;
+        ClipboardMode current = _view?.ClipboardMode ?? _dualView?.NativeClipboard?.Mode ?? PreferredClipboardMode;
         bool automatic = !IsAutomatic(current);
-        ClipboardMode selected = ResolveClipboardMode(_profile.Clipboard ?? _preferences().Clipboard, automatic);
+        ClipboardMode selected = ResolveClipboardMode(_profile.Clipboard ?? _preferences().Clipboard, automatic, UsesDualMonitor);
         bool SaveChoice()
         {
             if (_profile.Clipboard is null && _saveClipboardOverride?.Invoke(ProfileId, automatic) == false)
@@ -126,6 +138,15 @@ internal sealed partial class SessionWindow
             }
             _clipboardOverride = automatic;
             return true;
+        }
+        if (HasConnection && _dualView?.NativeClipboard is { Ready: true } native)
+        {
+            if (SaveChoice())
+            {
+                native.SetMode(selected);
+                UpdateClipboardTools(busy: false);
+            }
+            return;
         }
         if (HasConnection)
             Reconnect(_request with { Options = CurrentOptions, SaveDefault = false, MatchWindow = false }, SaveChoice,
@@ -145,19 +166,39 @@ internal sealed partial class SessionWindow
 
     private void UpdateClipboardTools(bool busy)
     {
-        ClipboardMode mode = _view?.ClipboardMode ?? PreferredClipboardMode;
-        _clipboardToggle.SetToggle(!UsesDualMonitor && IsAutomatic(mode));
-        _clipboardToggle.Enabled = !busy && !UsesDualMonitor && mode != ClipboardMode.Off;
-        _toolbar.SetAvailable(!UsesDualMonitor && mode is (ClipboardMode.Manual or ClipboardMode.ManualText),
-            _clipboardSend, _clipboardReceive);
+        ClipboardMode preferred = PreferredClipboardMode;
+        ClipboardMode mode = preferred == ClipboardMode.Off ? preferred :
+            _view?.ClipboardMode ?? _dualView?.NativeClipboard?.Mode ?? preferred;
+        bool ready = !UsesDualMonitor || _dualView?.NativeClipboard?.Ready == true;
+        _clipboardToggle.SetToggle(IsAutomatic(mode));
+        _clipboardToggle.Enabled = !busy && mode != ClipboardMode.Off && (!HasConnection || ready);
+        _hint.SetToolTip(_clipboardToggle, ClipboardUnavailableReason ?? "クリップボードの常時双方向同期");
+        _toolbar.SetAvailable(mode is ClipboardMode.Manual or ClipboardMode.ManualText, _clipboardSend, _clipboardReceive);
         _clipboardSend.Enabled = _clipboardReceive.Enabled = !busy && CanTransferClipboard;
+    }
+
+    internal string? ClipboardUnavailableReason => !UsesDualMonitor || !HasConnection ? null :
+        PreferredClipboardMode == ClipboardMode.Off ? "接続先の設定または共通設定で同期が禁止されています。" :
+        RdpView.LocalClipboardIsDisabled() ? "手元のWindowsで転送が禁止されています。" :
+        _dualView?.NativeClipboard is { Ready: true } ? null :
+        _dualView?.ClipboardUnavailableReason ?? "接続先がクリップボード転送を開始していません。";
+
+    internal void ShowClipboardUnavailableReason()
+    {
+        if (ClipboardUnavailableReason is { } reason)
+            ReportError(reason, error: false);
     }
 
     private bool IsClipboardTarget(RdpView view) =>
         HasConnection && _view == view && _presentation.Visible && _isClipboardTarget?.Invoke(this) != false;
 
-    private async Task SyncTextClipboardAsync()
+    private async Task SyncClipboardAsync()
     {
+        if (_dualView?.NativeClipboard is { } native)
+        {
+            await SyncNativeClipboardAsync(native);
+            return;
+        }
         if (_view is not { ClipboardMode: ClipboardMode.AutomaticText } view || !IsClipboardTarget(view))
         {
             _textClipboard.Reset();
@@ -171,6 +212,28 @@ internal sealed partial class SessionWindow
         {
             if (IsClipboardTarget(view))
                 ReportError($"テキストを同期できません。{ex.Message}");
+        }
+    }
+
+    private async Task SyncNativeClipboardAsync(DualMonitorClipboard clipboard, bool? toRemote = null)
+    {
+        bool IsCurrent() => HasConnection && _dualView?.NativeClipboard == clipboard &&
+            _presentation.Visible && _isClipboardTarget?.Invoke(this) != false &&
+            PreferredClipboardMode != ClipboardMode.Off;
+        try
+        {
+            if (toRemote is bool direction)
+            {
+                if (await clipboard.TransferAsync(direction, IsCurrent) && IsCurrent())
+                    ReportError("クリップボードを同期しました。", error: false);
+            }
+            else
+                await clipboard.TickAsync(IsCurrent);
+        }
+        catch (Exception ex) when (Expected(ex) || ex is IOException or ExternalException)
+        {
+            if (IsCurrent())
+                ReportError($"クリップボードを同期できません。{ex.Message}");
         }
     }
 

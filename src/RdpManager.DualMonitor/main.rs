@@ -8,7 +8,7 @@ use std::sync::{
 use anyhow::ensure;
 use ironrdp_cfg::PropertySetExt as _;
 use ironrdp_client::{
-    config::{ConfigBuilder, Destination},
+    config::{ClipboardType, ConfigBuilder, Destination},
     output_channel::output_channel,
     rdp::{RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent},
 };
@@ -25,6 +25,8 @@ use ironrdp_rdpsnd::{
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
+
+mod clipboard;
 
 #[derive(Debug)]
 enum AudioEvent {
@@ -155,10 +157,20 @@ async fn connect() -> anyhow::Result<()> {
         config = config.with_domain(domain);
     }
 
+    let clipboard_root = std::env::var_os("RDPMANAGER_CLIPBOARD_DIRECTORY");
+    config = config.with_clipboard(if clipboard_root.is_some() { ClipboardType::Enable } else { ClipboardType::Disable });
     let (output, mut events) = output_channel(8);
-    let client = RdpClient::new(config.build()?, output);
+    let mut client = RdpClient::new(config.build()?, output);
     let input = client.input_sender();
-    std::thread::spawn(move || pump_input(&input, width, height, &audio_active));
+    let (clipboard_tx, mut clipboard_events) = mpsc::channel(64);
+    let clipboard = clipboard_root.map(|root| {
+        let sender = input.clone();
+        clipboard::Bridge::new(root.into(), move |message| sender.send_clipboard(message).is_ok(), clipboard_tx)
+    });
+    if let Some(bridge) = &clipboard {
+        client = client.with_cliprdr_backend_factory(Box::new(bridge.clone()));
+    }
+    std::thread::spawn(move || pump_input(&input, width, height, &audio_active, clipboard.as_ref()));
     let task = tokio::task::spawn_local(client.run());
     let mut pipe = BufWriter::new(io::stdout().lock());
     let mut layout_confirmed = !multiple_monitors;
@@ -174,6 +186,16 @@ async fn connect() -> anyhow::Result<()> {
                             pipe.write_all(&data)?;
                         }
                     }
+                    pipe.flush()?;
+                }
+                continue;
+            }
+            notice = clipboard_events.recv(), if !clipboard_events.is_closed() => {
+                if let Some(notice) = notice {
+                    let bytes = serde_json::to_vec(&notice)?;
+                    pipe.write_all(b"P")?;
+                    pipe.write_all(&(bytes.len() as u32).to_le_bytes())?;
+                    pipe.write_all(&bytes)?;
                     pipe.flush()?;
                 }
                 continue;
@@ -324,7 +346,7 @@ fn parse_layout(args: &[String]) -> anyhow::Result<(Vec<Monitor>, u16, u16)> {
     Ok((monitors, width as u16, height as u16))
 }
 
-fn pump_input(input: &RdpInputSender, width: u16, height: u16, audio: &AtomicBool) {
+fn pump_input(input: &RdpInputSender, width: u16, height: u16, audio: &AtomicBool, clipboard: Option<&clipboard::Bridge>) {
     let mut reader = io::stdin().lock();
     let mut state = Database::new();
     let mut message = [0; 7];
@@ -332,6 +354,16 @@ fn pump_input(input: &RdpInputSender, width: u16, height: u16, audio: &AtomicBoo
         let [kind, first, second, third, fourth, code, down] = message;
         let x = u16::from_le_bytes([first, second]);
         let y = u16::from_le_bytes([third, fourth]);
+        if kind == b'P' {
+            let mut bytes = vec![0; usize::from(x)];
+            if reader.read_exact(&mut bytes).is_err() {
+                break;
+            }
+            if let Some(bridge) = clipboard && let Ok(command) = serde_json::from_slice(&bytes) {
+                bridge.command(command);
+            }
+            continue;
+        }
         let position = MousePosition {
             x: x.min(width - 1),
             y: y.min(height - 1),
@@ -357,7 +389,7 @@ fn pump_input(input: &RdpInputSender, width: u16, height: u16, audio: &AtomicBoo
             b'W' => state.apply([
                 Operation::MouseMove(position),
                 Operation::WheelRotations(WheelRotations {
-                    is_vertical: true,
+                    is_vertical: code == 0,
                     rotation_units: if down == 0 { -120 } else { 120 },
                 }),
             ]),

@@ -161,7 +161,10 @@ internal sealed class RdpSharedInput(Control view, Func<bool> connected, Func<Po
         if (key == Keys.None)
             return null;
         int mapped = (int)MapVirtualKey((uint)key, 4);
-        int scan = (mapped & 0xff) | ((mapped & 0xff00) != 0 || code == "NumpadEnter" ? 0x100 : 0);
+        bool extended = (mapped & 0xff00) != 0 || code is "NumpadEnter" or "NumpadDivide" or
+            "ArrowLeft" or "ArrowRight" or "ArrowUp" or "ArrowDown" or "Insert" or "Delete" or
+            "Home" or "End" or "PageUp" or "PageDown" or "ControlRight" or "AltRight" or "MetaLeft" or "MetaRight" or "ContextMenu";
+        int scan = (mapped & 0xff) | (extended ? 0x100 : 0);
         return mapped != 0 ? new KeyboardScan(key, scan) : null;
     }
 

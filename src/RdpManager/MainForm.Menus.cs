@@ -142,7 +142,7 @@ internal sealed partial class MainForm
             });
         }
         menu.Items.Add("公式RDPで開く", null, (_, _) => OpenOfficial(window.OfficialProfile));
-        if (window.HasConnection && !window.UsesDualMonitor)
+        if (window.CanShareWebRtc)
         {
             SeparateMenuItems(menu);
             menu.Items.Add(window.IsWebRtcSharing ? "WebRTC画面共有を管理" : "WebRTC画面共有", null, (_, _) =>
@@ -150,6 +150,9 @@ internal sealed partial class MainForm
                 ActivateSession(window);
                 window.ShowWebRtcShare();
             });
+        }
+        if (window.HasConnection && !window.UsesDualMonitor)
+        {
             menu.Items.Add("ファイルのドロップコピー", null, (_, _) =>
             {
                 ActivateSession(window);
@@ -160,6 +163,14 @@ internal sealed partial class MainForm
             {
                 ActivateSession(window);
                 window.ShowCompressionSettings();
+            });
+        }
+        if (window.ClipboardUnavailableReason is not null)
+        {
+            menu.Items.Add("クリップボードを使えない理由", null, (_, _) =>
+            {
+                ActivateSession(window);
+                window.ShowClipboardUnavailableReason();
             });
         }
         if (window.CanTransferClipboard)

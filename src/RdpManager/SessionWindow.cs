@@ -122,7 +122,9 @@ internal sealed partial class SessionWindow : Form
     internal bool IsAutomaticReconnectPending =>
         !HasConnection && Status is ("自動再接続待ち" or "自動再接続中" or "再起動中");
     internal const string StopReconnectCommand = "再接続を中止";
-    internal bool CanTransferClipboard => HasConnection && _view is { ClipboardMode: ClipboardMode.Manual or ClipboardMode.ManualText };
+    internal bool CanTransferClipboard => HasConnection && PreferredClipboardMode != ClipboardMode.Off &&
+        (_view is { ClipboardMode: ClipboardMode.Manual or ClipboardMode.ManualText } ||
+         _dualView?.NativeClipboard is { Ready: true, Mode: ClipboardMode.Manual or ClipboardMode.ManualText });
     internal string Status { get; private set; } = "接続待ち";
     internal Size DesktopSize => _desktopSize;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -317,7 +319,7 @@ internal sealed partial class SessionWindow : Form
                     await window.SendDroppedAsync(files);
             }
         };
-        _clipboardTimer.Tick += async (_, _) => await SyncTextClipboardAsync();
+        _clipboardTimer.Tick += async (_, _) => await SyncClipboardAsync();
         _networkRetryTimer.Tick += (_, _) => TickNetworkRetry();
         SetDesktopSize(initial.Width, initial.Height);
         _resizeTimer.Tick += (_, _) => ResizeTimedOut();
@@ -396,9 +398,12 @@ internal sealed partial class SessionWindow : Form
             _hint.Show(message, _presentation, 16, 52, 5000);
     }
 
-    private void ReleaseView()
+    private void ReleaseView(bool keepNativeShare = false)
     {
-        StopWebRtcShare();
+        if (keepNativeShare)
+            _shareWindow?.PauseSource();
+        else
+            StopWebRtcShare();
         _recording?.Pause();
         _fileDrop?.Close();
         _clipboardTimer.Stop();

@@ -9,6 +9,8 @@ internal static partial class Program
     {
         if (args is ["--reboot-credential-check", var fixture])
             return DualMonitorTest.RunCredentialRecovery(fixture);
+        if (args is ["--dual-clipboard-check", var clipboardFixture])
+            return DualClipboardTests.Run(clipboardFixture);
 
         string directory = Path.Combine(Path.GetTempPath(), $"RdpManager.App.Tests.{Guid.NewGuid():N}");
         var store = new ProfileStore(Path.Combine(directory, "profiles.json"));

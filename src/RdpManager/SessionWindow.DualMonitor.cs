@@ -74,8 +74,15 @@ internal sealed partial class SessionWindow
                 return;
             if (connection.SavePassword)
                 passwordToSave = connection.Password.ToArray();
-            view = new DualMonitorView(connection.Layout);
+            view = new DualMonitorView(connection.Layout,
+                RdpView.LocalClipboardIsDisabled() ? ClipboardMode.Off : PreferredClipboardMode);
             _dualView = view;
+            if (view.NativeClipboard is { } clipboard)
+                clipboard.ReadyChanged += () =>
+                {
+                    if (_dualView == view && !_closing)
+                        UpdateClipboardTools(busy: !HasConnection);
+                };
             if (_selectedRemoteMonitor >= connection.Layout.Monitors.Length)
                 _selectedRemoteMonitor = -1;
             if (request.FullScreenDestinations is { } destinations)

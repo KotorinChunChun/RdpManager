@@ -49,6 +49,7 @@ let peer;
 let channel;
 let canControl = false;
 let viewPaused = true;
+let sourceRevision = 0;
 let latestMove;
 let moveScheduled = false;
 const pressedKeys = new Set();
@@ -66,6 +67,7 @@ function close(message) {
   oldPeer?.close();
   canControl = false;
   viewPaused = true;
+  sourceRevision = 0;
   desktop.srcObject = null;
   desktop.hidden = true;
   byId('pairing').hidden = false;
@@ -127,7 +129,8 @@ create.onclick = async () => {
         if (update.type !== 'permissions') return;
         canControl = update.allowed === true;
         viewPaused = update.paused === true;
-        if (!canControl || viewPaused) release();
+        if (!canControl || viewPaused || sourceRevision !== (update.sourceRevision ?? 0)) release();
+        sourceRevision = update.sourceRevision ?? 0;
         status.textContent = viewPaused ? '共有画面が非表示' : canControl ? '操作許可済み' : '閲覧のみ';
       } catch {}
     };
@@ -165,7 +168,7 @@ join.onclick = async () => {
 disconnect.onclick = () => close('切断しました');
 
 function send(input) {
-  if (channel?.readyState === 'open') channel.send(JSON.stringify(input));
+  if (channel?.readyState === 'open') channel.send(JSON.stringify({ ...input, sourceRevision }));
 }
 
 function position(event, clamp = false) {

@@ -61,7 +61,7 @@ internal static class SessionCapture
         }
     }
 
-    internal static (nint Window, Rectangle Area) GetUnobstructedViewport(Control view, bool sharing = false)
+    internal static (nint Window, Rectangle Area) GetUnobstructedViewport(Control view, bool sharing = false, bool allowMultipleMonitors = false)
     {
         var host = view.FindForm();
         while (host is { TopLevel: false })
@@ -73,7 +73,10 @@ internal static class SessionCapture
         }
 
         var area = view.RectangleToScreen(view.ClientRectangle);
-        if (area.Width <= 0 || area.Height <= 0 || !Screen.FromRectangle(area).Bounds.Contains(area) ||
+        bool onScreen = allowMultipleMonitors
+            ? Screen.AllScreens.Any(screen => screen.Bounds.IntersectsWith(area))
+            : Screen.FromRectangle(area).Bounds.Contains(area);
+        if (area.Width <= 0 || area.Height <= 0 || !onScreen ||
             !host.RectangleToScreen(host.ClientRectangle).Contains(area))
         {
             throw new InvalidOperationException("リモート画面全体がモニターに収まる位置で撮影してください。");

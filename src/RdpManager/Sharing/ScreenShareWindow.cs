@@ -8,8 +8,10 @@ internal sealed class ScreenShareWindow : Form
     private readonly Control _host;
     private readonly Func<Bitmap> _capture;
     private readonly Action<SharedInput> _input;
+    private readonly bool _nativeResolution;
     private readonly Action<bool> _sharingChanged;
     private readonly Label _state = Ui.Label("申請コード待ち");
+    private readonly Label _source = Ui.Label("");
     private readonly TextBox _offer = CodeField();
     private readonly TextBox _answer = CodeField(readOnly: true);
     private readonly CheckBox _allow = new() { Text = "相手の操作を許可", AutoSize = true, Enabled = false, Anchor = AnchorStyles.Left };
@@ -19,11 +21,13 @@ internal sealed class ScreenShareWindow : Form
     private ScreenSharePeer? _peer;
 
     internal ScreenShareWindow(string name, Control host, Func<Bitmap> capture,
-        Action<SharedInput> input, Action<bool> sharingChanged)
+        Action<SharedInput> input, Action<bool> sharingChanged, bool nativeResolution = false,
+        string? source = null, Func<Form, string?>? changeSource = null)
     {
         _host = host;
         _capture = capture;
         _input = input;
+        _nativeResolution = nativeResolution;
         _sharingChanged = sharingChanged;
         Text = WindowTitle.Create("WebRTC画面共有 " + name);
         Icon = Ui.AppIcon;
@@ -61,8 +65,18 @@ internal sealed class ScreenShareWindow : Form
             _host.FindForm()?.Activate();
         });
 
+        _source.Text = source ?? "";
+        var change = Ui.Button("共有対象を変更", (_, _) =>
+        {
+            if (changeSource?.Invoke(this) is string selected)
+            {
+                _source.Text = selected;
+                _peer?.RefreshSource();
+            }
+        });
+        change.Visible = changeSource is not null;
         var layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize,
-            SizeType.Percent, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize);
+            SizeType.Percent, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize);
         layout.Padding = new Padding(12);
         layout.RowStyles[2].Height = layout.RowStyles[4].Height = 50;
         layout.Controls.Add(viewerFile, 0, 0);
@@ -73,12 +87,16 @@ internal sealed class ScreenShareWindow : Form
         layout.Controls.Add(Ui.Row(_copy, _allow), 0, 5);
         layout.Controls.Add(_state, 0, 6);
         layout.Controls.Add(Ui.Row(back, _stop), 0, 7);
+        if (source is not null)
+            layout.Controls.Add(Ui.Row(change, _source), 0, 8);
         Controls.Add(layout);
         var hints = new ToolTip();
         hints.SetToolTip(viewerFile, "rdp-viewer.html を相手のPCで開くか、LAN内のWebサーバーに置きます。");
         hints.SetToolTip(back, "共有を続けてこの画面を閉じます。接続画面が前面にある間だけ共有します。");
         Disposed += (_, _) => { Stop(); hints.Dispose(); };
     }
+
+    internal void PauseSource() => _peer?.RefreshSource();
 
     private static TextBox CodeField(bool readOnly = false) => new()
     {
@@ -95,7 +113,7 @@ internal sealed class ScreenShareWindow : Form
         try
         {
             string offer = ShareProtocol.DecodeOffer(_offer.Text.Trim());
-            peer = _peer = new ScreenSharePeer(_host, _capture, _input);
+            peer = _peer = new ScreenSharePeer(_host, _capture, _input, _nativeResolution);
             peer.Answer += code =>
             {
                 _answer.Text = code;

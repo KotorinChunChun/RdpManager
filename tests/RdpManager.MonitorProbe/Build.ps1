@@ -28,7 +28,7 @@ git -C $vendor apply --reverse --check $patch
 $package = Join-Path $vendor 'crates/rdpmanager-monitor-probe'
 New-Item -ItemType Directory -Force -Path (Join-Path $package 'src') | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Cargo.toml') -Destination $package
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'main.rs') -Destination (Join-Path $package 'src')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'main.rs'),(Join-Path $root 'src/RdpManager.DualMonitor/clipboard.rs') -Destination (Join-Path $package 'src')
 
 $env:CARGO_HOME = Join-Path $scratch 'cargo'
 $target = Join-Path $scratch 'target'

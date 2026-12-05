@@ -31,7 +31,7 @@ if ((git -C $vendor rev-parse HEAD) -ne $revision -or
 $package = Join-Path $vendor 'crates/rdpmanager-dual-monitor'
 New-Item -ItemType Directory -Force -Path (Join-Path $package 'src'),$OutputDirectory | Out-Null
 Copy-Item -LiteralPath (Join-Path $source 'Cargo.toml') -Destination $package
-Copy-Item -LiteralPath (Join-Path $source 'main.rs') -Destination (Join-Path $package 'src')
+Copy-Item -LiteralPath (Join-Path $source 'main.rs'),(Join-Path $source 'clipboard.rs') -Destination (Join-Path $package 'src')
 $flags = @()
 $profile = 'debug'
 if (!$DebugBuild) {

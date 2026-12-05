@@ -1,6 +1,7 @@
 use std::io::{self, BufRead, BufWriter, Write};
 use std::num::{NonZeroU16, NonZeroUsize};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Context as _, ensure};
@@ -26,6 +27,27 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_rustls::rustls::{self, pki_types::PrivatePkcs8KeyDer};
+
+mod clipboard;
+
+struct ClipboardFixture {
+    bridge: clipboard::Bridge,
+    events: Arc<OnceLock<mpsc::UnboundedSender<ServerEvent>>>,
+}
+
+impl ironrdp_cliprdr::backend::CliprdrBackendFactory for ClipboardFixture {
+    fn build_cliprdr_backend(&self) -> Box<dyn ironrdp_cliprdr::backend::CliprdrBackend> {
+        Box::new(self.bridge.clone())
+    }
+}
+
+impl ServerEventSender for ClipboardFixture {
+    fn set_sender(&mut self, sender: mpsc::UnboundedSender<ServerEvent>) {
+        let _ = self.events.set(sender);
+    }
+}
+
+impl ironrdp_server::CliprdrServerFactory for ClipboardFixture {}
 
 const MONITOR_WIDTH: u16 = 800;
 const HEIGHT: u16 = 600;
@@ -260,7 +282,8 @@ async fn main() -> anyhow::Result<()> {
 async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
     let recover = mode == Some("--serve-recover");
     let reboot = mode == Some("--serve-reboot");
-    let fixture_only = recover || reboot
+    let clipboard_mode = matches!(mode, Some("--serve-clipboard-single" | "--serve-clipboard-dual"));
+    let fixture_only = recover || reboot || clipboard_mode
         || matches!(
             mode,
             Some(
@@ -296,7 +319,7 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
                 flags: MonitorFlags::empty(),
             }
         }
-        Some("--serve-single") => layout.truncate(1),
+        Some("--serve-single" | "--serve-clipboard-single") => layout.truncate(1),
         Some("--serve-four") => layout.extend((2..4).map(|index| Monitor {
             left: index * i32::from(MONITOR_WIDTH),
             top: 0,
@@ -318,10 +341,30 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
     } else {
         builder.with_tls(acceptor)
     };
+    let (clipboard_tx, mut clipboard_rx) = mpsc::channel(64);
+    let clipboard = if clipboard_mode {
+        let root: PathBuf = std::env::args_os().nth(2).context("clipboard fixture directory")?.into();
+        let events = Arc::new(OnceLock::<mpsc::UnboundedSender<ServerEvent>>::new());
+        let send = events.clone();
+        let bridge = clipboard::Bridge::new(root, move |message|
+            send.get().is_some_and(|sender| sender.send(ServerEvent::Clipboard(message)).is_ok()), clipboard_tx);
+        let commands = bridge.clone();
+        tokio::task::spawn_blocking(move || {
+            for line in io::stdin().lock().lines().map_while(Result::ok) {
+                if let Ok(command) = serde_json::from_str(&line) {
+                    commands.command(command);
+                }
+            }
+        });
+        Some(Box::new(ClipboardFixture { bridge, events }) as Box<dyn ironrdp_server::CliprdrServerFactory>)
+    } else {
+        None
+    };
     let mut server = builder
         .with_input_handler(fixture())
         .with_display_handler(FixtureDisplay(layout.clone()))
         .with_connection_handler(Some(Box::new(fixture())))
+        .with_cliprdr_factory(clipboard)
         .with_sound_factory(if mode == Some("--serve-mixed-audio") {
             Some(Box::new(FixtureSound::default()))
         } else {
@@ -381,12 +424,21 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
         }
         writeln!(pipe)?;
         pipe.flush()?;
-        while let Some((x, y)) = tokio::select! {
-            result = &mut server_task => { result??; None }
-            coords = click_events.recv() => coords
-        } {
-            writeln!(pipe, "{x} {y}")?;
-            pipe.flush()?;
+        loop {
+            tokio::select! {
+                result = &mut server_task => { result??; break; }
+                notice = clipboard_rx.recv(), if !clipboard_rx.is_closed() => {
+                    if let Some(notice) = notice {
+                        writeln!(pipe, "{}", serde_json::to_string(&notice)?)?;
+                        pipe.flush()?;
+                    }
+                }
+                coords = click_events.recv() => {
+                    let Some((x, y)) = coords else { break; };
+                    writeln!(pipe, "{x} {y}")?;
+                    pipe.flush()?;
+                }
+            }
         }
         return Ok(());
     }

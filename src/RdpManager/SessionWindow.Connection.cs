@@ -77,7 +77,7 @@ internal sealed partial class SessionWindow
         _afterDisconnect = null;
         _fatalError = null;
         HasConnection = false;
-        ReleaseView();
+        ReleaseView(keepNativeShare: useEmbedded && _dualView is not null && request.MonitorChange is not null);
         SetDisplayScaling(request.Options.ShrinkToFit, request.Options.EnlargeToFit);
         SetDesktopSize(request.Options.Width, request.Options.Height);
         if (IsRestarting)
@@ -159,7 +159,7 @@ internal sealed partial class SessionWindow
             _updated();
         }
         _recordHistory?.Invoke("ログオン成功", "");
-        _clipboardTimer.Enabled = _view?.ClipboardMode == ClipboardMode.AutomaticText;
+        _clipboardTimer.Enabled = _view?.ClipboardMode == ClipboardMode.AutomaticText || _dualView?.NativeClipboard is not null;
         LayoutDesktop();
         _markConnected(_profile.Id);
         _ = CompleteSettingsAsync(_request, _working);

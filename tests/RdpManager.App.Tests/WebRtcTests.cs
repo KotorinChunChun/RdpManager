@@ -1,12 +1,14 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using RdpManager;
 using RdpManager.Core;
+using RdpManager.RemoteDesktop;
 using RdpManager.Sharing;
 
 internal static class WebRtcTests
@@ -43,11 +45,13 @@ internal static class WebRtcTests
             {
                 VerifyShareWindowLayout(window);
                 VerifyNativeInput(window);
-                await VerifyBrowserAsync(window, receiver, new Uri(ViewerPath).AbsoluteUri);
+                VerifyRdpFrameInput();
+                await VerifyBrowserAsync(window, receiver, new Uri(ViewerPath).AbsoluteUri, nativeResolution: false);
                 using var server = new TcpListener(IPAddress.Loopback, 0);
                 server.Start();
                 Task page = ServeViewerOnce(server);
-                await VerifyBrowserAsync(window, receiver, $"http://127.0.0.1:{((IPEndPoint)server.LocalEndpoint).Port}/rdp-viewer.html");
+                await VerifyBrowserAsync(window, receiver, $"http://127.0.0.1:{((IPEndPoint)server.LocalEndpoint).Port}/rdp-viewer.html",
+                    nativeResolution: true);
                 await page;
                 result = 0;
             }
@@ -134,19 +138,59 @@ internal static class WebRtcTests
         }
     }
 
-    private static async Task VerifyBrowserAsync(Form window, WebView2 receiver, string uri)
+    private static void VerifyRdpFrameInput()
+    {
+        Rectangle upper = new(0, 0, 2560, 1440);
+        Rectangle lower = new(0, 1440, 1280, 720);
+        Rectangle canvas = Rectangle.Union(upper, lower);
+        var operations = new List<(char Code, int X, int Y, bool Down)>();
+        var input = new NativeSharedInput(canvas, [upper, lower], (code, x, y, _, down) => operations.Add((code, x, y, down)));
+        input.Apply(new SharedInput("button", .75, .875, Pressed: true));
+        input.Apply(new SharedInput("button", .25, .875, Pressed: true));
+        input.Apply(new SharedInput("key", Pressed: true, Code: "ArrowLeft"));
+        input.Release();
+        if (!operations.SequenceEqual(new[] { ('B', 640, 1890, true), ('K', 0xe04b, 0, true),
+                ('B', 640, 1890, false), ('K', 0xe04b, 0, false) }) ||
+            NativeSharedInput.MapPoint(lower, [lower], .25, .75) != new Point(320, 1980))
+            throw new InvalidOperationException($"Native frame input mismatch: {string.Join(", ", operations)}.");
+        var layout = EmbeddedMonitorLayout.FromGeometry([upper, lower], [true, true]);
+        using var view = new DualMonitorView(layout);
+        var desktop = (Bitmap)typeof(DualMonitorView).GetField("_frame", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        using (Graphics graphics = Graphics.FromImage(desktop))
+        {
+            graphics.Clear(Color.Magenta);
+            graphics.FillRectangle(Brushes.Red, upper);
+            graphics.FillRectangle(Brushes.Blue, lower);
+        }
+        using var published = view.CopyShareFrame(canvas, [upper, lower]);
+        if (published.Size != canvas.Size || published.GetPixel(100, 100).ToArgb() != Color.Red.ToArgb() ||
+            published.GetPixel(100, 1500).ToArgb() != Color.Blue.ToArgb() || published.GetPixel(2000, 1500).ToArgb() != Color.Black.ToArgb())
+            throw new InvalidOperationException("Sharing a multiple-screen source did not isolate the selected pixels.");
+        Console.WriteLine("PASS Native coordinates and pixels preserve per-screen offsets, mask gaps, and release browser keys.");
+    }
+
+    private static async Task VerifyBrowserAsync(Form window, WebView2 receiver, string uri, bool nativeResolution)
     {
         var commands = new List<SharedInput>();
+        var sourceArea = new Rectangle(0, 0, 2560, 1440);
+        var alternateArea = new Rectangle(2560, 0, 1280, 1024);
+        Rectangle captureArea = sourceArea;
+        using var desktopBuffer = new DualMonitorView(EmbeddedMonitorLayout.FromGeometry([sourceArea, alternateArea], [true, true]))
+            { Size = new Size(1280, 720) };
+        var sourceFrame = (Bitmap)typeof(DualMonitorView).GetField("_frame", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(desktopBuffer)!;
+        using (Graphics graphics = Graphics.FromImage(sourceFrame))
+        {
+            graphics.FillRectangle(Brushes.CornflowerBlue, sourceArea);
+            graphics.FillRectangle(Brushes.Orange, alternateArea);
+        }
         bool capture = true;
         using var publisher = new ScreenSharePeer(window, () =>
         {
             if (!capture)
                 throw new InvalidOperationException("Test viewport is covered");
-            var image = new Bitmap(640, 360);
-            using var graphics = Graphics.FromImage(image);
-            graphics.Clear(Color.CornflowerBlue);
-            return image;
-        }, commands.Add);
+            return desktopBuffer.CopyShareFrame(captureArea, [captureArea]);
+        }, commands.Add, nativeResolution);
         var failed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         publisher.Failed += message => failed.TrySetResult(message);
         if (receiver.CoreWebView2 is null)
@@ -185,8 +229,11 @@ internal static class WebRtcTests
         string answer = await response.Task;
         await core.ExecuteScriptAsync(
             "document.querySelector('#answer').value = " + JsonSerializer.Serialize(answer) + ";document.querySelector('#join').click()");
-        await Expect(core, "peer?.connectionState === 'connected' && desktop.videoWidth > 0 && " +
-            "Math.abs(desktop.videoWidth / desktop.videoHeight - 16 / 9) < .03");
+        string dimensions = nativeResolution ? "desktop.videoWidth === 2560 && desktop.videoHeight === 1440" :
+            "desktop.videoWidth > 0 && desktop.videoWidth <= 1280 && desktop.videoHeight <= 720 && " +
+            "Math.abs(desktop.videoWidth / desktop.videoHeight - 16 / 9) < .03";
+        await Expect(core, "peer?.connectionState === 'connected' && " + dimensions);
+        string frameSize = await core.ExecuteScriptAsync("desktop.videoWidth + 'x' + desktop.videoHeight");
         await Expect(core, """
             (() => {
               const canvas = document.createElement('canvas');
@@ -211,11 +258,21 @@ internal static class WebRtcTests
         await Expect(core, "status.textContent === '操作許可済み'");
         await core.ExecuteScriptAsync("""
             desktop.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA' }));
-            channel.send(JSON.stringify({ kind: 'button', x: .25, y: .75, pressed: true, button: 0 }));
+            const bounds = desktop.getBoundingClientRect();
+            const scale = Math.min(bounds.width / desktop.videoWidth, bounds.height / desktop.videoHeight);
+            const point = position({ clientX: bounds.left + bounds.width / 2 - desktop.videoWidth * scale / 4,
+              clientY: bounds.top + bounds.height / 2 + desktop.videoHeight * scale / 4 });
+            channel.send(JSON.stringify({ kind: 'button', ...point, pressed: true, button: 0 }));
             """);
         await WaitUntil(() => commands.Any(input => input is { Kind: "key", Code: "KeyA", Pressed: true }) &&
-            commands.Any(input => input is { Kind: "button", X: .25, Y: .75, Pressed: true }));
-        Console.WriteLine($"PASS Chromium ({new Uri(uri).Scheme}) received real WebRTC video pixels and sent mouse and keyboard only after approval");
+            commands.Any(input => input is { Kind: "button", Pressed: true } &&
+                Math.Abs(input.X - .25) < .001 && Math.Abs(input.Y - .75) < .001));
+        var click = commands.First(input => input.Kind == "button");
+        var source = new Rectangle(0, 0, 2560, 1440);
+        var pixel = NativeSharedInput.MapPoint(source, [source], click.X, click.Y);
+        if (pixel is null || Math.Abs(pixel.Value.X - 640) > 1 || Math.Abs(pixel.Value.Y - 1080) > 1)
+            throw new InvalidOperationException($"Browser input selected the wrong pixel: {pixel}.");
+        Console.WriteLine($"PASS Chromium ({new Uri(uri).Scheme}) received {frameSize}; approved input mapped to {pixel} in the 2560x1440 source.");
 
         capture = false;
         await Expect(core, "status.textContent === '共有画面が非表示'");
@@ -226,6 +283,32 @@ internal static class WebRtcTests
             throw new InvalidOperationException("Paused sharing accepted input");
         capture = true;
         await Expect(core, "status.textContent === '操作許可済み'");
+        if (nativeResolution)
+        {
+            using (var picker = new MonitorTargetEditor("共有対象", [sourceArea, alternateArea], [0]))
+            {
+                Program.UseModal<MonitorTargetEditor>(() => picker.ShowDialog(window), dialog =>
+                    ((Button)dialog.CancelButton!).PerformClick());
+                if (picker.DialogResult != DialogResult.Cancel || picker.Result.Length != 0)
+                    throw new InvalidOperationException("Cancelling the selection changed the shared monitor.");
+            }
+            await Expect(core, "desktop.videoWidth === 2560 && desktop.videoHeight === 1440");
+            captureArea = alternateArea;
+            publisher.RefreshSource();
+            await Expect(core, "sourceRevision === 1 && status.textContent === '操作許可済み' && " +
+                "desktop.videoWidth === 1280 && desktop.videoHeight === 1024");
+            commands.Clear();
+            await core.ExecuteScriptAsync(requestInput);
+            await Task.Delay(250);
+            if (commands.Any(input => input.Kind is "key" or "button"))
+                throw new InvalidOperationException("An input queued for the previous monitor was applied.");
+            await core.ExecuteScriptAsync("send({ kind: 'button', x: .25, y: .75, button: 0, pressed: true });");
+            await WaitUntil(() => commands.Any(command => command.Kind == "button"));
+            SharedInput switched = commands.First(command => command.Kind == "button");
+            if (NativeSharedInput.MapPoint(captureArea, [alternateArea], switched.X, switched.Y) != new Point(2880, 768))
+                throw new InvalidOperationException("The switched monitor got the wrong remote coordinates.");
+            Console.WriteLine("PASS Changed source to 1280x1024, rejected stale input and retained the new monitor's origin.");
+        }
         publisher.AllowControl(false);
         await Expect(core, "status.textContent === '閲覧のみ'");
         commands.Clear();

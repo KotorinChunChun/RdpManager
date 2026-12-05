@@ -17,12 +17,14 @@ let track;
 let allowed = false;
 let paused = true;
 let frameEpoch = 0;
+let sourceRevision = 0;
+let sourcePending = false;
 let inputInterval = 0;
 let inputCount = 0;
 
 function sendState() {
   if (channel?.readyState === 'open')
-    channel.send(JSON.stringify({ type: 'permissions', allowed, paused }));
+    channel.send(JSON.stringify({ type: 'permissions', allowed, paused: paused || sourcePending, sourceRevision }));
 }
 
 function waitForIce(connection) {
@@ -42,7 +44,7 @@ function waitForIce(connection) {
   });
 }
 
-async function pair(sdp) {
+async function pair(sdp, nativeResolution) {
   if (peer) return;
   peer = new RTCPeerConnection({ iceServers: [] });
   peer.onconnectionstatechange = () => host.postMessage({ type: 'state', state: peer.connectionState });
@@ -55,7 +57,7 @@ async function pair(sdp) {
     channel.onopen = sendState;
     channel.onclose = () => host.postMessage({ type: 'release' });
     channel.onmessage = e => {
-      if (!allowed || paused || typeof e.data !== 'string' || e.data.length > 450) return;
+      if (!allowed || paused || sourcePending || typeof e.data !== 'string' || e.data.length > 450) return;
       const now = performance.now();
       if (now - inputInterval >= 1000) {
         inputInterval = now;
@@ -68,36 +70,51 @@ async function pair(sdp) {
       }
       try {
         const input = JSON.parse(e.data);
-        if (input && typeof input === 'object') host.postMessage({ type: 'input', input });
+        if (input && typeof input === 'object' && (input.sourceRevision ?? 0) === sourceRevision)
+          host.postMessage({ type: 'input', input });
       } catch {}
     };
   };
   paintBlack();
   const stream = canvas.captureStream(0);
   track = stream.getVideoTracks()[0];
+  if (nativeResolution) track.contentHint = 'detail';
   await peer.setRemoteDescription({ type: 'offer', sdp });
   const video = peer.getTransceivers().find(t => t.receiver.track.kind === 'video');
   if (!video) throw new Error('映像用の接続が申請に含まれていません。');
   video.direction = 'sendonly';
   await video.sender.replaceTrack(track);
   await peer.setLocalDescription(await peer.createAnswer());
+  if (nativeResolution) {
+    try {
+      const parameters = video.sender.getParameters();
+      parameters.degradationPreference = 'maintain-resolution';
+      await video.sender.setParameters(parameters);
+    } catch {
+      // The browser may still adapt to network and encoder constraints.
+    }
+  }
   await waitForIce(peer);
   host.postMessage({ type: 'answer', sdp: peer.localDescription.sdp });
 }
 
-async function frame(jpeg, width, height) {
+async function frame(jpeg, width, height, revision) {
   const epoch = frameEpoch;
   try {
     const img = new Image();
     img.src = 'data:image/jpeg;base64,' + jpeg;
     await img.decode();
-    if (paused || epoch !== frameEpoch) return;
+    if (paused || epoch !== frameEpoch || revision !== sourceRevision) return;
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
     }
     ctx.drawImage(img, 0, 0, width, height);
     track?.requestFrame();
+    if (sourcePending) {
+      sourcePending = false;
+      sendState();
+    }
   } finally {
     host.postMessage({ type: 'frame-done' });
   }
@@ -107,10 +124,15 @@ host.addEventListener('message', async ({ data }) => {
   try {
     switch (data.type) {
       case 'pair':
-        await pair(data.sdp);
+        await pair(data.sdp, data.nativeResolution === true);
         break;
       case 'permissions':
         allowed = data.allowed;
+        if (sourceRevision !== data.sourceRevision) {
+          sourceRevision = data.sourceRevision;
+          sourcePending = true;
+          frameEpoch++;
+        }
         if (paused !== data.paused) {
           frameEpoch++;
           paused = data.paused;
@@ -122,7 +144,7 @@ host.addEventListener('message', async ({ data }) => {
         sendState();
         break;
       case 'frame':
-        await frame(data.jpeg, data.width, data.height);
+        await frame(data.jpeg, data.width, data.height, data.sourceRevision);
         break;
       case 'stop':
         allowed = false;

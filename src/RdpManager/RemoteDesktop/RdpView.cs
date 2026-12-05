@@ -291,7 +291,7 @@ public sealed class RdpView : AxHost
         return source;
     }
 
-    private static bool LocalClipboardIsDisabled()
+    internal static bool LocalClipboardIsDisabled()
     {
         try
         {
