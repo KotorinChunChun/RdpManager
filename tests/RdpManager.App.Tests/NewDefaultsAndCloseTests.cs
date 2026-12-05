@@ -45,17 +45,32 @@ internal static partial class Program
             var profiles = new ProfileStore(Path.Combine(directory, "profiles.json"));
             var existing = new Profile { Name = "確定済み", Host = "fixture.invalid" };
             profiles.Save([existing]);
+            var presetStore = new ResolutionPresetStore(Path.Combine(directory, "resolution-presets.json"));
+            ResolutionPreset custom = new(1512, 945);
+            ResolutionPreset favorite = new(1024, 768);
+            ResolutionPreset hidden = new(800, 600);
+            presetStore.SaveOrderedChoices([hidden, favorite, custom], [favorite, custom], favoritesOnly: true, ["16:10", "4:3"]);
             UseModal<GlobalSettingsEditor>(() =>
             {
-                using var global = new GlobalSettingsEditor(preferences, initial);
+                using var global = new GlobalSettingsEditor(preferences, initial, resolutions: presetStore);
                 global.ShowDialog();
             }, dialog =>
             {
-                UseModal<NewConnectionDefaultsEditor>(() => ButtonNamed(dialog, "初期値を編集").PerformClick(), defaults =>
+                var candidateButton = ButtonNamed(dialog, "候補を編集");
+                var defaultsButton = ButtonNamed(dialog, "初期値を編集");
+                Require(candidateButton.Parent == defaultsButton.Parent && candidateButton.Top < defaultsButton.Top,
+                    "Resolution candidates should appear above new connection defaults.");
+                UseModal<NewConnectionDefaultsEditor>(() => defaultsButton.PerformClick(), defaults =>
                 {
+                    var resolution = ControlOf<ResolutionComboBox>(defaults, box => box.AccessibleName == "解像度");
+                    RequireInsideEditor(defaults, resolution);
+                    ResolutionPreset saved = new(SessionOptions.Default.Width, SessionOptions.Default.Height);
+                    Require(resolution.DropDownStyle == ComboBoxStyle.DropDownList && Equals(resolution.SelectedItem, saved) &&
+                        resolution.Items.Cast<ResolutionPreset>().Take(2).SequenceEqual([custom, favorite]) &&
+                        !resolution.Items.Contains(hidden) && !Children(defaults).OfType<NumericUpDown>().Any(),
+                        "The defaults picker must honor favorites and group order and preserve the current size.");
+                    resolution.SelectedItem = custom;
                     ControlOf<CheckBox>(defaults, box => box.Text == "縦横比を固定").Checked = false;
-                    ControlOf<NumericUpDown>(defaults, box => box.AccessibleName == "横幅").Value = 1024;
-                    ControlOf<NumericUpDown>(defaults, box => box.AccessibleName == "高さ").Value = 768;
                     ControlOf<ComboBox>(defaults, combo => combo.AccessibleName == "スピーカー").SelectedIndex = 0;
                     ControlOf<CheckBox>(defaults, box => box.Text == "拡大表示").Checked = true;
                     ButtonNamed(defaults, "保存").PerformClick();
@@ -63,7 +78,7 @@ internal static partial class Program
                 ButtonNamed(dialog, "保存").PerformClick();
             });
             Require(profiles.Load().Single() == existing, "Saving common settings changed a registered profile.");
-            Require(preferences.Load().NewConnectionOptions is { Width: 1024, Height: 768, LockAspectRatio: false, EnlargeToFit: true, Speaker.Id: "none" },
+            Require(preferences.Load().NewConnectionOptions is { Width: 1512, Height: 945, LockAspectRatio: false, EnlargeToFit: true, Speaker.Id: "none" },
                 "New profile defaults did not persist.");
 
             using var manager = new MainForm(profiles);
@@ -78,6 +93,9 @@ internal static partial class Program
                     "The New menu did not use the saved initial values.");
                 Require(ControlOf<CheckBox>(dialog, box => box.Text == "拡大表示").Checked,
                     "The saved scaling choice was not shown in the new-profile editor.");
+                Require(ControlOf<NumericUpDown>(dialog, box => box.AccessibleName == "横幅").Value == custom.Width &&
+                    ControlOf<NumericUpDown>(dialog, box => box.AccessibleName == "高さ").Value == custom.Height,
+                    "The new-profile editor no longer shows the saved default in its editable size fields.");
                 ButtonNamed(dialog, "キャンセル").PerformClick();
             });
             menu.Close();

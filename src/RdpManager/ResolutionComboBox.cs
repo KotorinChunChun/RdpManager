@@ -33,6 +33,26 @@ internal sealed class ResolutionComboBox : ComboBox
         _popup = new PopupList(this);
     }
 
+    internal void LoadChoices(ResolutionPresetStore store, ResolutionPreset? current = null)
+    {
+        IReadOnlyList<ResolutionPreset> choices;
+        IReadOnlyList<string> groups;
+        try
+        {
+            choices = store.ListForSelection();
+            groups = store.ListGroups();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
+        {
+            choices = ResolutionPresetStore.DefaultSizes;
+            groups = ResolutionPresetStore.DefaultGroupOrder;
+        }
+        if (current is { } size && !choices.Contains(size))
+            choices = [.. choices, size];
+        SetChoices(choices, groupOrder: groups);
+        SelectedItem = current;
+    }
+
     internal void SetChoices(IReadOnlyList<ResolutionPreset> choices, bool includeAutomatic = false,
         IReadOnlyList<string>? groupOrder = null)
     {

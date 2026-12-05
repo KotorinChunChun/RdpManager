@@ -129,16 +129,17 @@ internal sealed class GlobalSettingsEditor : EditorForm
             };
             AddField("", _loadFailure);
         }
+        if (resolutions is not null)
+            AddField("解像度の候補", Ui.Button("候補を編集", (_, _) => EditResolutions(resolutions, resolutionsSaved)));
         AddField("新規接続先", Ui.Button("初期値を編集", (_, _) =>
         {
-            var editor = new NewConnectionDefaultsEditor(_newConnectionOptions ?? SessionOptions.Default);
+            var editor = new NewConnectionDefaultsEditor(_newConnectionOptions ?? SessionOptions.Default,
+                resolutions ?? new ResolutionPresetStore());
             SettingsWindow.Show(this, editor, result =>
             {
                 if (result == DialogResult.OK) _newConnectionOptions = editor.Options;
             });
         }));
-        if (resolutions is not null)
-            AddField("解像度の候補", Ui.Button("候補を編集", (_, _) => EditResolutions(resolutions, resolutionsSaved)));
         AddField("クリップボード", _clipboard);
         AddField("", new Label
         {
@@ -245,17 +246,19 @@ internal sealed class GlobalSettingsEditor : EditorForm
 internal sealed class NewConnectionDefaultsEditor : EditorForm
 {
     private readonly OptionsFields _fields;
+    private readonly ResolutionComboBox _resolution = new() { DropDownStyle = ComboBoxStyle.DropDownList, DropDownWidth = 260 };
     private readonly CheckBox _shrink = new() { Text = "縮小表示", AutoSize = true };
     private readonly CheckBox _enlarge = new() { Text = "拡大表示", AutoSize = true };
     internal SessionOptions Options { get; private set; }
 
-    internal NewConnectionDefaultsEditor(SessionOptions options) : base("新規接続先の初期値")
+    internal NewConnectionDefaultsEditor(SessionOptions options, ResolutionPresetStore resolutions) : base("新規接続先の初期値")
     {
         Options = options;
         _fields = new OptionsFields(options);
         _shrink.Checked = options.ShrinkToFit;
         _enlarge.Checked = options.EnlargeToFit;
-        AddField("解像度", _fields.SizeInput);
+        _resolution.LoadChoices(resolutions, new ResolutionPreset(options.Width, options.Height));
+        AddField("解像度", _resolution);
         AddField("", _fields.AspectLock);
         AddField("マイク", _fields.Input);
         AddField("スピーカー", _fields.Output);
@@ -265,7 +268,13 @@ internal sealed class NewConnectionDefaultsEditor : EditorForm
     protected override void ReadValues()
     {
         _fields.CheckAvailable();
-        Options = _fields.Read() with { ShrinkToFit = _shrink.Checked, EnlargeToFit = _enlarge.Checked, RemoteSpeaker = null };
+        if (_resolution.SelectedItem is not ResolutionPreset size)
+            throw new InvalidDataException("初期解像度を選んでください。");
+        Options = _fields.Read() with
+        {
+            Width = size.Width, Height = size.Height, ShrinkToFit = _shrink.Checked,
+            EnlargeToFit = _enlarge.Checked, RemoteSpeaker = null
+        };
     }
 }
 

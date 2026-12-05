@@ -544,9 +544,7 @@ internal sealed class OptionsFields
     internal ComboBox CreatePresetPicker(ResolutionPresetStore store)
     {
         var picker = new ResolutionComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DropDownWidth = 260 };
-        try { picker.SetChoices(store.ListForSelection(), groupOrder: store.ListGroups()); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-        { picker.SetChoices(ResolutionPresetStore.DefaultSizes); }
+        picker.LoadChoices(store);
         picker.SelectionChangeCommitted += (_, _) =>
         {
             if (picker.SelectedItem is ResolutionPreset preset)
