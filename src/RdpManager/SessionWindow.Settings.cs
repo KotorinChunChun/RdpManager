@@ -199,6 +199,7 @@ internal sealed partial class SessionWindow
         if (view != _view || !HasConnection || _closing)
             return;
         FinishSettings(request);
+        _ = StartAutomaticRecordingAsync();
     }
 
     private void FinishSettings(SettingsRequest request)

@@ -47,7 +47,8 @@ internal sealed class DualMonitorView : Control
     internal EmbeddedMonitorLayout MonitorLayout => _monitors;
     internal Size DisplayedSize => Source.Size;
     internal bool HasRecordingFrame => _hasFrame;
-    internal bool CanRecordRemoteAudio { get; private set; }
+    internal bool? RecordingAudioAvailability { get; private set; }
+    internal bool CanRecordRemoteAudio => RecordingAudioAvailability == true;
     internal event Action<byte[]>? RecordingAudio;
     internal void EnableRecordingAudio(bool enabled) => Send('A', 0, down: enabled);
 
@@ -200,7 +201,7 @@ internal sealed class DualMonitorView : Control
                         break;
                     case (byte)'C':
                         await pipe.ReadExactlyAsync(code, read);
-                        CanRecordRemoteAudio = code[0] == 1;
+                        RecordingAudioAvailability = code[0] == 1;
                         break;
                     case (byte)'A':
                         await pipe.ReadExactlyAsync(audioHeader, read);

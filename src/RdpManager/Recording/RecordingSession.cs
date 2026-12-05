@@ -2,19 +2,25 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using RdpManager.Core;
 using RdpManager.RemoteDesktop;
 
 namespace RdpManager.Recording;
 
-internal enum RecordingFormat { Mp4, Gif, Apng }
-
 internal sealed record RecordingOptions(string Directory, RecordingFormat Format, int Fps, bool Pointer,
-    string? Microphone = null, bool RemoteAudio = false, string? Ffmpeg = null);
+    string? Microphone = null, bool RemoteAudio = false, string? Ffmpeg = null)
+{
+    internal RecordingPreference ToPreference() => new(Directory, Format, Fps, Pointer, Microphone, RemoteAudio);
+}
+
+internal sealed record RecordingFile(int Screen, string Path, byte[]? PreviewPng);
+internal sealed record SavedRecording(int Part, TimeSpan Duration, RecordingFile[] Files);
 
 internal sealed class RecordingSession
 {
     private readonly RecordingOptions _options;
     private readonly List<Task<string[]>> _saved = [];
+    private readonly Action<SavedRecording, Rectangle>? _completed;
     private DualMonitorView? _source;
     private RecordingSegment? _segment;
     private long _recordedTicks;
@@ -24,15 +30,16 @@ internal sealed class RecordingSession
     internal TimeSpan Elapsed => TimeSpan.FromTicks(_recordedTicks + (_segment?.Elapsed.Ticks ?? 0));
     internal string Directory { get; }
 
-    internal RecordingSession(RecordingOptions options)
+    internal RecordingSession(RecordingOptions options, Action<SavedRecording, Rectangle>? completed = null)
     {
         _options = options;
+        _completed = completed;
         string id = Guid.NewGuid().ToString("N");
         Directory = Path.Combine(options.Directory, $"RDP-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{id[..12]}");
         System.IO.Directory.CreateDirectory(Directory);
     }
 
-    internal void Sample(DualMonitorView view)
+    internal void Sample(DualMonitorView view, Func<Rectangle>? captureArea = null)
     {
         if (!view.HasRecordingFrame) return;
         try
@@ -40,8 +47,10 @@ internal sealed class RecordingSession
             if (!ReferenceEquals(view, _source))
             {
                 Pause();
+                Rectangle area = captureArea?.Invoke() ?? Rectangle.Empty;
                 _segment = new RecordingSegment(Directory, ++_part, _options,
-                    view.MonitorLayout.Monitors.Select(monitor => monitor.Size).ToArray());
+                    view.MonitorLayout.Monitors.Select(monitor => monitor.Size).ToArray(),
+                    _completed is null ? null : result => _completed(result, area));
                 _source = view;
                 if (_options.RemoteAudio)
                 {
@@ -104,6 +113,7 @@ internal sealed class RecordingSegment
     private readonly Size[] _sizes;
     private readonly string _directory;
     private readonly int _part;
+    private readonly Action<SavedRecording>? _completed;
     private readonly Task<string[]> _completion;
     private readonly MicrophoneRecording? _microphone;
     private FileStream? _remoteAudio;
@@ -114,12 +124,14 @@ internal sealed class RecordingSegment
     private readonly byte[] _silence = new byte[48_000];
     internal TimeSpan Elapsed => _clock.Elapsed;
 
-    internal RecordingSegment(string directory, int part, RecordingOptions options, Size[] sizes)
+    internal RecordingSegment(string directory, int part, RecordingOptions options, Size[] sizes,
+        Action<SavedRecording>? completed = null)
     {
         _directory = directory;
         _part = part;
         _options = options;
         _sizes = sizes;
+        _completed = completed;
         if (options.RemoteAudio)
         {
             _remoteAudioPath = Path.Combine(directory, $".audio-{part:000}.pcm");
@@ -193,6 +205,7 @@ internal sealed class RecordingSegment
         var writers = new IRecordingWriter?[_sizes.Length];
         var files = _sizes.Select((_, index) => Path.Combine(_directory, $"画面{index + 1:00}-区間{_part:000}.{Extension()}")).ToArray();
         byte[][]? previous = null;
+        byte[]?[] previews = new byte[]?[_sizes.Length];
         long previousIndex = 0;
         try
         {
@@ -205,8 +218,13 @@ internal sealed class RecordingSegment
                         previous = batch.Frames.Select(ReadPixels).ToArray();
                         previousIndex = 0;
                         for (int index = 0; index < writers.Length; index++)
+                        {
                             try { writers[index] = CreateWriter(Partial(files[index]), _sizes[index]); }
                             catch (Exception ex) when (Expected(ex)) { errors.Add($"{files[index]}: {ex.Message}"); }
+                            if (_completed is not null)
+                                try { previews[index] = CreatePreview(batch.Frames[index]); }
+                                catch (Exception ex) when (Expected(ex)) { errors.Add($"画面 {index + 1} のサムネイル: {ex.Message}"); }
+                        }
                     }
                     else
                     {
@@ -276,6 +294,14 @@ internal sealed class RecordingSegment
         }
         DeleteTemporary(_microphone?.Path);
         DeleteTemporary(_remoteAudioPath);
+        if (_completed is not null)
+        {
+            RecordingFile[] saved = files.Select((file, index) => new RecordingFile(index + 1, file, previews[index]))
+                .Where(file => File.Exists(file.Path)).ToArray();
+            if (saved.Length > 0)
+                try { _completed(new SavedRecording(_part, Elapsed, saved)); }
+                catch (Exception ex) when (Expected(ex)) { errors.Add($"録画履歴: {ex.Message}"); }
+        }
         return errors.ToArray();
 
         void AddFrames(long duration)
@@ -299,6 +325,16 @@ internal sealed class RecordingSegment
             try { File.Delete(path); }
             catch (IOException ex) { errors.Add($"{path}: {ex.Message}"); }
         }
+    }
+
+    private static byte[] CreatePreview(Bitmap frame)
+    {
+        float scale = Math.Min(176f / frame.Width, 112f / frame.Height);
+        using var preview = new Bitmap(frame, new Size(Math.Max(1, (int)(frame.Width * scale)),
+            Math.Max(1, (int)(frame.Height * scale))));
+        using var stream = new MemoryStream();
+        preview.Save(stream, ImageFormat.Png);
+        return stream.ToArray();
     }
 
     private IRecordingWriter CreateWriter(string path, Size size) => _options.Format switch

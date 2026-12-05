@@ -9,7 +9,6 @@ internal sealed class FullScreenBar : IDisposable
     private readonly Control _presentation;
     private readonly Control _toolbar;
     private readonly Func<bool> _popupOpen;
-    private readonly Func<int> _minimumToolbarWidth;
     private readonly Panel _bar = new() { Visible = false, BackColor = Ui.Canvas };
     private readonly Panel _middle = new();
     private readonly PinButton _pin = new();
@@ -45,13 +44,12 @@ internal sealed class FullScreenBar : IDisposable
 
     internal FullScreenBar(Control presentation, Control toolbar, string connectionName, Action leave,
         Func<bool>? popupOpen = null, Action<Point>? dragToWindow = null, bool exitInToolbar = false,
-        Func<int>? minimumToolbarWidth = null, Func<string>? sourceName = null,
+        Func<string>? sourceName = null,
         int? pinRgb = null, Func<int?, bool>? savePinColor = null)
     {
         _presentation = presentation;
         _toolbar = toolbar;
         _popupOpen = popupOpen ?? (() => false);
-        _minimumToolbarWidth = minimumToolbarWidth ?? (() => _presentation.LogicalToDeviceUnits(235));
         _targetName = connectionName;
         _sourceName = sourceName;
         _pinRgb = pinRgb;
@@ -202,6 +200,7 @@ internal sealed class FullScreenBar : IDisposable
         _connectionName.ForeColor = foreground;
         _pin.BackColor = _pinRgb.HasValue || !_pin.Pinned ? background : Ui.Accent;
         _pin.ForeColor = foreground;
+        Position();
     }
 
     internal void Exit()
@@ -311,7 +310,7 @@ internal sealed class FullScreenBar : IDisposable
         if (_toolbar is SessionToolRow row)
             return PositionSplitRow(row, viewport, pinWidth);
         int toolbarWidth = _toolbar.GetPreferredSize(new Size(int.MaxValue, 0)).Width;
-        int minimumToolbarWidth = _minimumToolbarWidth();
+        int minimumToolbarWidth = _presentation.LogicalToDeviceUnits(235);
         bool toolsOnLeft = _relativeLeft >= 0.5;
         int midpoint = (available + 1) / 2;
         int nameWidth = TextRenderer.MeasureText(_connectionName.Text, _connectionName.Font, Size.Empty,

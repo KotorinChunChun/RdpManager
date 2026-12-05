@@ -1,0 +1,38 @@
+using System.Runtime.InteropServices;
+
+namespace RdpManager.Windows;
+
+internal static class ExplorerSelection
+{
+    internal static void Open(string[] files)
+    {
+        if (files.Length == 0) return;
+        nint folder = 0;
+        var ids = new nint[files.Length];
+        var children = new nint[files.Length];
+        try
+        {
+            Marshal.ThrowExceptionForHR(SHParseDisplayName(Path.GetDirectoryName(files[0])!, 0, out folder, 0, out _));
+            for (int index = 0; index < files.Length; index++)
+            {
+                Marshal.ThrowExceptionForHR(SHParseDisplayName(files[index], 0, out ids[index], 0, out _));
+                children[index] = ILFindLastID(ids[index]);
+            }
+            Marshal.ThrowExceptionForHR(SHOpenFolderAndSelectItems(folder, (uint)children.Length, children, 0));
+        }
+        finally
+        {
+            foreach (nint id in ids) Marshal.FreeCoTaskMem(id);
+            Marshal.FreeCoTaskMem(folder);
+        }
+    }
+
+    [DllImport("shell32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern int SHParseDisplayName(string name, nint binding, out nint id, uint attributes, out uint returned);
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern nint ILFindLastID(nint id);
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHOpenFolderAndSelectItems(nint folder, uint count, [In] nint[] items, uint flags);
+}

@@ -191,21 +191,37 @@ internal sealed partial class SessionWindow
             await Task.Delay(180);
             if (view == _view && dual == _dualView && HasConnection)
             {
-                using Bitmap image = dual?.CopyDisplayedFrame() ?? SessionCapture.Capture(view!);
-                Clipboard.SetImage(image);
+                Rectangle area = CaptureWorkingArea();
+                using Bitmap image = dual?.CopyDisplayedFrame() ?? CaptureToast.WithoutToasts(() =>
+                {
+                    var capture = SessionCapture.Capture(view!, out var viewport);
+                    area = Screen.FromRectangle(viewport.Area).WorkingArea;
+                    return capture;
+                });
+                string? path = null;
+                var results = new List<string>();
+                try
+                {
+                    Clipboard.SetImage(image);
+                    results.Add("クリップボードにコピーしました。");
+                }
+                catch (ExternalException ex) { results.Add($"クリップボードにコピーできません。{ex.Message}"); }
                 try
                 {
                     if (_screenshots?.Folder() is { Length: > 0 } folder)
-                        SessionCapture.SavePng(image, _profile.Name, folder);
+                    {
+                        path = SessionCapture.SavePng(image, _profile.Name, folder);
+                        results.Add($"PNGを保存しました。{Path.GetFileName(path)}");
+                    }
                 }
                 catch (Exception ex) when (Expected(ex) || ex is IOException or ExternalException)
                 {
-                    ReportError($"クリップボードにコピーしました。PNGを保存できません。{ex.Message}");
-                    return;
+                    results.Add($"PNGを保存できません。{ex.Message}");
                 }
                 ReportError("");
-                if (_captureButton.Visible)
-                    _hint.Show("クリップボードにコピーしました。", _captureButton, _captureButton.Width / 2, _captureButton.Height, 1800);
+                var snapshot = new Bitmap(image);
+                CaptureToast.Display(area, string.Join("\n", results),
+                    new CaptureToastItem("スクリーンショット", snapshot, path, snapshot));
             }
         }
         catch (Exception ex) when (Expected(ex) || ex is IOException or ExternalException)

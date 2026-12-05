@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using RdpManager.Core;
 using RdpManager.RemoteDesktop;
+using RdpManager.Recording;
 using RdpManager.Windows;
 
 namespace RdpManager;
@@ -169,6 +170,28 @@ internal sealed class ProfileEditor : EditorForm
         AddField("スピーカー", _options.Output);
         AddField("接続先の再生機器", _options.RemoteOutput.Control);
         AddField("クリップボード", _clipboard);
+        var autoRecording = Ui.Button(profile.AutoRecording is null ? "無効" : "有効");
+        autoRecording.Click += async (_, _) =>
+        {
+            autoRecording.Enabled = false;
+            string? ffmpeg = null, encoderIssue = null, microphoneIssue = null;
+            string[] microphones = [];
+            try { ffmpeg = FfmpegRecording.Find(); }
+            catch (InvalidOperationException ex) { encoderIssue = ex.Message; }
+            if (ffmpeg is not null)
+            {
+                try { microphones = await FfmpegRecording.MicrophonesAsync(ffmpeg); }
+                catch (IOException ex) { microphoneIssue = ex.Message; }
+            }
+            if (IsDisposed) return;
+            autoRecording.Enabled = true;
+            using var editor = new RecordingEditor(_name.Text, true, ffmpeg, encoderIssue, microphones, microphoneIssue,
+                configureAuto: true, saved: Result.AutoRecording);
+            if (editor.ShowDialog(this) != DialogResult.OK) return;
+            Result = Result with { AutoRecording = editor.AutoEnabled ? editor.Result?.ToPreference() : null };
+            autoRecording.Text = Result.AutoRecording is null ? "無効" : "有効";
+        };
+        AddField("自動録画", autoRecording);
         var inheritance = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
         foreach (var (field, title) in new (InheritedSettings, string)[]
         {

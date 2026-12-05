@@ -94,6 +94,7 @@ internal sealed partial class SessionWindow
                     return;
                 LoginCompleted();
                 FinishSettings(request);
+                _ = StartAutomaticRecordingAsync();
                 if (passwordToSave is not null)
                 {
                     try

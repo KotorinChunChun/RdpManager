@@ -27,6 +27,7 @@ internal static class Program
         }
 
         string dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), dataName);
+        ScreenshotDragFiles.CleanStale();
         var store = new ProfileStore(Path.Combine(dataDirectory, "profiles.json"));
         var resolutions = new ResolutionPresetStore(Path.Combine(dataDirectory, "resolution-presets.json"));
         using var window = new MainForm(store, resolutions, isTest);

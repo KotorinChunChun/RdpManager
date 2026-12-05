@@ -4,6 +4,8 @@ using System.Drawing.Imaging;
 using System.Text.Json;
 using RdpManager;
 using RdpManager.Recording;
+using RdpManager.Core;
+using RdpManager.Windows;
 
 internal static partial class Program
 {
@@ -101,6 +103,131 @@ internal static partial class Program
             PngFrameControls(Path.Combine(directory, "画面01-区間002.apng")).Count == 1,
             "Recording did not finalize separate screens and resume with a new interval.");
         Console.WriteLine("PASS APNG pixel equality, GIF delta/timing, 30 fps MP4, two synthetic audio tracks, screen and segment files");
+    }
+
+    private static void VerifyCaptureDelivery(MainForm owner, string root)
+    {
+        string recordDir = Path.Combine(root, "delivery-fixture");
+        var settingsStore = new ProfileStore(Path.Combine(recordDir, "profiles.json"));
+        var globalStore = new GlobalPreferenceStore(Path.Combine(recordDir, "settings.json"));
+        var first = new Profile
+        {
+            Name = "Recorded fixture", Host = "127.0.0.1", FullScreenPinRgb = 0xF5C35A,
+            AutoRecording = new RecordingPreference(recordDir, RecordingFormat.Apng, 5, false)
+        };
+        var second = new Profile { Name = "Unrecorded fixture", Host = "127.0.0.2" };
+        settingsStore.Save([first, second]);
+        var saved = settingsStore.Load();
+        Require(saved[0].AutoRecording == first.AutoRecording && saved[0].FullScreenPinRgb == first.FullScreenPinRgb &&
+            saved[1].AutoRecording is null && saved[1].FullScreenPinRgb is null, "Independent recording or pin preferences were changed by persistence.");
+        foreach (string? sourceName in new string?[] { "Fixture PC", "", null })
+        {
+            globalStore.Save(new GlobalPreferences { FullScreenSourceName = sourceName });
+            Require(globalStore.Load().FullScreenSourceName == sourceName, "Unset, hidden and custom source names were not distinguished.");
+        }
+
+        string clipFolder = Path.Combine(recordDir, "clip");
+        Directory.CreateDirectory(clipFolder);
+        var history = new LastRecordingStore(Path.Combine(recordDir, "index"));
+        var options = new RecordingOptions(clipFolder, RecordingFormat.Apng, 5, false);
+        var dimensions = new Size(32, 24);
+        var segments = new List<SavedRecording>();
+        foreach (int part in new[] { 2, 1 })
+        {
+            var segment = new RecordingSegment(clipFolder, part, options, [dimensions, dimensions], result =>
+            {
+                segments.Add(result);
+                history.Save(first.Id, result.Part, result.Files.Select(file => file.Path).ToArray());
+            });
+            segment.Sample(index => FixtureFrame(dimensions, index > 0));
+            Require(segment.Seal().GetAwaiter().GetResult().Length == 0, "Recording delivery fixture could not finish.");
+        }
+        string[] files = new LastRecordingStore(Path.Combine(recordDir, "index")).ExistingFiles(first.Id);
+        Require(files.SequenceEqual(segments[0].Files.Select(file => file.Path)) &&
+            segments[0].Files.Select(file => file.Screen).SequenceEqual([1, 2]) &&
+            segments[0].Files.All(file => file.PreviewPng is { Length: > 8 }) &&
+            history.ExistingFiles(second.Id).Length == 0,
+            "The completed recording index lost a screen, changed profiles or rolled back to an earlier segment.");
+        var videoItem = new CaptureToastItem("画面 2", null, files[1]);
+        Require(videoItem.CreateDragData(out string? videoTemp).GetDataPresent(DataFormats.FileDrop) && videoTemp is null,
+            "A recording drag did not use the matching saved file.");
+
+        var screenshot = FixtureFrame(dimensions, false);
+        var imageItem = new CaptureToastItem("スクリーンショット", screenshot, Screenshot: screenshot);
+        Rectangle workArea = Screen.FromControl(owner).WorkingArea;
+        using var toast = new CaptureToast(workArea, "撮影結果", imageItem);
+        string[] prior = Directory.Exists(ScreenshotDragFiles.Root) ? Directory.GetFiles(ScreenshotDragFiles.Root) : [];
+        owner.Activate();
+        Application.DoEvents();
+        nint foreground = NativeInput.GetForegroundWindow();
+        toast.Show();
+        Application.DoEvents();
+        Require(toast.Visible && workArea.Contains(toast.Bounds) && NativeInput.GetForegroundWindow() == foreground,
+            $"Toast {toast.Handle:X} {toast.Bounds} in {workArea}, visible {toast.Visible}; owner {owner.Handle:X}; foreground {foreground:X} -> {NativeInput.GetForegroundWindow():X}.");
+        Require(CaptureToast.WithoutToasts(() => !toast.Visible) && toast.Visible,
+            "A previous capture toast could obstruct the next screenshot.");
+        long now = Environment.TickCount64;
+        toast.Advance(now + 3400, false);
+        toast.Advance(now + 9000, true);
+        Require(toast.Visible && (Directory.Exists(ScreenshotDragFiles.Root) ? Directory.GetFiles(ScreenshotDragFiles.Root) : [])
+            .Except(prior).Count() == 0, "A hovered toast expired or created a PNG before starting a drag.");
+        var dragData = imageItem.CreateDragData(out string? temporary);
+        Require(dragData.GetDataPresent(DataFormats.Bitmap) && dragData.GetDataPresent(DataFormats.FileDrop) &&
+            temporary is not null && File.Exists(temporary), "Screenshot drag is missing either image data or a readable PNG.");
+        toast.Advance(now + 11000, false);
+        Require(toast.IsDisposed && File.Exists(temporary!), "Closing the notification deleted a file before the drop target could read it.");
+        using (var read = new Bitmap(temporary!))
+            Require(read.Size == dimensions, "The dropped image did not preserve the original dimensions.");
+        ScreenshotDragFiles.Release(temporary!, TimeSpan.FromMilliseconds(150));
+        Require(SpinWait.SpinUntil(() => !File.Exists(temporary!), TimeSpan.FromSeconds(3)),
+            "The temporary PNG was not cleaned after its retention period.");
+        VerifyExplorerRecordingSelection(files);
+        File.Delete(files[0]);
+        Require(history.ExistingFiles(first.Id).SequenceEqual([files[1]]), "The recording command still includes deleted files.");
+        Console.WriteLine("PASS Per-profile recording history, previews, inactive toast timeout and retained screenshot drag payload");
+    }
+
+    private static void VerifyExplorerRecordingSelection(string[] files)
+    {
+        string parent = Path.GetDirectoryName(files[0])!;
+        string[] expected = files.Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")!)!;
+        var priorWindows = new HashSet<int>();
+        foreach (dynamic window in shell.Windows())
+            priorWindows.Add((int)window.HWND);
+        ExplorerSelection.Open(files);
+
+        var started = Stopwatch.StartNew();
+        bool selected = false;
+        dynamic? fixtureWindow = null;
+        try
+        {
+            do
+            {
+                Application.DoEvents();
+                foreach (dynamic window in shell.Windows())
+                {
+                    try
+                    {
+                        if (!string.Equals((string)window.Document.Folder.Self.Path, parent, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (!priorWindows.Contains((int)window.HWND)) fixtureWindow = window;
+                        var actual = new List<string>();
+                        foreach (dynamic item in window.Document.SelectedItems())
+                            actual.Add((string)item.Path);
+                        selected |= actual.Order(StringComparer.OrdinalIgnoreCase).SequenceEqual(expected);
+                    }
+                    catch (System.Runtime.InteropServices.COMException) { }
+                    catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { }
+                }
+                if (!selected) Thread.Sleep(50);
+            } while (!selected && started.Elapsed < TimeSpan.FromSeconds(5));
+            Require(selected, "Windows Explorer did not select both finalized recordings from the latest interval.");
+        }
+        finally
+        {
+            fixtureWindow?.Quit();
+        }
     }
 
     private static byte[] Quantize(byte[] source)

@@ -138,9 +138,12 @@ internal sealed partial class SessionWindow : Form
         Func<GlobalPreferences>? preferences = null, Action<SessionWindow>? selectClipboardTarget = null,
         Func<SessionWindow, bool>? isClipboardTarget = null, Action<string, string>? recordHistory = null,
         Action<SessionWindow>? closeDetached = null, Action<SessionWindow, Point>? detachAt = null,
-        Func<Guid, bool, bool>? saveClipboardOverride = null, Func<Guid, int?, bool>? savePinColor = null)
+        Func<Guid, bool, bool>? saveClipboardOverride = null, Func<Guid, int?, bool>? savePinColor = null,
+        LastRecordingStore? lastRecordings = null, Control? noticeHost = null)
     {
         _profile = profile;
+        _lastRecordings = lastRecordings;
+        _noticeHost = noticeHost;
         _passwords = new RdpPasswordStore(isTest);
         _request = new SettingsRequest(initial, saveDefault);
         _scaleToFit = initial.ShrinkToFit;
@@ -190,6 +193,10 @@ internal sealed partial class SessionWindow : Form
         _exitFullScreenButton = new ToolbarButton("全画面解除", ToolbarIcon.Restore, _hint, (_, _) => ToggleFullScreen());
         _captureButton = new ToolbarButton("スクリーンショット", ToolbarIcon.Camera, _hint, async (_, _) => await SaveScreenshotAsync());
         _recordButton = new ToolbarButton("録画", ToolbarIcon.Record, _hint, async (_, _) => await ToggleRecordingAsync());
+        _recordButton.Margin = Padding.Empty;
+        _recordMenuButton = new ToolbarButton("録画メニュー", ToolbarIcon.DownArrow, _hint,
+            (sender, _) => ShowRecordingMenu(((ToolbarButton)sender!).CommandAnchor)) { Width = 24 };
+        new RemoteClickMenuDismissal(_recordMenu, _surface);
         _recordingTimer.Tick += (_, _) => CaptureRecordingTick();
         _clipboardSend = new ToolbarButton("クリップボードを手元から接続先へ", ToolbarIcon.ClipboardSend, _hint,
             async (_, _) => await TransferClipboardAsync(toRemote: true));
@@ -239,16 +246,17 @@ internal sealed partial class SessionWindow : Form
         _disconnectButton = new ToolbarButton("切断", ToolbarIcon.Disconnect, _hint, (_, _) => RequestDisconnect());
         _hideButton = new ToolbarButton("非表示", ToolbarIcon.Hide, _hint, (_, _) => HidePresentation());
         _toolbar = new SessionToolRow([_resolution, .. _monitorResolutions], [_dockGrip, _keyButton, _dualLayoutButton,
-            _audio.Microphone, _audio.Speaker, _clipboardToggle, _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _retry, _rollback],
+            _audio.Microphone, _audio.Speaker, _clipboardToggle, _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _recordMenuButton, _retry, _rollback],
             [.. resolutionControls, _fitWindowButton, _shrinkButton, _enlargeButton, _hideButton,
                 _fullScreenButton, _exitFullScreenButton,
                 _disconnectButton, _settings],
             [_fullScreenButton, _exitFullScreenButton, _disconnectButton, _settings],
             [.. resolutionControls, _dockGrip, _keyButton, _dualLayoutButton, _audio.Microphone, _audio.Speaker, _retry, _rollback,
                 _clipboardToggle, _fitWindowButton, _hideButton,
-                _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _shrinkButton, _enlargeButton], _surface, _hint, ScheduleAutomaticResize);
+                _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _recordMenuButton, _shrinkButton, _enlargeButton], _surface, _hint, ScheduleAutomaticResize);
         _toolbar.ConfigureResolutionGroup(_fullScreenDestinationButton, _monitorResolutionButton,
             _monitorResolutions.Select(field => (Control)field.Input).ToArray());
+        _toolbar.PairRecordingCommands(_recordButton, _recordMenuButton);
         _toolbar.SetAvailable(hideHost is not null, _dockGrip);
         UpdateRemoteMonitorCommands();
         _detail.Margin = new Padding(10, 2, 10, 6);
@@ -259,7 +267,7 @@ internal sealed partial class SessionWindow : Form
         _presentation.Controls.Add(_layout);
         _fullScreenBar = new FullScreenBar(_presentation, _toolbar, _profile.Name, ToggleFullScreen,
             () => _takingScreenshot || _resolution.Input.DroppedDown || _monitorResolutions.Any(field => field.Input.DroppedDown) ||
-                _toolbar.IsMenuOpen || _monitorResolutionMenu.Visible || _audio.IsOpen ||
+                _toolbar.IsMenuOpen || _recordMenu.Visible || _monitorResolutionMenu.Visible || _audio.IsOpen ||
                 _keyMenu.Visible || _dualLayoutMenu.Visible || connectionMenuOpen?.Invoke() == true,
             DragOutOfFullScreen, exitInToolbar: true,
             sourceName: () => _preferences().FullScreenSourceName ?? Environment.MachineName,
@@ -445,6 +453,7 @@ internal sealed partial class SessionWindow : Form
                 field.Dispose();
             _audio.Dispose();
             _keyMenu.Dispose();
+            _recordMenu.Dispose();
             _dualLayoutMenu.Dispose();
             _monitorResolutionMenu.Dispose();
             _hint.Dispose();

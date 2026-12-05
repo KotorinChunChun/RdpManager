@@ -45,6 +45,22 @@ internal static partial class Program
             "The narrow multi-monitor toolbar did not fold next to the destination command.");
         window.ClientSize = new Size(1800, 500);
         VerifyExpanded();
+        foreach (int offset in new[] { 0, 760, 1620 })
+        {
+            var gap = new Rectangle(offset, 0, 150, toolbar.Height);
+            toolbar.SetPinGap(gap);
+            VerifyExpanded();
+            var commands = toolbar.Controls.Cast<Control>().Where(command => command.Visible).ToArray();
+            Require(commands.All(command => !gap.IntersectsWith(command.Bounds)), "Toolbar commands overlapped the full-screen pin.");
+            if (offset == 760)
+                Require(commands.Any(command => command.Right <= gap.Left) && commands.Any(command => command.Left >= gap.Right),
+                    "Centered full-screen controls did not use both sides.");
+        }
+        toolbar.SetPinGap(null);
+        toolbar.SetRemoteResolutionCount(2);
+        Require(toolbar.Controls.OfType<ResolutionComboBox>().Count(combo => combo.Visible) == 2,
+            "Changing the count did not update the displayed selectors.");
+        toolbar.SetRemoteResolutionCount(4);
         window.ClientSize = new Size(930, 500);
 
         void VerifyExpanded()

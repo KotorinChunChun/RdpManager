@@ -102,6 +102,7 @@ internal static partial class Program
             new("disconnect", VerifyDisconnectConfirmation, "Disconnect in a tab asks for confirmation and cancellation keeps the session"),
             new("screenshot", () => VerifyScreenshotPreferences(Catalog(), directory), "Screenshot folder settings and optional PNG use the specified path"),
             new("recording", () => VerifyRecording(Catalog(), directory)),
+            new("capture-delivery", () => VerifyCaptureDelivery(Catalog(), directory)),
             new("account-choice", () => VerifyAccountChoice(Catalog()), "An unspecified connection asks for its account and can be cancelled"),
             new("compact-tree", () => VerifyCompactTree(Catalog()), "Group and device names align and groups can be opened at minimum sidebar width")
         ];

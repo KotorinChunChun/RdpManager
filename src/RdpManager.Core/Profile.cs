@@ -67,6 +67,8 @@ public sealed record Profile
     public InheritedSettings InheritFromGroup { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FullScreenPinRgb { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RecordingPreference? AutoRecording { get; init; }
     public DateTimeOffset? LastConnectedAt { get; init; }
     public SessionOptions Options { get; init; } = SessionOptions.Default;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -81,6 +83,7 @@ public sealed record Profile
             throw new InvalidDataException("有効なPC名またはIPアドレスとポートを指定してください。");
         ValidateRoute();
         Monitors.Validate();
+        AutoRecording?.Validate();
 
         if (Options?.IsValid != true)
             throw new InvalidDataException($"解像度は縦横ともに {SessionOptions.MinDimension}～{SessionOptions.MaxDimension} ピクセルで指定してください。音声機器の指定も確認してください。");

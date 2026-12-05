@@ -14,6 +14,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly ResolutionPresetStore _resolutions;
     private readonly SettingsTemplateStore _templates;
     private readonly ScreenshotPreferences _screenshots;
+    private readonly LastRecordingStore _lastRecordings;
     private readonly GlobalPreferenceStore _globalStore;
     private readonly ConnectionHistoryStore _history;
     private GlobalPreferences _global = new();
@@ -123,6 +124,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _mainPanes = new SessionPanes(_sessionTabs) { Visible = false };
         _sessionTabs.Visible = true;
         _templates = new SettingsTemplateStore(Path.Combine(store.DataDirectory, "templates.json"));
+        _lastRecordings = new LastRecordingStore(Path.Combine(store.DataDirectory, "last-recordings"));
         _screenshots = new ScreenshotPreferences(Path.Combine(store.DataDirectory, "screenshots.json"));
         _globalStore = new GlobalPreferenceStore(Path.Combine(store.DataDirectory, "application-settings.json"));
         _history = new ConnectionHistoryStore(Path.Combine(store.DataDirectory, "connection-history.json"));

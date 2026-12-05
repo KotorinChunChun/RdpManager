@@ -7,7 +7,6 @@ internal sealed class SessionToolRow : Panel
     private readonly Dictionary<Control, QuickResolutionField> _resolutions;
     private readonly Control[] _left;
     private readonly Control[] _right;
-    private readonly Control[] _windowCommands;
     private readonly Control[] _priority;
     private readonly HashSet<Control> _unavailable = [];
     private readonly ToolbarButton _more;
@@ -18,6 +17,8 @@ internal sealed class SessionToolRow : Panel
     private Control? _foldedResolution;
     private Control[] _monitorFields = [];
     private int _remoteResolutionCount;
+    private Control? _recordCommand;
+    private Control? _recordMenu;
     private Rectangle? _pinGap;
 
     internal SessionToolRow(IReadOnlyList<QuickResolutionField> resolutions, Control[] left, Control[] right,
@@ -26,7 +27,6 @@ internal sealed class SessionToolRow : Panel
         _resolutions = resolutions.ToDictionary(field => (Control)field.Input);
         _left = left;
         _right = right;
-        _windowCommands = windowCommands;
         _priority = [.. windowCommands, .. priority];
         _more = new ToolbarButton("その他", ToolbarIcon.More, hint, (_, _) => OpenMenu(), opensMenu: true);
         new RemoteClickMenuDismissal(_menu, desktop);
@@ -46,9 +46,6 @@ internal sealed class SessionToolRow : Panel
 
     internal bool IsMenuOpen => _menu.Visible;
 
-    internal int MinimumVisibleWidth => Padding.Horizontal + MoreWidth +
-        _windowCommands.Where(IsAvailable).Sum(WidthOf);
-
     private int MoreWidth => LogicalToDeviceUnits(52) + _more.Margin.Horizontal;
 
     internal void SetAvailable(bool available, params Control[] commands)
@@ -65,6 +62,13 @@ internal sealed class SessionToolRow : Panel
         _destination = destination;
         _foldedResolution = folded;
         _monitorFields = fields;
+        PerformLayout();
+    }
+
+    internal void PairRecordingCommands(Control command, Control menu)
+    {
+        _recordCommand = command;
+        _recordMenu = menu;
         PerformLayout();
     }
 
@@ -135,6 +139,8 @@ internal sealed class SessionToolRow : Panel
                 result.Add([command, .. commands.SkipWhile(control => control != command).Skip(1)
                     .TakeWhile(control => _resolutions.ContainsKey(control) || control == _foldedResolution)]);
             }
+            else if (command == _recordCommand && _recordMenu is { } menu && commands.Contains(menu))
+                result.Add([command, menu]);
             else if (result.Count == 0 || !result[^1].Contains(command))
                 result.Add([command]);
         }
@@ -152,39 +158,35 @@ internal sealed class SessionToolRow : Panel
 
         var commands = Commands(fold: false);
         var blocks = Blocks(commands);
-        int split = FindSplit(blocks, leftWidth, rightWidth);
-        if (split < 0 && _remoteResolutionCount > 1)
+        ulong? placement = FindPlacement(blocks, leftWidth, rightWidth);
+        if (placement is null && _remoteResolutionCount > 1)
         {
             commands = Commands(fold: true);
             blocks = Blocks(commands);
-            split = FindSplit(blocks, leftWidth, rightWidth);
+            placement = FindPlacement(blocks, leftWidth, rightWidth);
         }
         var left = new HashSet<Control>();
         var right = new HashSet<Control>();
         bool overflowOnRight = _pinGap.HasValue && rightWidth >= leftWidth;
-        if (split >= 0)
+        if (placement is null)
         {
-            left.UnionWith(blocks.Take(split).SelectMany(block => block));
-            right.UnionWith(blocks.Skip(split).SelectMany(block => block));
-        }
-        else
-        {
-            int leftRemaining = leftWidth - (overflowOnRight ? 0 : MoreWidth);
-            int rightRemaining = rightWidth - (overflowOnRight ? MoreWidth : 0);
+            int leftRoom = Math.Max(0, leftWidth - (overflowOnRight ? 0 : MoreWidth));
+            int rightRoom = Math.Max(0, rightWidth - (overflowOnRight ? MoreWidth : 0));
+            var selected = new List<Control[]>();
             foreach (var block in blocks.OrderBy(block => block.Min(control => Array.IndexOf(_priority, control))))
             {
-                int needed = block.Sum(WidthOf);
-                if (leftRemaining >= needed && (rightRemaining < needed || leftRemaining >= rightRemaining))
-                {
-                    left.UnionWith(block);
-                    leftRemaining -= needed;
-                }
-                else if (rightRemaining >= needed)
-                {
-                    right.UnionWith(block);
-                    rightRemaining -= needed;
-                }
+                selected.Add(block);
+                if (FindPlacement(selected.ToArray(), leftRoom, rightRoom) is ulong visible)
+                    placement = visible;
+                else
+                    selected.RemoveAt(selected.Count - 1);
             }
+            blocks = selected.ToArray();
+        }
+        for (int index = 0; index < blocks.Length; index++)
+        {
+            bool onLeft = (placement.GetValueOrDefault() & (1UL << index)) != 0;
+            (onLeft ? left : right).UnionWith(blocks[index]);
         }
 
         Control[] overflow = commands.Where(control => !left.Contains(control) && !right.Contains(control)).ToArray();
@@ -236,24 +238,41 @@ internal sealed class SessionToolRow : Panel
         }
     }
 
-    private static int FindSplit(Control[][] blocks, int leftWidth, int rightWidth)
+    private static ulong? FindPlacement(Control[][] blocks, int leftWidth, int rightWidth)
     {
-        int total = blocks.Sum(block => block.Sum(WidthOf));
+        int[] widths = blocks.Select(block => block.Sum(WidthOf)).ToArray();
+        int total = widths.Sum();
+        if (total > leftWidth + rightWidth || widths.Any(width => width > Math.Max(leftWidth, rightWidth))) return null;
         int left = 0;
-        int split = -1;
+        ulong? placement = null;
         long best = long.MaxValue;
-        for (int index = 0; index <= blocks.Length; index++)
+        for (int index = 0; index <= widths.Length; index++)
         {
-            int right = total - left;
-            long difference = Math.Abs((long)left * rightWidth - (long)right * leftWidth);
-            if (left <= leftWidth && right <= rightWidth && difference < best)
+            Consider(left, (1UL << index) - 1);
+            if (index < widths.Length) left += widths[index];
+        }
+        if (placement is not null) return placement;
+
+        // Preserve the original order where possible. A different combination may fit on both sides.
+        var possible = new Dictionary<int, ulong> { [0] = 0 };
+        for (int index = 0; index < widths.Length; index++)
+            foreach (var (usedWidth, mask) in possible.ToArray())
+                if (usedWidth + widths[index] <= leftWidth)
+                    possible.TryAdd(usedWidth + widths[index], mask | (1UL << index));
+        foreach (var (usedWidth, mask) in possible)
+            Consider(usedWidth, mask);
+        return placement;
+
+        void Consider(int leftUsed, ulong mask)
+        {
+            int rightUsed = total - leftUsed;
+            long difference = Math.Abs((long)leftUsed * rightWidth - (long)rightUsed * leftWidth);
+            if (leftUsed <= leftWidth && rightUsed <= rightWidth && difference < best)
             {
-                split = index;
+                placement = mask;
                 best = difference;
             }
-            if (index < blocks.Length) left += blocks[index].Sum(WidthOf);
         }
-        return split;
     }
 
     private void OpenMenu()

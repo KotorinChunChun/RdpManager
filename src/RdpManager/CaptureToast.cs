@@ -1,0 +1,272 @@
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+namespace RdpManager;
+
+internal sealed record CaptureToastItem(string Label, Bitmap? Preview, string? File = null, Bitmap? Screenshot = null)
+{
+    internal DataObject CreateDragData(out string? temporaryFile)
+    {
+        temporaryFile = null;
+        var data = new DataObject();
+        string? file = File;
+        if (Screenshot is { } screenshot)
+        {
+            data.SetImage(screenshot);
+            file ??= temporaryFile = ScreenshotDragFiles.Create(screenshot);
+        }
+        if (file is not null)
+            data.SetData(DataFormats.FileDrop, new[] { file });
+        return data;
+    }
+
+}
+
+internal static class ScreenshotDragFiles
+{
+    internal static TimeSpan ReadGrace { get; } = TimeSpan.FromMinutes(5);
+    internal static string Root { get; } = Path.Combine(Path.GetTempPath(), "RdpManager", "screenshot-drag");
+
+    internal static string Create(Bitmap image)
+    {
+        Directory.CreateDirectory(Root);
+        string file = Path.Combine(Root, $"rdp-capture-{Guid.NewGuid():N}.png");
+        try
+        {
+            using var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            image.Save(output, ImageFormat.Png);
+            return file;
+        }
+        catch
+        {
+            TryDelete(file);
+            throw;
+        }
+    }
+
+    internal static void Release(string file, TimeSpan? grace = null)
+    {
+        try { File.SetLastWriteTimeUtc(file, DateTime.UtcNow); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        _ = DeleteAfterAsync(file, grace ?? ReadGrace);
+    }
+
+    private static async Task DeleteAfterAsync(string file, TimeSpan grace)
+    {
+        await Task.Delay(grace).ConfigureAwait(false);
+        for (int attempt = 0; attempt < 3 && !TryDelete(file); attempt++)
+            await Task.Delay(TimeSpan.FromMinutes(1)).ConfigureAwait(false);
+    }
+
+    internal static void CleanStale()
+    {
+        try
+        {
+            if (!Directory.Exists(Root)) return;
+            foreach (string file in Directory.EnumerateFiles(Root, "rdp-capture-*.png"))
+            {
+                string name = Path.GetFileNameWithoutExtension(file);
+                if (Guid.TryParseExact(name["rdp-capture-".Length..], "N", out _) &&
+                    File.GetLastWriteTimeUtc(file) < DateTime.UtcNow - 2 * ReadGrace)
+                    TryDelete(file);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static bool TryDelete(string file)
+    {
+        try { File.Delete(file); return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+}
+
+internal sealed class CaptureToast : Form
+{
+    private static readonly List<CaptureToast> Active = [];
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 50 };
+    private readonly CaptureToastItem[] _items;
+    private readonly Rectangle _area;
+    private long _remaining = 5000;
+    private long _lastTick;
+    private bool _dragging;
+
+    internal CaptureToast(Rectangle area, string message, params CaptureToastItem[] items)
+    {
+        _items = items;
+        _area = area;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        Font = Ui.Body;
+        BackColor = Ui.Sidebar;
+        ForeColor = Color.White;
+        var layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize);
+        layout.Padding = new Padding(10, 7, 10, 7);
+        var close = new Label
+        {
+            Text = "×", Size = new Size(28, 26), Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleCenter,
+            AccessibleName = "通知を閉じる", AccessibleRole = AccessibleRole.PushButton, Cursor = Cursors.Hand
+        };
+        close.Click += (_, _) => Close();
+        var title = new Label
+        {
+            AutoSize = true, ForeColor = ForeColor, Text = message, Margin = new Padding(0, 3, 5, 0),
+            MaximumSize = new Size(370, 0)
+        };
+        var heading = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 };
+        heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        heading.Controls.Add(title, 0, 0);
+        heading.Controls.Add(close, 1, 0);
+        var previews = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
+        foreach (var item in items)
+        {
+            var picture = new PictureBox
+            {
+                Size = new Size(items.Length == 1 ? 180 : 94, 74), Image = item.Preview,
+                SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(13, 21, 36),
+                Cursor = item.File is not null || item.Screenshot is not null ? Cursors.Hand : Cursors.Default,
+                AccessibleName = item.Label
+            };
+            var panel = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+            panel.Controls.Add(picture);
+            if (items.Length > 1) panel.Controls.Add(new Label { Text = item.Label, AutoSize = true });
+            if (item.File is not null || item.Screenshot is not null) EnableDrag(picture, item, title);
+            previews.Controls.Add(panel);
+        }
+        layout.Controls.Add(heading, 0, 0);
+        layout.Controls.Add(previews, 0, 1);
+        Controls.Add(layout);
+        ClientSize = layout.GetPreferredSize(Size.Empty);
+        SizeChanged += (_, _) => Locate();
+        Locate();
+        _timer.Tick += (_, _) => Advance(Environment.TickCount64, Bounds.Contains(Cursor.Position));
+    }
+
+    private void Locate()
+    {
+        int gap = LogicalToDeviceUnits(8);
+        int bottom = _area.Bottom - LogicalToDeviceUnits(12);
+        foreach (var prior in Active.Where(toast => toast._area == _area).TakeWhile(toast => toast != this))
+            bottom -= prior.Height + gap;
+        Location = new Point(Math.Max(_area.Left, _area.Right - Width - LogicalToDeviceUnits(12)),
+            Math.Max(_area.Top, bottom - Height));
+    }
+
+    internal static void Display(Rectangle area, string message, params CaptureToastItem[] items)
+    {
+        var toast = new CaptureToast(area, message, items);
+        toast.Show();
+    }
+
+    internal static T WithoutToasts<T>(Func<T> capture)
+    {
+        var hidden = Active.Where(toast => toast.Visible).ToArray();
+        foreach (var toast in hidden) toast.Hide();
+        if (hidden.Length > 0) _ = DwmFlush();
+        try { return capture(); }
+        finally
+        {
+            foreach (var toast in hidden)
+                if (!toast.IsDisposed) toast.Show();
+        }
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var parameters = base.CreateParams;
+            // WinForms focuses a Form whose TopMost property is set. Use the native styles instead.
+            parameters.ExStyle |= 0x08000000 | 0x00000080 | 0x00000008; // NOACTIVATE, TOOLWINDOW, TOPMOST
+            return parameters;
+        }
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == 0x0021) // WM_MOUSEACTIVATE
+        {
+            message.Result = 3; // MA_NOACTIVATE
+            return;
+        }
+        base.WndProc(ref message);
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        Active.Add(this);
+        Locate();
+        _lastTick = Environment.TickCount64;
+        _timer.Start();
+    }
+
+    internal void Advance(long now, bool hovered)
+    {
+        long elapsed = Math.Max(0, now - _lastTick);
+        _lastTick = now;
+        if (_dragging || hovered || !Visible) return;
+        _remaining -= elapsed;
+        if (_remaining <= 0) Close();
+    }
+
+    private void EnableDrag(PictureBox picture, CaptureToastItem item, Label results)
+    {
+        Point? pressed = null;
+        picture.MouseDown += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left) pressed = e.Location;
+        };
+        picture.MouseUp += (_, _) => pressed = null;
+        picture.MouseCaptureChanged += (_, _) => { if (!picture.Capture) pressed = null; };
+        picture.MouseMove += (_, e) =>
+        {
+            if (pressed is not Point point || e.Button != MouseButtons.Left) return;
+            Size threshold = SystemInformation.DragSize;
+            if (new Rectangle(point.X - threshold.Width / 2, point.Y - threshold.Height / 2,
+                threshold.Width, threshold.Height).Contains(e.Location)) return;
+            pressed = null;
+            _dragging = true;
+            string? temporaryFile = null;
+            try
+            {
+                DataObject data = item.CreateDragData(out temporaryFile);
+                picture.DoDragDrop(data, DragDropEffects.Copy);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ExternalException)
+            {
+                results.Text = $"ドラッグできません。{ex.Message}";
+            }
+            finally
+            {
+                if (temporaryFile is not null) ScreenshotDragFiles.Release(temporaryFile);
+                _dragging = false;
+                _lastTick = Environment.TickCount64;
+            }
+        };
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            if (Active.Remove(this))
+                foreach (var toast in Active.Where(toast => toast._area == _area)) toast.Locate();
+            _timer.Dispose();
+            foreach (var item in _items)
+            {
+                item.Preview?.Dispose();
+                if (!ReferenceEquals(item.Preview, item.Screenshot)) item.Screenshot?.Dispose();
+            }
+        }
+        base.Dispose(disposing);
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmFlush();
+}

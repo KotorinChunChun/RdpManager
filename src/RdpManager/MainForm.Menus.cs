@@ -241,6 +241,15 @@ internal sealed partial class MainForm
             menu.Items.Add("接続診断", null, (_, _) => Diagnose(profile));
         }
         SeparateMenuItems(menu);
+        menu.Items.Add(SessionWindow.OpenLastRecordingLabel, null, (_, _) =>
+        {
+            try { Windows.ExplorerSelection.Open(_lastRecordings.ExistingFiles(profile.Id)); }
+            catch (Exception ex) when (Recording.RecordingSegment.Expected(ex))
+            {
+                ShowFailure($"録画ファイルを開けません。{ex.Message}");
+            }
+        }).Enabled = _lastRecordings.ExistingFiles(profile.Id).Length > 0;
+        SeparateMenuItems(menu);
         if (owner == _catalog)
             AddBatchCommands(menu, SelectedCatalogEntries());
         if (owner != _catalog || _catalog.SelectedRows.Count < 2)

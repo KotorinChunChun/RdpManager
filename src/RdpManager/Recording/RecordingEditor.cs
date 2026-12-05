@@ -1,13 +1,20 @@
+using RdpManager.Core;
+
 namespace RdpManager.Recording;
 
 internal sealed class RecordingEditor : EditorForm
 {
     private readonly ComboBox _format = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly ComboBox _fps = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly TextBox _directory = new()
+    internal static string DefaultDirectory
     {
-        Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Videos", "RdpManager")
-    };
+        get
+        {
+            string videos = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos, Environment.SpecialFolderOption.DoNotVerify);
+            return Path.Combine(videos, "RdpManager");
+        }
+    }
+    private readonly TextBox _directory = new() { Text = DefaultDirectory };
     private readonly CheckBox _pointer = new() { Text = "ポインターを含める", AutoSize = true };
     private readonly CheckBox _recordMicrophone = new() { Text = "マイクを録音", AutoSize = true };
     private readonly ComboBox _microphone = new() { DropDownStyle = ComboBoxStyle.DropDownList };
@@ -19,10 +26,12 @@ internal sealed class RecordingEditor : EditorForm
     private readonly bool _remoteReady;
     private readonly Button _videoOnly;
     internal RecordingOptions? Result { get; private set; }
+    internal bool AutoEnabled => _autoEnabled?.Checked == true;
+    private readonly CheckBox? _autoEnabled;
 
     internal RecordingEditor(string connection, bool remoteReady, string? ffmpeg, string? encoderIssue,
-        string[] microphones, string? microphoneIssue)
-        : base("録画設定", "録画開始", width: 650)
+        string[] microphones, string? microphoneIssue, bool configureAuto = false, RecordingPreference? saved = null)
+        : base(configureAuto ? "自動録画の設定" : "録画設定", configureAuto ? "適用" : "録画開始", width: 650)
     {
         _ffmpeg = ffmpeg;
         _encoderIssue = encoderIssue;
@@ -30,7 +39,9 @@ internal sealed class RecordingEditor : EditorForm
         _remoteReady = remoteReady;
         _format.Items.AddRange(["MP4", "GIF", "APNG"]);
         _fps.Items.AddRange([1, 2, 5, 10]);
-        _fps.SelectedItem = 5;
+        _fps.SelectedItem = saved is { Format: not RecordingFormat.Mp4 } ? saved.Fps : 5;
+        if (configureAuto && saved?.Microphone is { } savedMic && !microphones.Contains(savedMic, StringComparer.Ordinal))
+            microphones = [.. microphones, savedMic];
         _microphone.Items.AddRange(microphones);
         if (microphones.Length > 0) _microphone.SelectedIndex = 0;
         _remote.Text = $"「{connection}」の再生音を録音";
@@ -40,7 +51,21 @@ internal sealed class RecordingEditor : EditorForm
             _recordMicrophone.Checked = _remote.Checked = false;
             ((Button)AcceptButton!).PerformClick();
         });
+        if (saved is not null)
+        {
+            _directory.Text = saved.Directory;
+            _pointer.Checked = saved.Pointer;
+            _recordMicrophone.Checked = saved.Microphone is not null;
+            if (saved.Microphone is not null) _microphone.SelectedItem = saved.Microphone;
+            _remote.Checked = saved.RemoteAudio;
+        }
         AddField("録画する接続", Ui.Label(connection));
+        if (configureAuto)
+        {
+            _autoEnabled = new CheckBox { Text = "接続時に自動で録画を開始する", AutoSize = true, Checked = saved is not null };
+            AddField("", _autoEnabled);
+            AddField("対応する接続方式", Ui.Label("図から選択（アプリ内）"));
+        }
         AddField("保存先", _directory);
         AddField("形式", _format);
         AddField("フレームレート", _fps);
@@ -49,11 +74,12 @@ internal sealed class RecordingEditor : EditorForm
         AddField("接続先の再生音", _remote);
         AddField("ポインター", _pointer);
         AddField("", _availability);
-        AddField("", _videoOnly);
+        if (!configureAuto) AddField("", _videoOnly);
         _format.SelectedIndexChanged += (_, _) => UpdateChoices();
+        _microphone.SelectedIndexChanged += (_, _) => UpdateChoices();
         _recordMicrophone.CheckedChanged += (_, _) => UpdateChoices();
         _remote.CheckedChanged += (_, _) => UpdateChoices();
-        _format.SelectedIndex = ffmpeg is null ? (int)RecordingFormat.Apng : (int)RecordingFormat.Mp4;
+        _format.SelectedIndex = (int)(saved?.Format ?? (ffmpeg is null ? RecordingFormat.Apng : RecordingFormat.Mp4));
     }
 
     private bool IsMp4 => _format.SelectedIndex == (int)RecordingFormat.Mp4;
@@ -66,28 +92,29 @@ internal sealed class RecordingEditor : EditorForm
         string[] issues = [.. new[]
         {
             IsMp4 ? _encoderIssue : null,
-            IsMp4 && _recordMicrophone.Checked && _microphone.Items.Count == 0
-                ? _microphoneIssue ?? "Windowsが利用できる録音機器を返しませんでした。" : null,
+            IsMp4 && _recordMicrophone.Checked && _microphone.SelectedItem is null
+                ? _microphoneIssue ?? "使用する録音機器を選んでください。" : null,
             IsMp4 && _remote.Checked && !_remoteReady ? "このRDP接続で録画用の再生音チャンネルを確認できません。" : null
         }.OfType<string>()];
         _availability.Text = IsMp4 ? string.Join("\n", new[] { "30 fps" }.Concat(issues)) : "";
         if (!IsMp4 && _ffmpeg is null)
             _availability.Text = _encoderIssue ?? "";
         _videoOnly.Enabled = IsMp4 && _ffmpeg is not null &&
-            (_recordMicrophone.Checked && _microphone.Items.Count == 0 || _remote.Checked && !_remoteReady);
+            (_recordMicrophone.Checked && _microphone.SelectedItem is null || _remote.Checked && !_remoteReady);
     }
 
     protected override void ReadValues()
     {
+        if (_autoEnabled is { Checked: false }) return;
         if (string.IsNullOrWhiteSpace(_directory.Text) || !Path.IsPathFullyQualified(_directory.Text))
             throw new InvalidDataException("録画の保存先を絶対パスで指定してください。");
         var format = (RecordingFormat)_format.SelectedIndex;
-        if (IsMp4 && _ffmpeg is null)
+        if (_autoEnabled is null && IsMp4 && _ffmpeg is null)
             throw new InvalidDataException(_encoderIssue ?? "FFmpegを利用できません。");
         if (IsMp4 && (_recordMicrophone.Checked && _microphone.SelectedItem is null || _remote.Checked && !_remoteReady))
             throw new InvalidDataException("利用できる音源を選ぶか「映像のみで開始」を選んでください。");
         string directory = Path.GetFullPath(_directory.Text);
-        Directory.CreateDirectory(directory);
+        if (_autoEnabled is null) Directory.CreateDirectory(directory);
         Result = new RecordingOptions(directory, format, IsMp4 ? 30 : (int)_fps.SelectedItem!, _pointer.Checked,
             IsMp4 && _recordMicrophone.Checked ? (string?)_microphone.SelectedItem : null, IsMp4 && _remote.Checked, _ffmpeg);
     }

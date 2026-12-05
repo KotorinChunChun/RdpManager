@@ -126,7 +126,8 @@ internal static class DualMonitorTest
                 await CheckMonitorCountTransportAsync(form, serverExecutable, 4);
                 await CheckPasswordSaveAsync(serverExecutable, correctPassword: true);
                 await CheckPasswordSaveAsync(serverExecutable, correctPassword: false);
-                await CheckAutomaticRecoveryAsync(serverExecutable);
+                await CheckAutomaticRecoveryAsync(serverExecutable, stopBeforeDrop: false);
+                await CheckAutomaticRecoveryAsync(serverExecutable, stopBeforeDrop: true);
                 result = 0;
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); }
@@ -283,7 +284,7 @@ internal static class DualMonitorTest
         }
     }
 
-    private static async Task CheckAutomaticRecoveryAsync(string serverExecutable)
+    private static async Task CheckAutomaticRecoveryAsync(string serverExecutable, bool stopBeforeDrop)
     {
         using var fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), "--serve-recover")
         {
@@ -302,7 +303,9 @@ internal static class DualMonitorTest
             byte[] pin = Convert.FromHexString(ready[1]);
             var profile = new Profile { Id = profileId, Name = "再接続の模擬試験", Host = "127.0.0.1", Port = int.Parse(ready[0]),
                 UserName = "monitor-fixture", Monitors = new(MonitorMode.EmbeddedDual),
-                Options = new(800, 600, AudioChoice.Disabled, AudioChoice.Disabled) };
+                Options = new(800, 600, AudioChoice.Disabled, AudioChoice.Disabled),
+                AutoRecording = new RecordingPreference(folder.Path, RecordingFormat.Apng, 5, false) };
+            var lastRecordings = new LastRecordingStore(System.IO.Path.Combine(folder.Path, "last-recordings"));
             using (var existing = servers.OpenSubKey(profile.Address))
                 Ensure(existing is null, "The fixture endpoint already has a saved certificate.");
             using (var certificate = servers.CreateSubKey(profile.Address)!)
@@ -315,26 +318,86 @@ internal static class DualMonitorTest
             finally { CryptographicOperations.ZeroMemory(password); }
             var events = new List<string>();
             using var session = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => true, () => { },
-                isTest: true, recordHistory: (operation, _) => events.Add(operation));
+                isTest: true, recordHistory: (operation, _) => events.Add(operation), lastRecordings: lastRecordings);
             session.ShowDetached();
             session.StartInitialConnection();
-            await WaitUntil(() => session.HasConnection, deadline.Token);
-            string output = session.StartRecording(new RecordingOptions(folder.Path, RecordingFormat.Apng, 5, false));
+            await WaitUntil(() => session.HasConnection && RecordingButton().ToggleState == true, deadline.Token);
+            string output = Directory.GetDirectories(folder.Path, "RDP-*").Single();
+            Ensure(lastRecordings.ExistingFiles(profileId).Length == 0, "An in-progress recording became browsable before it was saved.");
+            if (stopBeforeDrop)
+            {
+                RecordingButton().PerformClick();
+                await WaitUntil(() => lastRecordings.ExistingFiles(profileId).Length == 2, deadline.Token);
+            }
             fixture.StandardInput.WriteLine("cut");
             await fixture.StandardInput.FlushAsync(deadline.Token);
             await WaitUntil(() => session.IsAutomaticReconnectPending, deadline.Token);
             await WaitUntil(() => session.HasConnection && events.Count(name => name == "ログオン成功") == 2, deadline.Token);
             await Task.Delay(250, deadline.Token);
+            Ensure(RecordingButton().ToggleState == !stopBeforeDrop, "Manual stop did not carry across the automatic reconnect.");
             session.DisconnectAndClose();
-            Ensure(events.Count(name => name == "自動再接続") == 1 && Directory.GetFiles(output, "*.apng").Length == 4,
-                "The same session did not recover in one retry with separate recordings for both intervals.");
-            Console.WriteLine("PASS Same session and stored credentials recovered after a dropped transport; both recording intervals were saved.");
+            Ensure(events.Count(name => name == "自動再接続") == 1 &&
+                Directory.GetFiles(output, "*.apng").Length == (stopBeforeDrop ? 2 : 4) &&
+                lastRecordings.ExistingFiles(profileId).Length == 2 &&
+                lastRecordings.ExistingFiles(profileId).All(path =>
+                    path.EndsWith(stopBeforeDrop ? "区間001.apng" : "区間002.apng", StringComparison.Ordinal)),
+                "The connection did not recover once with the expected completed recording intervals.");
+            Console.WriteLine(stopBeforeDrop
+                ? "PASS The auto-started recording stayed off after manual stop and transport recovery."
+                : "PASS Auto recording started after login, recovered after transport loss and saved both intervals.");
+
+            if (stopBeforeDrop)
+                await VerifyFreshConnectionAsync(profile, folder.Path, vault, servers, deadline.Token);
+
+            ToolbarButton RecordingButton() => Descendants(session).OfType<ToolbarButton>().Single(button =>
+                button.AccessibleName is "録画" or "録画を保存中" ||
+                button.AccessibleName?.StartsWith("録画を停止", StringComparison.Ordinal) == true ||
+                button.AccessibleName?.StartsWith("録画再開待ち", StringComparison.Ordinal) == true);
         }
         finally
         {
             vault.Delete(profileId);
             if (ownedKey is not null) servers.DeleteSubKey(ownedKey, throwOnMissingSubKey: false);
             if (!fixture.HasExited) fixture.Kill(entireProcessTree: true);
+        }
+
+        async Task VerifyFreshConnectionAsync(Profile sameProfile, string outputRoot, RdpPasswordStore passwords,
+            RegistryKey registry, CancellationToken token)
+        {
+            using var freshFixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), "--serve")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+            })!;
+            string? newKey = null;
+            try
+            {
+                string[] server = (await freshFixture.StandardOutput.ReadLineAsync(token))!.Split(' ');
+                sameProfile = sameProfile with { Port = int.Parse(server[0]) };
+                using (var existing = registry.OpenSubKey(sameProfile.Address))
+                    Ensure(existing is null, "The second fixture endpoint already had a certificate.");
+                using (var cert = registry.CreateSubKey(sameProfile.Address)!)
+                {
+                    newKey = sameProfile.Address;
+                    cert.SetValue("CertHash", Convert.FromHexString(server[1]), RegistryValueKind.Binary);
+                }
+                byte[] dummy = Encoding.UTF8.GetBytes("fixture-test");
+                try { passwords.Save(sameProfile, dummy); }
+                finally { CryptographicOperations.ZeroMemory(dummy); }
+                using var fresh = new SessionWindow(sameProfile, sameProfile.Options, false, _ => { }, (_, _) => true,
+                    () => { }, isTest: true);
+                fresh.ShowDetached();
+                fresh.StartInitialConnection();
+                await WaitUntil(() => fresh.HasConnection && Directory.GetDirectories(outputRoot, "RDP-*").Length == 2, token);
+                fresh.DisconnectAndClose();
+                Ensure(Directory.GetFiles(outputRoot, "*.apng", SearchOption.AllDirectories).Length == 4,
+                    "A fresh connection for the same profile did not start and save the configured recording.");
+                Console.WriteLine("PASS Explicit disconnect ended the previous recording lifetime; a new connection for the same profile auto-started.");
+            }
+            finally
+            {
+                if (newKey is not null) registry.DeleteSubKey(newKey, throwOnMissingSubKey: false);
+                if (!freshFixture.HasExited) freshFixture.Kill(entireProcessTree: true);
+            }
         }
 
         static async Task WaitUntil(Func<bool> ready, CancellationToken token)
