@@ -7,6 +7,15 @@ internal static partial class Program
 {
     private static void VerifyGroupedResolutionPopup()
     {
+        var area = new Rectangle(-1100, 50, 1600, 920);
+        var top = new Rectangle(-100, 80, 130, 24);
+        var bottom = new Rectangle(420, 912, 130, 24);
+        var small = ResolutionComboBox.PopupBounds(top, area, 24, 5, 240);
+        var large = ResolutionComboBox.PopupBounds(top, area, 24, 45, 240);
+        var highDpi = ResolutionComboBox.PopupBounds(bottom, area, 36, 45, 350);
+        Require(small.Top == top.Bottom && small.Height == 122 && large.Height == 770 &&
+            area.Contains(small) && area.Contains(large) && area.Contains(highDpi) && highDpi.Bottom == bottom.Top,
+            "Resolution list height did not adapt to the count, work area or device-pixel row height.");
         var store = new ResolutionPresetStore();
         store.Add(new ResolutionPreset(1111, 777));
         ResolutionPreset? applied = null;

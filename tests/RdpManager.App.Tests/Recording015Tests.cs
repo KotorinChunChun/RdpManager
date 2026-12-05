@@ -181,6 +181,28 @@ internal static partial class Program
         ScreenshotDragFiles.Release(temporary!, TimeSpan.FromMilliseconds(150));
         Require(SpinWait.SpinUntil(() => !File.Exists(temporary!), TimeSpan.FromSeconds(3)),
             "The temporary PNG was not cleaned after its retention period.");
+        var firstDrag = new CaptureToastItem("画面 1", null, files[0]);
+        var secondDrag = new CaptureToastItem("画面 2", null, files[1]);
+        using (var deliveryToast = new CaptureToast(workArea, "連続コピー", firstDrag, secondDrag))
+        {
+            var copies = new List<string>();
+            DragDropEffects Deliver(DataObject payload)
+            {
+                copies.Add(((string[])((IDataObject)payload).GetData(DataFormats.FileDrop)!).Single());
+                return DragDropEffects.Copy;
+            }
+            Require(deliveryToast.Transfer(firstDrag, data =>
+                {
+                    Require(deliveryToast.Transfer(secondDrag, Deliver) == DragDropEffects.None,
+                        "A new drag entered while the previous one was active.");
+                    return Deliver(data);
+                }) == DragDropEffects.Copy && deliveryToast.Transfer(secondDrag, Deliver) == DragDropEffects.Copy &&
+                copies.SequenceEqual(files), "A pair of consecutive drags did not preserve the individual screen paths.");
+            Require(CaptureToast.DragDecision(false, false, 1) == DragAction.Continue &&
+                CaptureToast.DragDecision(false, false, 0) == DragAction.Drop &&
+                CaptureToast.DragDecision(true, false, 1) == DragAction.Cancel,
+                "Mouse release and cancellation did not finish the drag.");
+        }
         VerifyExplorerRecordingSelection(files);
         File.Delete(files[0]);
         Require(history.ExistingFiles(first.Id).SequenceEqual([files[1]]), "The recording command still includes deleted files.");

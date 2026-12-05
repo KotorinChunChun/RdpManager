@@ -10,6 +10,18 @@ public readonly record struct ResolutionPreset(int Width, int Height)
         Width is >= SessionOptions.MinDimension and <= SessionOptions.MaxDimension &&
         Height is >= SessionOptions.MinDimension and <= SessionOptions.MaxDimension;
 
+    [JsonIgnore]
+    public string RatioGroup => this switch
+    {
+        (750, 1334) or (1080, 1920) or (2532, 1170) or (2622, 1206) => "9:16",
+        _ when Width * 16 == Height * 9 => "9:16",
+        _ when Width * 3 == Height * 4 => "4:3",
+        _ when Width * 9 == Height * 16 || this is (1366, 768) => "16:9",
+        _ when Width * 10 == Height * 16 => "16:10",
+        _ when Width * 9 == Height * 21 || this is (2560, 1080) or (3440, 1440) or (5120, 2160) => "21:9",
+        _ => "その他"
+    };
+
     public override string ToString() => $"{Width} × {Height}";
 
     public static bool TryParse(string? text, out ResolutionPreset preset)
@@ -75,15 +87,27 @@ public sealed class ResolutionPresetStore(string? path = null)
         new(5120, 2160)
     ]);
 
+    public static IReadOnlyList<string> DefaultGroupOrder { get; } = Array.AsReadOnly(["4:3", "16:9", "16:10", "21:9", "9:16", "その他"]);
+
     private readonly string? _path = path is null ? null : Path.GetFullPath(path);
     private PresetSettings _memory = new([], []);
     public string? FilePath => _path;
 
     private sealed record PresetSettings(ResolutionPreset[] Custom, ResolutionPreset[] RemovedDefaults,
-        ResolutionPreset[]? Favorites = null, bool FavoritesOnly = false)
+        ResolutionPreset[]? Favorites = null, bool FavoritesOnly = false,
+        string[]? GroupOrder = null, ResolutionPreset[]? ChoiceOrder = null)
     {
-        internal ResolutionPreset[] Choices() => Sort(DefaultSizes.Except(RemovedDefaults).Concat(Custom));
+        internal ResolutionPreset[] Choices()
+        {
+            var available = Sort(DefaultSizes.Except(RemovedDefaults).Concat(Custom));
+            var requested = (ChoiceOrder ?? []).Intersect(available).Concat(available).Distinct();
+            return Groups().SelectMany(group => requested.Where(item => item.RatioGroup == group)).ToArray();
+        }
+
+        internal string[] Groups() => (GroupOrder ?? []).Intersect(DefaultGroupOrder).Concat(DefaultGroupOrder).Distinct().ToArray();
     }
+
+    public IReadOnlyList<string> ListGroups() => Load().Groups();
 
     public IReadOnlyList<ResolutionPreset> List() => Load().Choices();
 
@@ -115,18 +139,22 @@ public sealed class ResolutionPresetStore(string? path = null)
     public void SaveChoices(IEnumerable<ResolutionPreset> choices, IEnumerable<ResolutionPreset> favorites,
         bool favoritesOnly) => Save(choices, favorites, favoritesOnly, Load());
 
+    public void SaveOrderedChoices(IEnumerable<ResolutionPreset> choices, IEnumerable<ResolutionPreset> favorites,
+        bool favoritesOnly, IEnumerable<string> groups) => Save(choices, favorites, favoritesOnly, Load(), groups);
+
     private void Save(IEnumerable<ResolutionPreset> choices, IEnumerable<ResolutionPreset> favorites, bool favoritesOnly,
-        PresetSettings current)
+        PresetSettings current, IEnumerable<string>? groupOrder = null)
     {
-        ResolutionPreset[] sizes = Sort(choices);
+        ResolutionPreset[] sizes = choices.Distinct().ToArray();
         if (sizes.Any(item => !item.IsValid))
             throw new InvalidDataException($"解像度は縦横ともに {SessionOptions.MinDimension}～{SessionOptions.MaxDimension} ピクセルで入力してください。");
         ResolutionPreset[] marked = sizes.Intersect(favorites).ToArray();
-        if (sizes.SequenceEqual(current.Choices()) && marked.SequenceEqual(current.Favorites ?? []) &&
-            current.FavoritesOnly == favoritesOnly)
-            return;
+        string[] groups = (groupOrder ?? current.Groups()).Intersect(DefaultGroupOrder).Concat(DefaultGroupOrder).Distinct().ToArray();
         var settings = new PresetSettings(sizes.Except(DefaultSizes).ToArray(), DefaultSizes.Except(sizes).ToArray(),
-            marked, favoritesOnly);
+            marked, favoritesOnly, groups, sizes);
+        if (settings.Choices().SequenceEqual(current.Choices()) && groups.SequenceEqual(current.Groups()) &&
+            marked.SequenceEqual(current.Favorites ?? []) && current.FavoritesOnly == favoritesOnly)
+            return;
         if (_path is null)
             _memory = settings;
         else

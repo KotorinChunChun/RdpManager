@@ -6,7 +6,7 @@ internal sealed class GroupDefaultsEditor : EditorForm
 {
     private static readonly AudioChoice[] Microphones = [AudioChoice.Disabled, AudioChoice.Default];
     private static readonly AudioChoice[] Speakers = [AudioChoice.Disabled, AudioChoice.Default, AudioChoice.RemotePlayback];
-    private readonly TextBox _resolution = new();
+    private readonly AspectResolutionFields _resolution;
     private readonly CheckBox _auto = new() { Text = "自動", AutoSize = true };
     private readonly ComboBox _microphone = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly ComboBox _speaker = new() { DropDownStyle = ComboBoxStyle.DropDownList };
@@ -20,11 +20,13 @@ internal sealed class GroupDefaultsEditor : EditorForm
     {
         _save = save;
         AddField("グループ", Ui.Label(group));
-        _resolution.Text = new ResolutionPreset(defaults.Options.Width, defaults.Options.Height).ToString();
+        _resolution = new(new(defaults.Options.Width, defaults.Options.Height), defaults.Options.LockAspectRatio);
         _auto.Checked = defaults.AutomaticResolution;
-        _auto.CheckedChanged += (_, _) => _resolution.Enabled = !_auto.Checked;
-        _resolution.Enabled = !_auto.Checked;
-        AddField("解像度", Ui.Row(_resolution, _auto));
+        var dimensions = Ui.Row(_resolution.Width, Ui.Label("×"), _resolution.Height, _resolution.Lock);
+        _auto.CheckedChanged += (_, _) => dimensions.Enabled = !_auto.Checked;
+        dimensions.Enabled = !_auto.Checked;
+        AddField("解像度", _auto);
+        AddField("幅 × 高さ", dimensions);
         AddChoices(_microphone, Microphones, defaults.Options.Microphone, "マイク");
         AddChoices(_speaker, Speakers, defaults.Options.Speaker, "スピーカー");
         foreach (ClipboardMode mode in Enum.GetValues<ClipboardMode>())
@@ -46,10 +48,10 @@ internal sealed class GroupDefaultsEditor : EditorForm
 
     protected override void ReadValues()
     {
-        if (!ResolutionPreset.TryParse(_resolution.Text, out var size))
-            throw new InvalidDataException("解像度を幅×高さの形式で入力してください。");
+        var size = _resolution.Size;
         _save(new(new SessionOptions(size.Width, size.Height, Microphones[_microphone.SelectedIndex], Speakers[_speaker.SelectedIndex])
         {
+            LockAspectRatio = _resolution.Lock.Checked,
             ShrinkToFit = _shrink.Checked,
             EnlargeToFit = _enlarge.Checked
         }, _auto.Checked, (ClipboardMode)_clipboard.SelectedIndex));

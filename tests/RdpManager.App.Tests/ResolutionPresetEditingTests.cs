@@ -88,6 +88,20 @@ internal static partial class Program
                 quick.Input.Items.Contains(added) && quick.Input.Items.Contains("自動") &&
                 quick.Input.Items.Contains(builtIn) && !quick.Input.Items.Contains(new ResolutionPreset(1920, 1080)),
                 "Favorite filtering hid the current resolution or automatic choice, or discarded existing presets.");
+            Edit(form =>
+            {
+                var list = ControlOf<ListBox>(form);
+                list.SelectedItem = "16:9";
+                ButtonNamed(form, "上へ").PerformClick();
+                var firstSize = new ResolutionPreset(1366, 768);
+                list.SelectedItem = firstSize;
+                ButtonNamed(form, "上へ").PerformClick();
+                ControlOf<CheckBox>(form, check => check.Text == "候補にお気に入りだけ表示").Checked = false;
+                ButtonNamed(form, "候補を保存").PerformClick();
+            });
+            Require(reloaded.ListGroups()[0] == "16:9" && reloaded.List().First() == new ResolutionPreset(1366, 768) &&
+                quick.Input.Items[1] is ResolutionPreset { Width: 1366, Height: 768 },
+                "Saved group and item order did not reach the resolution picker.");
             ButtonNamed(editor, "キャンセル").PerformClick();
 
             void Edit(Action<ResolutionPresetsEditor> steps) =>

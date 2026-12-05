@@ -89,7 +89,9 @@ internal sealed class CaptureToast : Form
     private readonly Rectangle _area;
     private long _remaining = 5000;
     private long _lastTick;
-    private bool _dragging;
+    private static CaptureToast? _dragOwner;
+    private bool _closeAfterDrag;
+    private bool IsDragging => _dragOwner == this;
 
     internal CaptureToast(Rectangle area, string message, params CaptureToastItem[] items)
     {
@@ -163,7 +165,7 @@ internal sealed class CaptureToast : Form
 
     internal static T WithoutToasts<T>(Func<T> capture)
     {
-        var hidden = Active.Where(toast => toast.Visible).ToArray();
+        var hidden = Active.Where(toast => toast.Visible && !toast.IsDragging).ToArray();
         foreach (var toast in hidden) toast.Hide();
         if (hidden.Length > 0) _ = DwmFlush();
         try { return capture(); }
@@ -210,7 +212,7 @@ internal sealed class CaptureToast : Form
     {
         long elapsed = Math.Max(0, now - _lastTick);
         _lastTick = now;
-        if (_dragging || hovered || !Visible) return;
+        if (IsDragging || hovered || !Visible) return;
         _remaining -= elapsed;
         if (_remaining <= 0) Close();
     }
@@ -220,35 +222,54 @@ internal sealed class CaptureToast : Form
         Point? pressed = null;
         picture.MouseDown += (_, e) =>
         {
-            if (e.Button == MouseButtons.Left) pressed = e.Location;
+            if (e.Button != MouseButtons.Left || _dragOwner is not null) return;
+            pressed = e.Location;
+            picture.Capture = true;
         };
         picture.MouseUp += (_, _) => pressed = null;
-        picture.MouseCaptureChanged += (_, _) => { if (!picture.Capture) pressed = null; };
+        picture.QueryContinueDrag += (_, e) => e.Action = DragDecision(_closeAfterDrag, e.EscapePressed, e.KeyState);
         picture.MouseMove += (_, e) =>
         {
-            if (pressed is not Point point || e.Button != MouseButtons.Left) return;
+            if (pressed is not Point point || e.Button != MouseButtons.Left || _dragOwner is not null) return;
             Size threshold = SystemInformation.DragSize;
             if (new Rectangle(point.X - threshold.Width / 2, point.Y - threshold.Height / 2,
                 threshold.Width, threshold.Height).Contains(e.Location)) return;
             pressed = null;
-            _dragging = true;
-            string? temporaryFile = null;
-            try
-            {
-                DataObject data = item.CreateDragData(out temporaryFile);
-                picture.DoDragDrop(data, DragDropEffects.Copy);
-            }
+            try { Transfer(item, data => picture.DoDragDrop(data, DragDropEffects.Copy)); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ExternalException)
             {
-                results.Text = $"ドラッグできません。{ex.Message}";
+                if (!IsDisposed) results.Text = $"ドラッグできません。{ex.Message}";
             }
-            finally
-            {
-                if (temporaryFile is not null) ScreenshotDragFiles.Release(temporaryFile);
-                _dragging = false;
-                _lastTick = Environment.TickCount64;
-            }
+            finally { if (!picture.IsDisposed) picture.Capture = false; }
         };
+    }
+
+    internal static DragAction DragDecision(bool closing, bool escape, int keyState) =>
+        closing || escape ? DragAction.Cancel : (keyState & 1) == 0 ? DragAction.Drop : DragAction.Continue;
+
+    internal DragDropEffects Transfer(CaptureToastItem item, Func<DataObject, DragDropEffects> drop)
+    {
+        if (_dragOwner is not null) return DragDropEffects.None;
+        _dragOwner = this;
+        string? temporaryFile = null;
+        try { return drop(item.CreateDragData(out temporaryFile)); }
+        finally
+        {
+            if (temporaryFile is not null) ScreenshotDragFiles.Release(temporaryFile);
+            _dragOwner = null;
+            _lastTick = Environment.TickCount64;
+            if (_closeAfterDrag && !IsDisposed) Close();
+        }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (IsDragging && e.CloseReason == CloseReason.UserClosing)
+        {
+            _closeAfterDrag = true;
+            e.Cancel = true;
+        }
+        base.OnFormClosing(e);
     }
 
     protected override void Dispose(bool disposing)

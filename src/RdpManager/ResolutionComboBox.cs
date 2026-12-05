@@ -28,24 +28,26 @@ internal sealed class ResolutionComboBox : ComboBox
     internal ResolutionComboBox()
     {
         DrawMode = DrawMode.OwnerDrawVariable;
+        IntegralHeight = false;
+        MaxDropDownItems = 32;
         _popup = new PopupList(this);
     }
 
-    internal void SetChoices(IReadOnlyList<ResolutionPreset> choices, bool includeAutomatic = false)
+    internal void SetChoices(IReadOnlyList<ResolutionPreset> choices, bool includeAutomatic = false,
+        IReadOnlyList<string>? groupOrder = null)
     {
         Items.Clear();
         _headings.Clear();
         if (includeAutomatic)
             Items.Add(AutomaticChoice);
-        foreach (var group in choices.GroupBy(Category).OrderBy(group => Array.IndexOf(Categories, group.Key)))
+        var groupNames = (groupOrder ?? ResolutionPresetStore.DefaultGroupOrder).ToArray();
+        foreach (var group in choices.GroupBy(size => size.RatioGroup).OrderBy(group => Array.IndexOf(groupNames, group.Key)))
         {
             _headings.Add(group.First(), group.Key);
             foreach (var choice in group)
                 Items.Add(choice);
         }
     }
-
-    private static readonly string[] Categories = ["4:3", "16:9", "16:10", "21:9", "9:16", "その他"];
 
     private static string PhoneLabel(ResolutionPreset value) => value switch
     {
@@ -55,17 +57,6 @@ internal sealed class ResolutionComboBox : ComboBox
         (2622, 1206) => "iPhone Pro",
         _ => ""
     };
-
-    private static string Category(ResolutionPreset value)
-    {
-        var (width, height) = value;
-        if (PhoneLabel(value).Length > 0 || width * 16 == height * 9) return "9:16";
-        if (width * 3 == height * 4) return "4:3";
-        if (width * 9 == height * 16 || value is (1366, 768)) return "16:9";
-        if (width * 10 == height * 16) return "16:10";
-        if (width * 9 == height * 21 || value is (2560, 1080) or (3440, 1440) or (5120, 2160)) return "21:9";
-        return "その他";
-    }
 
     private string? Heading(int index) => index >= 0 && index < Items.Count && Items[index] is ResolutionPreset size &&
         _headings.TryGetValue(size, out string? heading) ? heading : null;
@@ -137,9 +128,38 @@ internal sealed class ResolutionComboBox : ComboBox
     {
         base.OnDropDown(e);
         var info = new ComboInfo { Size = Marshal.SizeOf<ComboInfo>() };
-        if (GetComboBoxInfo(Handle, ref info) && info.List != 0 && _popup.Handle == 0)
-            _popup.AssignHandle(info.List);
+        if (GetComboBoxInfo(Handle, ref info) && info.List != 0)
+        {
+            if (_popup.Handle == 0) _popup.AssignHandle(info.List);
+            BeginInvoke(() => { if (DroppedDown && _popup.Handle != 0) SizePopup(_popup.Handle); });
+        }
     }
+
+    private void SizePopup(nint list)
+    {
+        Rectangle combo = RectangleToScreen(ClientRectangle);
+        Rectangle area = Screen.FromRectangle(combo).WorkingArea;
+        Rectangle popup = PopupBounds(combo, area, RowHeight, Items.Count + _headings.Count, DropDownWidth);
+        if (!popup.IsEmpty)
+            SetWindowPos(list, 0, popup.X, popup.Y, popup.Width, popup.Height, 0x0014);
+    }
+
+    internal static Rectangle PopupBounds(Rectangle combo, Rectangle area, int rowHeight, int rows, int widthRequested)
+    {
+        int desired = Math.Min(32, rows) * rowHeight + 2;
+        int below = Math.Max(0, area.Bottom - combo.Bottom);
+        int above = Math.Max(0, combo.Top - area.Top);
+        bool up = desired > below && above > below;
+        int height = Math.Min(desired, up ? above : below);
+        int width = Math.Min(widthRequested, area.Width);
+        int left = Math.Clamp(combo.Left, area.Left, area.Right - width);
+        return rows > 0 && height > 0 && width > 0
+            ? new Rectangle(left, up ? combo.Top - height : combo.Bottom, width, height) : Rectangle.Empty;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+
 
     protected override void OnDropDownClosed(EventArgs e)
     {

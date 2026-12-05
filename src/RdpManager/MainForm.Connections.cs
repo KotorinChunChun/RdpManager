@@ -240,7 +240,11 @@ internal sealed partial class MainForm
             _lastRecordings, this) { PrefersTab = true };
         if (options is null && effective.AutomaticResolution)
             window.SetAutomaticResolution(true);
-        WatchConnectionMenu(window.DockGrip, window, menu => AddManagedCommands(menu, window));
+        WatchConnectionMenu(window.DockGrip, window, menu =>
+        {
+            AddManagedCommands(menu, window);
+            if (!window.IsInMainWindow) OrderDetachedMenu(menu);
+        });
         window.RemoteInputFocused += _focusRelease.Refresh;
         foreach (Control target in new[] { window, window.DockArea, window.DockGrip, window.DesktopDropArea })
             _tabDrag.WatchTarget(target, (item, _) => MergeWithSession(item, window));

@@ -5,10 +5,14 @@ namespace RdpManager;
 internal sealed class ResolutionPresetsEditor : EditorForm
 {
     private readonly ResolutionPresetStore _store;
-    private readonly HashSet<ResolutionPreset> _choices;
+    private readonly List<ResolutionPreset> _choices;
+    private readonly List<string> _groups;
+    private readonly AspectResolutionFields _dimensions = new(new(1920, 1080), true);
+    private readonly Button _up;
+    private readonly Button _down;
     private readonly HashSet<ResolutionPreset> _favorites;
     private readonly CheckBox _favoritesOnly = new() { Text = "候補にお気に入りだけ表示", AutoSize = true };
-    private readonly ListBox _list = new() { Height = 244, IntegralHeight = false, FormattingEnabled = true, AccessibleName = "登録した解像度" };
+    private readonly ListBox _list = new() { Height = 244, IntegralHeight = false, DrawMode = DrawMode.OwnerDrawFixed, FormattingEnabled = true, AccessibleName = "登録した解像度" };
     private readonly TextBox _input = new() { Width = 164, PlaceholderText = "例 1920 × 1080", AccessibleName = "追加する解像度" };
     private readonly Button _remove;
     private readonly Button _restore;
@@ -18,20 +22,24 @@ internal sealed class ResolutionPresetsEditor : EditorForm
         : base("解像度の候補", "候補を保存")
     {
         _store = store;
-        _choices = choices.ToHashSet();
+        _choices = choices.Distinct().ToList();
+        _groups = store.ListGroups().ToList();
         var (favorites, favoritesOnly) = store.GetFavorites();
         _favorites = favorites.ToHashSet();
         _favoritesOnly.Checked = favoritesOnly;
+        _list.ItemHeight = Math.Max(_list.Font.Height + 5, 19);
+        _list.DrawItem += DrawItem;
         _list.Format += (_, e) =>
         {
-            if (e.ListItem is ResolutionPreset size)
-                e.Value = _favorites.Contains(size) ? $"★ {size}" : size.ToString();
+            if (e.ListItem is ResolutionPreset size && _favorites.Contains(size)) e.Value = $"★ {size}";
         };
+        _up = Ui.Button("上へ", (_, _) => MoveSelection(-1));
+        _down = Ui.Button("下へ", (_, _) => MoveSelection(1));
         _remove = Ui.Button("削除", (_, _) => RemoveSelected());
         _favorite = Ui.Button("★ お気に入り", (_, _) => ToggleFavorite());
         _restore = Ui.Button("既定サイズを追加", (_, _) =>
         {
-            _choices.UnionWith(ResolutionPresetStore.DefaultSizes);
+            _choices.AddRange(ResolutionPresetStore.DefaultSizes.Except(_choices).ToArray());
             RefreshList(_list.SelectedItem is ResolutionPreset size ? size : null);
         });
         _list.SelectedIndexChanged += (_, _) => RefreshButtons();
@@ -44,7 +52,9 @@ internal sealed class ResolutionPresetsEditor : EditorForm
             }
         };
         AddField("解像度", Ui.Row(_input, Ui.Button("追加", (_, _) => AddSize())));
+        AddField("幅 × 高さ", Ui.Row(_dimensions.Width, Ui.Label("×"), _dimensions.Height, _dimensions.Lock));
         AddField("候補", _list);
+        AddField("並び順", Ui.Row(_up, _down));
         AddField("", Ui.Row(_favorite, _remove, _restore));
         AddField("表示", _favoritesOnly);
         RefreshList();
@@ -52,13 +62,15 @@ internal sealed class ResolutionPresetsEditor : EditorForm
 
     private void AddSize()
     {
-        if (!ResolutionPreset.TryParse(_input.Text, out ResolutionPreset size))
+        ResolutionPreset size = _dimensions.Size;
+        if (!string.IsNullOrWhiteSpace(_input.Text) && !ResolutionPreset.TryParse(_input.Text, out size))
         {
             ShowError($"幅と高さを {SessionOptions.MinDimension}～{SessionOptions.MaxDimension} ピクセルで入力してください。");
             _input.Focus();
             return;
         }
-        _choices.Add(size);
+        if (!_choices.Contains(size)) _choices.Add(size);
+        _dimensions.SetPreset(size);
         _input.Clear();
         ShowError("");
         RefreshList(size);
@@ -85,13 +97,19 @@ internal sealed class ResolutionPresetsEditor : EditorForm
         RefreshList(size);
     }
 
-    private void RefreshList(ResolutionPreset? selected = null)
+    private void RefreshList(object? selected = null)
     {
         _list.BeginUpdate();
         try
         {
             _list.Items.Clear();
-            _list.Items.AddRange(_choices.OrderBy(size => size.Width).ThenBy(size => size.Height).Cast<object>().ToArray());
+            foreach (string group in _groups)
+            {
+                var sizes = _choices.Where(size => size.RatioGroup == group).ToArray();
+                if (sizes.Length == 0) continue;
+                _list.Items.Add(group);
+                _list.Items.AddRange(sizes.Cast<object>().ToArray());
+            }
             _list.SelectedItem = selected;
         }
         finally
@@ -104,15 +122,65 @@ internal sealed class ResolutionPresetsEditor : EditorForm
 
     private void RefreshButtons()
     {
-        _remove.Enabled = _favorite.Enabled = _list.SelectedIndex >= 0;
+        _remove.Enabled = _favorite.Enabled = _list.SelectedItem is ResolutionPreset;
+        _up.Enabled = CanMove(-1);
+        _down.Enabled = CanMove(1);
         _favorite.Text = _list.SelectedItem is ResolutionPreset size && _favorites.Contains(size)
             ? "★ お気に入り解除" : "★ お気に入り";
+    }
+
+    private object[] Peers(object item) => item is ResolutionPreset size
+        ? _choices.Where(choice => choice.RatioGroup == size.RatioGroup).Cast<object>().ToArray()
+        : _groups.Where(group => _choices.Any(choice => choice.RatioGroup == group)).Cast<object>().ToArray();
+
+    private bool CanMove(int step)
+    {
+        if (_list.SelectedItem is not { } item) return false;
+        object[] peers = Peers(item);
+        return (uint)(Array.IndexOf(peers, item) + step) < (uint)peers.Length;
+    }
+
+    private void MoveSelection(int step)
+    {
+        if (!CanMove(step) || _list.SelectedItem is not { } item) return;
+        object[] peers = Peers(item);
+        object neighbor = peers[Array.IndexOf(peers, item) + step];
+        if (item is ResolutionPreset size && neighbor is ResolutionPreset otherSize)
+        {
+            int from = _choices.IndexOf(size), to = _choices.IndexOf(otherSize);
+            (_choices[from], _choices[to]) = (_choices[to], _choices[from]);
+        }
+        else if (item is string group && neighbor is string otherGroup)
+        {
+            int from = _groups.IndexOf(group), to = _groups.IndexOf(otherGroup);
+            (_groups[from], _groups[to]) = (_groups[to], _groups[from]);
+        }
+        RefreshList(item);
+    }
+
+    private void DrawItem(object? sender, DrawItemEventArgs e)
+    {
+        if (e.Index < 0) return;
+        e.DrawBackground();
+        object item = _list.Items[e.Index];
+        bool selected = e.State.HasFlag(DrawItemState.Selected);
+        if (item is ResolutionPreset size)
+            TextRenderer.DrawText(e.Graphics, _favorites.Contains(size) ? $"   ★ {size}" : $"   {size}", Ui.Body,
+                e.Bounds, selected ? SystemColors.HighlightText : Ui.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        else
+        {
+            if (!selected) e.Graphics.FillRectangle(SystemBrushes.Control, e.Bounds);
+            TextRenderer.DrawText(e.Graphics, item.ToString(), Ui.Bold, e.Bounds,
+                selected ? SystemColors.HighlightText : Ui.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            e.Graphics.DrawLine(SystemPens.ControlDark, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+        }
+        e.DrawFocusRectangle();
     }
 
     protected override void ReadValues()
     {
         if (!string.IsNullOrWhiteSpace(_input.Text))
             throw new InvalidDataException("入力した解像度を追加するか、入力を消してから保存してください。");
-        _store.SaveChoices(_choices, _favorites, _favoritesOnly.Checked);
+        _store.SaveOrderedChoices(_choices, _favorites, _favoritesOnly.Checked, _groups);
     }
 }

@@ -15,6 +15,8 @@ public sealed record GlobalPreferences(ClipboardMode Clipboard = ClipboardMode.A
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FullScreenSourceName { get; init; }
 
+    public bool ShowCatalogAccounts { get; init; }
+
     public GroupConnectionDefaults? DefaultsFor(string group)
     {
         if (GroupDefaults is null)
@@ -51,6 +53,7 @@ public sealed record GroupConnectionDefaults(SessionOptions Options, bool Automa
         {
             Width = size ? Options.Width : saved.Width,
             Height = size ? Options.Height : saved.Height,
+            LockAspectRatio = size ? Options.LockAspectRatio : saved.LockAspectRatio,
             Microphone = selected.HasFlag(InheritedSettings.Microphone) ? Options.Microphone : saved.Microphone,
             Speaker = speaker ? Options.Speaker : saved.Speaker,
             RemoteSpeaker = speaker ? null : saved.RemoteSpeaker,

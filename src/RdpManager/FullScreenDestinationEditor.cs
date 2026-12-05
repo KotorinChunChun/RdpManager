@@ -28,6 +28,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
     private readonly Button[] _localTiles;
     private readonly ToolTip _hints = new();
     private readonly IReadOnlyList<ResolutionPreset> _presets;
+    private readonly IReadOnlyList<string>? _groupOrder;
     private int _selected;
 
     internal string[] Result { get; private set; } = [];
@@ -47,7 +48,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         _dimensions = new AspectResolutionFields(_sizes[0], _ratioLocks[0]);
         _remove = Ui.Button("選択画面を外す", (_, _) => RemoveSelected());
         _localTiles = new Button[monitors.Length];
-        try { _presets = presets.ListForSelection(); }
+        try { _presets = presets.ListForSelection(); _groupOrder = presets.ListGroups(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         { _presets = ResolutionPresetStore.DefaultSizes; }
 
@@ -165,7 +166,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             _dimensions.SetPreset(_sizes[_selected]);
             ShowError(ex.Message);
         }
-        _resolution.SetChoices(_presets.Contains(_sizes[_selected]) ? _presets : [.. _presets, _sizes[_selected]]);
+        _resolution.SetChoices(_presets.Contains(_sizes[_selected]) ? _presets : [.. _presets, _sizes[_selected]], groupOrder: _groupOrder);
         _resolution.SelectedItem = _sizes[_selected];
         RefreshMaps();
     }
@@ -234,7 +235,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         _dimensions.SetPreset(size);
         _dimensions.Lock.Checked = _ratioLocks[index];
         _remove.Enabled = _sizes.Count > 1;
-        _resolution.SetChoices(_presets.Contains(size) ? _presets : [.. _presets, size]);
+        _resolution.SetChoices(_presets.Contains(size) ? _presets : [.. _presets, size], groupOrder: _groupOrder);
         _resolution.SelectedItem = size;
         _resolution.AccessibleDescription = $"画面 {index + 1} の解像度";
         RefreshMaps();

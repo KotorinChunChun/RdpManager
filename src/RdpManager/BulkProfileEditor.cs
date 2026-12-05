@@ -6,7 +6,8 @@ internal sealed class BulkProfileEditor : EditorForm
 {
     private readonly CheckedListBox _targets = new() { CheckOnClick = true, Height = 124, IntegralHeight = false };
     private readonly TextBox _group = new() { PlaceholderText = "空欄でグループ未設定" };
-    private readonly ResolutionComboBox _size = new() { MaxDropDownItems = 12, DropDownWidth = 230 };
+    private readonly ResolutionComboBox _size = new() { DropDownWidth = 230 };
+    private readonly AspectResolutionFields _dimensions = new(new(SessionOptions.Default.Width, SessionOptions.Default.Height), true);
     private readonly ComboBox _mic = Choices("録音しない", "Windowsの既定");
     private readonly ComboBox _speaker = Choices("再生しない", "Windowsの既定", AudioChoice.RemotePlayback.Name);
     private readonly ComboBox _shrink = Choices("オフ", "オン");
@@ -21,17 +22,31 @@ internal sealed class BulkProfileEditor : EditorForm
     private readonly Func<HashSet<Guid>, Func<Profile, Profile>, string?> _save;
 
     internal BulkProfileEditor(IReadOnlyList<Profile> profiles, HashSet<Guid> selected,
-        IReadOnlyList<ResolutionPreset> resolutions, Func<HashSet<Guid>, Func<Profile, Profile>, string?> save)
+        IReadOnlyList<ResolutionPreset> resolutions, Func<HashSet<Guid>, Func<Profile, Profile>, string?> save,
+        IReadOnlyList<string>? groupOrder = null)
         : base("接続先の一括編集")
     {
         _save = save;
         foreach (var profile in profiles)
             _targets.Items.Add(new Target(profile.Id, $"{profile.Name}　{profile.Address}"), selected.Contains(profile.Id));
         AddField("対象の接続先", _targets);
-        _size.SetChoices(resolutions);
+        _size.SetChoices(resolutions, groupOrder: groupOrder);
         _size.Text = new ResolutionPreset(SessionOptions.Default.Width, SessionOptions.Default.Height).ToString();
         _changeGroup = AddOption("グループ", _group);
         _changeSize = AddOption("解像度", _size);
+        var dimensions = Ui.Row(_dimensions.Width, Ui.Label("×"), _dimensions.Height, _dimensions.Lock);
+        dimensions.Enabled = false;
+        _changeSize.CheckedChanged += (_, _) => dimensions.Enabled = _changeSize.Checked;
+        _size.SelectionChangeCommitted += (_, _) =>
+        {
+            if (_size.SelectedItem is ResolutionPreset selectedSize) _dimensions.SetPreset(selectedSize);
+        };
+        _size.Validated += (_, _) =>
+        {
+            if (_changeSize.Checked && ResolutionPreset.TryParse(_size.Text, out var size)) _dimensions.SetPreset(size);
+        };
+        _dimensions.Changed += () => _size.Text = _dimensions.Size.ToString();
+        AddField("幅 × 高さ", dimensions);
         _changeMic = AddOption("マイク", _mic);
         _changeSpeaker = AddOption("スピーカー", _speaker);
         _changeShrink = AddOption("縮小表示", _shrink);
@@ -79,6 +94,9 @@ internal sealed class BulkProfileEditor : EditorForm
         if (!_changeGroup.Checked && !_changeSize.Checked && !_changeMic.Checked && !_changeSpeaker.Checked &&
             !_changeShrink.Checked && !_changeEnlarge.Checked)
             throw new InvalidDataException("変更する項目を選んでください。");
+        string group = _group.Text.Trim();
+        if (_changeGroup.Checked && GroupMoveEditor.IsReserved(group))
+            throw new InvalidDataException("このグループ名は予約されています。");
         ResolutionPreset size = default;
         if (_changeSize.Checked && !ResolutionPreset.TryParse(_size.Text, out size))
             throw new InvalidDataException($"解像度は幅×高さの形式で、各辺を{SessionOptions.MinDimension}～{SessionOptions.MaxDimension}の範囲で入力してください。");
@@ -97,13 +115,14 @@ internal sealed class BulkProfileEditor : EditorForm
             {
                 Width = _changeSize.Checked ? size.Width : previous.Width,
                 Height = _changeSize.Checked ? size.Height : previous.Height,
+                LockAspectRatio = _changeSize.Checked ? _dimensions.Lock.Checked : previous.LockAspectRatio,
                 Microphone = _changeMic.Checked ? (_mic.SelectedIndex == 0 ? AudioChoice.Disabled : AudioChoice.Default) : previous.Microphone,
                 Speaker = speaker,
                 RemoteSpeaker = speaker.Id == AudioChoice.RemotePlayback.Id ? previous.RemoteSpeaker : null,
                 ShrinkToFit = _changeShrink.Checked ? _shrink.SelectedIndex == 1 : previous.ShrinkToFit,
                 EnlargeToFit = _changeEnlarge.Checked ? _enlarge.SelectedIndex == 1 : previous.EnlargeToFit
             };
-            return profile with { Group = _changeGroup.Checked ? _group.Text.Trim() : profile.Group, Options = options };
+            return profile with { Group = _changeGroup.Checked ? group : profile.Group, Options = options };
         }
     }
 

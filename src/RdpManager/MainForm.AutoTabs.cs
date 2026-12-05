@@ -6,7 +6,7 @@ internal sealed partial class MainForm
 {
     private bool _keepTabPlacement;
 
-    private bool CanAutomaticallyTab => !_keepTabPlacement && !_closing && !_exitInProgress && !_batchInProgress;
+    private bool CanAutomaticallyTab => !_keepTabPlacement && (_settingsWindow is null or { IsDisposed: true }) && !_closing && !_exitInProgress && !_batchInProgress;
 
     private void KeepTabPlacement(Action change) => KeepTabPlacement(() =>
     {

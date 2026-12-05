@@ -3,7 +3,7 @@ using RdpManager.Core;
 
 internal static partial class Program
 {
-    private sealed record ApplicationCheck(string Name, Action Run, string? Success = null);
+    private sealed record ApplicationCheck(string Name, Action Run, string? Success = null, bool Interactive = false);
 
     private static int RunApplicationChecks(string[] args)
     {
@@ -74,6 +74,8 @@ internal static partial class Program
             new("profile-clipboard", () => VerifyProfileClipboard(directory), "Catalog clipboard shortcuts and menus preserve settings, identity and history"),
             new("gateway", VerifyGatewayDiagnosis, "Gateway diagnostics separates the remote PC and latest failure from the gateway probe"),
             new("group-drag", () => VerifyTreeGroupDrop(directory), "Tree drops move profiles into groups and keep the catalog and thumbnails in sync"),
+            new("group-move", () => VerifyGroupMove(directory)),
+            new("isolated-settings", () => VerifyIsolatedSettings(directory)),
             new("fullscreen-bar", VerifyFullScreenBar, "Full-screen bar fits on either side of the pin and keeps its hover and pinned modes"),
             new("tab-integration", () => VerifyTabIntegration(Catalog()), "Session drop handlers integrate, reorder and detach the same presentation"),
             new("global-settings", () =>
@@ -103,6 +105,7 @@ internal static partial class Program
             new("screenshot", () => VerifyScreenshotPreferences(Catalog(), directory), "Screenshot folder settings and optional PNG use the specified path"),
             new("recording", () => VerifyRecording(Catalog(), directory)),
             new("capture-delivery", () => VerifyCaptureDelivery(Catalog(), directory)),
+            new("capture-drag-explorer", () => VerifyNativeConsecutiveCaptureDrag(directory), Interactive: true),
             new("account-choice", () => VerifyAccountChoice(Catalog()), "An unspecified connection asks for its account and can be cancelled"),
             new("compact-tree", () => VerifyCompactTree(Catalog()), "Group and device names align and groups can be opened at minimum sidebar width")
         ];
@@ -116,7 +119,7 @@ internal static partial class Program
 
         string[]? names = args switch
         {
-            [] => checks.Select(check => check.Name).ToArray(),
+            [] => checks.Where(check => !check.Interactive).Select(check => check.Name).ToArray(),
             ["--check", _, ..] => args[1..],
             ["--layout"] => ["compression-layout", "catalog-layout", "session-layout", "session-toolbar", "compact-tree",
                 "resolution-presets", "monitor-layout", "credential-settings"],

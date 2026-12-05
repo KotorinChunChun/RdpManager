@@ -40,6 +40,7 @@ internal abstract class EditorForm : Form
         var save = Ui.Button(apply, Apply, primary: true);
         var cancel = Ui.Button("キャンセル");
         cancel.DialogResult = DialogResult.Cancel;
+        cancel.Click += (_, _) => { if (!Modal) Close(); };
         layout.Controls.Add(_fields, 0, 0);
         layout.Controls.Add(_error, 0, 1);
         layout.Controls.Add(Ui.Row(save, cancel), 0, 2);
@@ -74,6 +75,7 @@ internal abstract class EditorForm : Form
         {
             ReadValues();
             DialogResult = DialogResult.OK;
+            if (!Modal) Close();
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or ArgumentException or UnauthorizedAccessException)
         {
@@ -279,10 +281,13 @@ internal sealed class ProfileEditor : EditorForm
                 IPAddress.TryParse(host, out var address) && address.AddressFamily == AddressFamily.InterNetwork
                     ? host[(host.LastIndexOf('.') + 1)..] : host;
         }
+        string group = _group.Text.Trim();
+        if (group != Result.Group && GroupMoveEditor.IsReserved(group))
+            throw new InvalidDataException("このグループ名は予約されています。");
         var edited = Result with
         {
             Name = name, Host = host, UserName = _user.Text.Trim(),
-            Group = _group.Text.Trim(), Tags = _tags.Text.Trim(),
+            Group = group, Tags = _tags.Text.Trim(),
             Favorite = _favorite.Checked, Port = (int)_port.Value,
             Options = _options.Read() with { ShrinkToFit = _shrink.Checked, EnlargeToFit = _enlarge.Checked },
             InheritFromGroup = _inherit.Where(pair => pair.Value.Checked)
@@ -539,7 +544,7 @@ internal sealed class OptionsFields
     internal ComboBox CreatePresetPicker(ResolutionPresetStore store)
     {
         var picker = new ResolutionComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DropDownWidth = 260 };
-        try { picker.SetChoices(store.ListForSelection()); }
+        try { picker.SetChoices(store.ListForSelection(), groupOrder: store.ListGroups()); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         { picker.SetChoices(ResolutionPresetStore.DefaultSizes); }
         picker.SelectionChangeCommitted += (_, _) =>

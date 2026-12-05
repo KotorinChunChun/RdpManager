@@ -41,6 +41,8 @@ internal sealed class StorageInfoDialog : Form
         restore.DialogResult = DialogResult.Retry;
         var backup = Ui.Button("バックアップを作成");
         backup.DialogResult = DialogResult.Yes;
+        foreach (Button action in new[] { close, restore, backup })
+            action.Click += (_, _) => { if (!Modal) Close(); };
         layout.Controls.Add(edition, 0, 0);
         layout.Controls.Add(Ui.Label("接続先の保存先"), 0, 1);
         layout.Controls.Add(storage, 0, 2);
@@ -98,6 +100,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
     private readonly CheckBox _confirmReconnect = new() { AutoSize = true, Text = "接続中の設定変更などで再接続する前に確認する" };
     private readonly TextBox _sourceName = new() { Width = 200 };
     private bool _useMachineName;
+    private readonly CheckBox _showAccounts = new() { AutoSize = true, Text = "接続先一覧にアカウント名を表示する" };
     private SessionOptions? _newConnectionOptions;
     private readonly GlobalPreferenceStore _store;
     internal GlobalPreferences Settings { get; private set; }
@@ -122,9 +125,11 @@ internal sealed class GlobalSettingsEditor : EditorForm
             });
         AddField("新規接続先", Ui.Button("初期値を編集", (_, _) =>
         {
-            using var editor = new NewConnectionDefaultsEditor(_newConnectionOptions ?? SessionOptions.Default);
-            if (editor.ShowDialog(this) == DialogResult.OK)
-                _newConnectionOptions = editor.Options;
+            var editor = new NewConnectionDefaultsEditor(_newConnectionOptions ?? SessionOptions.Default);
+            SettingsWindow.Show(this, editor, result =>
+            {
+                if (result == DialogResult.OK) _newConnectionOptions = editor.Options;
+            });
         }));
         if (resolutions is not null)
             AddField("解像度の候補", Ui.Button("候補を編集", (_, _) => EditResolutions(resolutions, resolutionsSaved)));
@@ -143,6 +148,8 @@ internal sealed class GlobalSettingsEditor : EditorForm
             _useMachineName = true;
         })));
         AddField("最大化時の動作", _fullScreen);
+        _showAccounts.Checked = settings.ShowCatalogAccounts;
+        AddField("接続先一覧", _showAccounts);
         AddField("通信断", _reconnect);
         AddField("再接続の確認", _confirmReconnect);
         _background.Items.AddRange(BackgroundChoices.Select(choice => choice.Name).ToArray());
@@ -157,14 +164,14 @@ internal sealed class GlobalSettingsEditor : EditorForm
     {
         try
         {
-            using var editor = new ResolutionPresetsEditor(store, store.List());
-            if (editor.ShowDialog(this) == DialogResult.OK)
-                saved?.Invoke();
+            SettingsWindow.Show(this, new ResolutionPresetsEditor(store, store.List()), result =>
+            {
+                if (result == DialogResult.OK) saved?.Invoke();
+            });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            using var notice = new NoticeDialog($"解像度の候補を読み込めません。\n{store.FilePath}\n{ex.Message}");
-            notice.ShowDialog(this);
+            ShowError($"解像度の候補を読み込めません。\n{store.FilePath}\n{ex.Message}");
         }
     }
 
@@ -176,6 +183,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
             _confirmReconnect.Checked, _newConnectionOptions, rgb)
         {
             GroupDefaults = Settings.GroupDefaults,
+            ShowCatalogAccounts = _showAccounts.Checked,
             FullScreenSourceName = _useMachineName ? null : _sourceName.Text.Trim()
         };
         _store.Save(settings);

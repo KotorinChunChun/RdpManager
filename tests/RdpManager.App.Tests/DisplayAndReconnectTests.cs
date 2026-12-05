@@ -92,7 +92,14 @@ internal static partial class Program
                     Enumerable.Range(30, 140).Any(x => Enumerable.Range(5, 22).Any(y => image.GetPixel(x, y).R < 75)),
                     "The selected tab does not render a contrasting background and readable text.");
             }
+            preferences.SetValue(manager, oldPreferences with { AutoReconnect = true });
             disconnect.Invoke(window, [reboot]);
+            long authDeadline = (long)deadline.GetValue(window)!;
+            disconnect.Invoke(window, [new RdpDisconnectInfo(2055, 0, "模擬の認証拒否", LogonUnconfirmed: true)]);
+            long retryAt = (long)typeof(SessionWindow).GetField("_retryAt", flags)!.GetValue(window)!;
+            Require(window.IsRestarting && !window.IsDisposed && retryAt == long.MaxValue &&
+                (long)deadline.GetValue(window)! == authDeadline && pages[window] == page,
+                "An authentication rejection must suspend retries without extending or replacing the reboot tab.");
             deadline.SetValue(window, Environment.TickCount64 - 1);
             typeof(SessionWindow).GetMethod("TickNetworkRetry", flags)!.Invoke(window, null);
             Require(window.IsDisposed && !pages.ContainsKey(window) && !active.ContainsKey(profile.Id),

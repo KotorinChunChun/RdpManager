@@ -142,7 +142,8 @@ internal static partial class Program
         using var reopened = new MainForm(new ProfileStore(store.FilePath));
         reopened.Show();
         var grid = ControlOf<DataGridView>(reopened);
-        Require(grid.RowCount == 1 && Equals(grid.Rows[0].Cells[2].Value, @"QA\demo"), "Restart lost imported account.");
+        Require(grid.RowCount == 1 && new ProfileStore(store.FilePath).Load().Single().UserName == @"QA\demo" &&
+            !grid.Columns["account"]!.Visible, "Restart lost imported account.");
         void OpenMenu() => typeof(MainForm).GetMethod("ShowProfileMenu", flags)!.Invoke(reopened,
             [saved, grid, grid.PointToScreen(Point.Empty), null]);
         void Choose(string name)

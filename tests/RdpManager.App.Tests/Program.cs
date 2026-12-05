@@ -65,7 +65,7 @@ internal static partial class Program
         DataGridView catalog = ControlOf<DataGridView>(manager);
         Require(catalog.Width > 700 && catalog.Height > 350, $"Expected catalog to fill workspace, got {catalog.Size}.");
         Require(catalog.RowCount == 1000, "Expected 1,000 seeded rows.");
-        Require(catalog.Columns[4].MinimumWidth > TextRenderer.MeasureText("8192 × 8192", Ui.Body).Width,
+        Require(catalog.Columns["resolution"]!.MinimumWidth > TextRenderer.MeasureText("8192 × 8192", Ui.Body).Width,
             "The catalog can clip the value in its resolution column.");
         Require(!Children(manager).OfType<Button>().Any(button => button.Text is "接続先一覧" or "接続中の画面" or "タブ表示" or "1:1" or "分離"),
             "Navigation or dock actions are still exposed as ordinary buttons.");
@@ -73,7 +73,6 @@ internal static partial class Program
         var listView = ViewButton(manager, "リスト");
         var thumbnailView = ViewButton(manager, "サムネ");
         var filter = ControlOf<ComboBox>(manager, control => control.AccessibleName == "絞り込み");
-        var groupLabel = ControlOf<Label>(manager, label => label.Text == "グループ");
         var split = ControlOf<SplitContainer>(manager, control => control.AccessibleName == "左ペインの幅");
         Require(split.SplitterDistance == 190 && split.FixedPanel == FixedPanel.Panel1 && !split.IsSplitterFixed &&
                 groups.Width > 150 && groups.Height > 200 && groups.Dock == DockStyle.Fill,
@@ -82,9 +81,10 @@ internal static partial class Program
                 listView.Width >= 35 && Math.Abs(listView.Width - thumbnailView.Width) <= 1 &&
                 listView.Right <= thumbnailView.Left && listView.Parent!.Bottom < groups.Top && ViewSelected(manager, "リスト"),
             "The two view controls do not fit side by side above the group tree.");
-        Require(filter.Parent == groupLabel.Parent && filter.Parent == groups.Parent && filter.Height >= 19 &&
-                listView.Parent!.Bottom < filter.Top && filter.Bottom < groupLabel.Top,
-            $"The filter {filter.Bounds} is not between the view selector {listView.Parent!.Bounds} and group heading {groupLabel.Bounds}.");
+        Require(filter.Parent == groups.Parent && filter.Height >= 19 &&
+                listView.Parent!.Bottom < filter.Top && filter.Bottom <= groups.Top &&
+                !Children(manager).OfType<Label>().Any(label => label.Text is "表示切替" or "グループ"),
+            $"Filter {filter.Bounds}, view selector {listView.Parent!.Bounds}, tree {groups.Bounds}, labels {string.Join(",", Children(manager).OfType<Label>().Select(label => label.Text))}.");
         Require(Children(manager).OfType<TreeView>().Single() == groups &&
                 !Children(manager).Any(item => item.Text == "端末" || item.Text.StartsWith("グループ操作", StringComparison.Ordinal)),
             "Removed terminal and group operations are still in the sidebar.");
@@ -407,11 +407,11 @@ internal static partial class Program
         SelectView(manager, "サムネ");
         groups.SelectedNode = groups.Nodes.Cast<TreeNode>().Single(node => node.Text == "開発");
         latency.Stop();
-        Require(catalog.RowCount == 500 && catalog.Visible && ViewSelected(manager, "リスト"),
-            "Selecting a group did not filter and open the list.");
+        Require(catalog.RowCount == 250 && catalog.Visible && ViewSelected(manager, "リスト"),
+            "Selecting a flat group did not filter and open the list.");
         Console.WriteLine($"Catalog filter and group update: {latency.ElapsedMilliseconds} ms");
-        groups.SelectedNode = groups.SelectedNode.Nodes.Cast<TreeNode>().Single(node => node.Text == "検証");
-        Require(catalog.RowCount == 250, "Selecting a child group included sibling profiles.");
+        groups.SelectedNode = groups.Nodes.Cast<TreeNode>().Single(node => node.Text == "開発/検証");
+        Require(catalog.RowCount == 250, "Selecting the literal slash-separated group included sibling profiles.");
         groups.SelectedNode = work;
         groups.SelectedNode = work.Nodes[1];
         Require(catalog.RowCount == 500 && Equals(catalog.CurrentCell?.Value, "検証用 0001"),
@@ -429,10 +429,11 @@ internal static partial class Program
         typeof(TreeView).GetMethod("OnNodeMouseClick", privateInstance)!.Invoke(groups,
             [new TreeNodeMouseClickEventArgs(pc, MouseButtons.Right, 1, pc.Bounds.Left, pc.Bounds.Top)]);
         var pcMenu = (ContextMenuStrip?)typeof(MainForm).GetField("_tileMenu", privateInstance)!.GetValue(manager);
-        Require(pcMenu is { Visible: true } && new[] { "接続", "接続情報", "接続履歴", "接続診断", "編集", "削除" }
+        Require(pcMenu is { Visible: true } && new[] { "接続", "接続情報", "接続履歴", "接続診断", "所属グループを変更", "編集", "削除" }
             .All(name => pcMenu.Items.Cast<ToolStripItem>().Any(item => item.Text == name)) &&
             pcMenu.Items[0].Text == "接続" && pcMenu.Items[^1].Text == "削除" &&
-            pcMenu.Items.OfType<ToolStripSeparator>().Count() == 3,
+            pcMenu.Items.Cast<ToolStripItem>().Zip(pcMenu.Items.Cast<ToolStripItem>().Skip(1))
+                .All(pair => pair.First is not ToolStripSeparator || pair.Second is not ToolStripSeparator),
             "The tree context menu did not use the grouped catalog commands.");
         pcMenu!.Close();
         work.Collapse();
@@ -524,10 +525,10 @@ internal static partial class Program
             Require(board.CardCount == 1001 && catalog.RowCount == board.CardCount,
                 "The two views do not share the registered and imported windows.");
             groups.SelectedNode = groups.Nodes.Cast<TreeNode>().Single(node => node.Text == "開発");
-            Require(board.CardCount == 500 && catalog.RowCount == board.CardCount,
-                "The views did not include the same entries in both levels of the selected group.");
-            groups.SelectedNode = groups.SelectedNode.Nodes[0];
-            Require(board.CardCount == 250, "A child group exposed a sibling or unassigned thumbnail.");
+            Require(board.CardCount == 250 && catalog.RowCount == board.CardCount,
+                "The views do not share the flat group filter.");
+            groups.SelectedNode = groups.Nodes.Cast<TreeNode>().Single(node => node.Text == "開発/検証");
+            Require(board.CardCount == 250, "A separate flat group exposed a sibling or unassigned thumbnail.");
             SelectView(manager, "サムネ");
             TreeNode activeNode = groups.SelectedNode.Nodes.Cast<TreeNode>().First(node => node.Text == profiles[500].Name);
             Require(activeNode.ImageKey == "接続中" && activeNode.ToolTipText.Contains("接続中", StringComparison.Ordinal),
@@ -590,7 +591,7 @@ internal static partial class Program
                 "Search did not find the unregistered thumbnail or edit targets a hidden list selection.");
             SelectView(manager, "リスト");
             Require(catalog.RowCount == 1 && Equals(catalog.CurrentRow?.Cells[0].Value, temporary.Caption) &&
-                Equals(catalog[3, 0].Value, "RDP取込") && Equals(catalog[5, 0].Value, "接続中") &&
+                Equals(catalog.Rows[0].Cells["tags"].Value, "RDP取込") && Equals(catalog.Rows[0].Cells["status"].Value, "接続中") &&
                 !ButtonNamed(manager, "編集").Enabled && ButtonNamed(manager, "切断").Enabled &&
                 !ButtonNamed(manager, "再接続").Enabled,
                 "The list did not show the imported item, preserve selection or route its actions.");
@@ -798,8 +799,8 @@ internal static partial class Program
         {
             split.SplitterDistance = split.Panel1MinSize;
             var group = tree.Nodes.Cast<TreeNode>().Single(node => (string?)node.Tag == "開発");
-            TreeNode nested = group.Nodes[0];
-            Require((string?)nested.Tag == "開発/検証", "The nested group disappeared.");
+            TreeNode nested = tree.Nodes.Cast<TreeNode>().Single(node => (string?)node.Tag == "開発/検証");
+            Require(nested.Parent is null && group.Parent is null, "The existing slash-separated group is not flat.");
             TreeNode target = nested.Nodes[0];
             target.EnsureVisible();
             Require(target.Bounds.Height > 0 && tree.GetNodeAt(5, target.Bounds.Top + target.Bounds.Height / 2) == target,
@@ -819,6 +820,10 @@ internal static partial class Program
             While(() => tree.SelectedNode != target, 1000);
             Require(tree.SelectedNode == target, "Clicking the compact name does not select its profile.");
 
+            bool otherExpanded = group.IsExpanded;
+            group.Collapse();
+            nested.Collapse();
+            tree.SelectedNode = tree.Nodes[0];
             tree.TopNode = group;
             string nestedName = nested.Text;
             try
@@ -831,17 +836,20 @@ internal static partial class Program
                 int groupBand = RowBackground(group);
                 int nestedBand = RowBackground(nested);
                 if (!SystemInformation.HighContrast)
-                    Require(groupBand != tree.BackColor.ToArgb() && nestedBand != tree.BackColor.ToArgb() && groupBand != nestedBand,
-                        "The group and subgroup bands do not stand out from the device rows.");
+                    Require(groupBand != tree.BackColor.ToArgb() && nestedBand == groupBand,
+                        "Flat group bands should share the same contrast and palette.");
                 Require(image.GetPixel(image.Width - 2, group.Bounds.Top).ToArgb() != groupBand &&
-                    image.GetPixel(0, nested.Bounds.Top + nested.Bounds.Height / 2).ToArgb() != nestedBand,
-                    "The root separator or subgroup guide is missing.");
+                    image.GetPixel(image.Width - 2, nested.Bounds.Top).ToArgb() != nestedBand,
+                    "The flat group separator is missing.");
                 Require(target.ToolTipText.Contains("開発/検証", StringComparison.Ordinal),
                     "The profile tooltip does not identify its group.");
             }
             finally
             {
                 nested.Text = nestedName;
+                if (otherExpanded) group.Expand();
+                nested.Expand();
+                nested.EnsureVisible();
             }
 
             Click(nested, tree.LogicalToDeviceUnits(8));
@@ -850,16 +858,19 @@ internal static partial class Program
             Click(nested, tree.LogicalToDeviceUnits(8));
             While(() => !nested.IsExpanded, 1000);
             Require(nested.IsExpanded && target.IsVisible, "The left expander did not reopen the nested group.");
+            group.Collapse();
             tree.SelectedNode = group;
+            tree.TopNode = group;
             SelectView(manager, "サムネ");
             Click(nested, tree.LogicalToDeviceUnits(22));
             While(() => tree.SelectedNode != nested, 1000);
             Require(tree.SelectedNode == nested && ViewSelected(manager, "リスト") && nested.IsExpanded,
-                "Clicking the visible group name did not open its list.");
+                $"Group click selected {tree.SelectedNode?.Text}, catalog {ViewSelected(manager, "リスト")}, expanded {nested.IsExpanded}, row {nested.Bounds}.");
             SendMessage(tree.Handle, 0x0100, (nint)Keys.Left, 0);
             Require(!nested.IsExpanded && tree.SelectedNode == nested, "The Left key did not collapse the selected group.");
             SendMessage(tree.Handle, 0x0100, (nint)Keys.Right, 0);
             Require(nested.IsExpanded && tree.SelectedNode == nested, "The Right key did not reopen the selected group.");
+            if (otherExpanded) group.Expand();
 
             int FirstNamePixel(TreeNode node)
             {
@@ -932,6 +943,8 @@ internal static partial class Program
 
             void Click(TreeNode node, int x)
             {
+                node.EnsureVisible();
+                Application.DoEvents();
                 nint location = ((node.Bounds.Top + node.Bounds.Height / 2) << 16) | x;
                 Require(PostMessage(tree.Handle, 0x0201, 1, location) && PostMessage(tree.Handle, 0x0202, 0, location),
                     "The test could not click the compact group row.");
@@ -1052,7 +1065,7 @@ internal static partial class Program
         Require(tree.AllowDrop, "The group tree is not registered for drops.");
         tree.SelectedNode = Root("作業");
         SelectView(manager, "サムネ");
-        TreeNode destination = Root("開発").Nodes[0];
+        TreeNode destination = Root("開発/検証");
         Require(Raise("OnDragEnter", destination, data) == DragDropEffects.None, "An unrelated drag was accepted.");
         dragId.SetValue(manager, moving.Id);
         Require(Raise("OnDragOver", tree.Nodes[0], data) == DragDropEffects.None &&
@@ -1060,10 +1073,10 @@ internal static partial class Program
                 Raise("OnDragOver", destination, new DataObject(DataFormats.Text, "text")) == DragDropEffects.None,
             "The entire catalog, the source group, or an unrelated format can accept a profile.");
         Require(Raise("OnDragEnter", destination, data) == DragDropEffects.Move && highlight.GetValue(manager) == destination,
-            "The child group did not show as a drop destination.");
+            "The legacy group name did not appear as a flat drop destination.");
         typeof(Control).GetMethod("OnDragLeave", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(tree, [EventArgs.Empty]);
         Require(highlight.GetValue(manager) is null && store.Load().Contains(moving), "Cancelling changed the stored profile.");
-        Require(Raise("OnDragDrop", destination, data) == DragDropEffects.Move, "Dropping into a child group failed.");
+        Require(Raise("OnDragDrop", destination, data) == DragDropEffects.Move, "Dropping into the group failed.");
         Require(store.Load().Contains(moving with { Group = existing.Group }) && store.Load().Contains(existing) &&
                 tree.SelectedNode?.Parent?.Tag is string group && group == existing.Group &&
                 ViewSelected(manager, "サムネ") && board.Selection?.Profile?.Id == moving.Id && catalog.RowCount == 2,
@@ -1455,10 +1468,10 @@ internal static partial class Program
             query.Text = "test-0050.invalid";
             refresh.Invoke(manager, null);
             Require(tile.ProfileId.HasValue && catalog.RowCount == 1 && board.CardCount == 1 &&
-                Equals(catalog[5, 0].Value, "接続中"), "Associating the imported window left an extra row or lost its status.");
+                Equals(catalog.Rows[0].Cells["status"].Value, "接続中"), "Associating the imported window left an extra row or lost its status.");
             RowMenu("一覧から分離").PerformClick();
             Require(tile.IsAlive && !tiles.Contains(tile) && catalog.RowCount == 1 && board.CardCount == 1 &&
-                Equals(catalog[5, 0].Value, "未接続"), "Detaching from the list did not preserve the registered entry and native window.");
+                Equals(catalog.Rows[0].Cells["status"].Value, "未接続"), "Detaching from the list did not preserve the registered entry and native window.");
         }
         finally
         {
@@ -2175,6 +2188,17 @@ internal static partial class Program
         timer.Start();
         watchdog.Start();
         open();
+        if (!seen && Application.OpenForms.OfType<T>().LastOrDefault(form => form.Visible) is T modeless)
+        {
+            timer.Stop();
+            seen = true;
+            try { use(modeless); }
+            catch
+            {
+                modeless.Close();
+                throw;
+            }
+        }
         if (error is not null)
             throw error;
         Require(seen, $"Dialog {typeof(T).Name} did not open.");

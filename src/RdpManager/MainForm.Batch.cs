@@ -16,7 +16,7 @@ internal sealed partial class MainForm
     private void ShowGroupMenu(string group, Point screenPoint)
     {
         var menu = NewMenu();
-        AddBatchCommands(menu, _profiles.Where(profile => ProfileSearch.InGroup(profile.Group, group)).Select(CatalogEntry).ToArray());
+        AddBatchCommands(menu, _profiles.Where(profile => MatchesCatalogGroup(profile.Group, group)).Select(CatalogEntry).ToArray());
         if (group.Length > 0)
             menu.Items.Add("グループの共通設定", null, (_, _) => EditGroupDefaults(group)).Enabled = _globalLoadFailure is null;
         if (menu.Items.Count > 0)
@@ -36,6 +36,7 @@ internal sealed partial class MainForm
             var next = _global with { GroupDefaults = groups };
             _globalStore.Save(next);
             _global = next;
+            RefreshGroups();
             RefreshCatalog();
         });
         editor.ShowDialog(this);

@@ -175,6 +175,34 @@ internal sealed partial class MainForm
             AddManagedClosing(menu, window, transientTile);
     }
 
+    private static void OrderDetachedMenu(ContextMenuStrip menu)
+    {
+        var original = menu.Items.Cast<ToolStripItem>().ToList();
+        menu.Items.Clear();
+        Move("結合先", "メインウィンドウに格納");
+        SeparateMenuItems(menu);
+        Move("再接続", "WebRTC画面共有", "WebRTC画面共有を管理", "切断", SessionWindow.StopReconnectCommand);
+        SeparateMenuItems(menu);
+        foreach (var item in original)
+        {
+            if (item is ToolStripSeparator) { SeparateMenuItems(menu); item.Dispose(); }
+            else if (item.Text == "操作する") item.Dispose();
+            else menu.Items.Add(item);
+        }
+        if (menu.Items.Count > 0 && menu.Items[^1] is ToolStripSeparator end) end.Dispose();
+
+        void Move(params string[] names)
+        {
+            foreach (string name in names)
+            {
+                var item = original.FirstOrDefault(candidate => candidate.Text == name);
+                if (item is null) continue;
+                original.Remove(item);
+                menu.Items.Add(item);
+            }
+        }
+    }
+
     private void AddManagedClosing(ContextMenuStrip menu, SessionWindow window, SessionTile? transientTile = null)
     {
         SeparateMenuItems(menu);
@@ -254,6 +282,7 @@ internal sealed partial class MainForm
             AddBatchCommands(menu, SelectedCatalogEntries());
         if (owner != _catalog || _catalog.SelectedRows.Count < 2)
             AddBatchPickerCommands(menu, profile);
+        AddGroupMoveCommand(menu, owner, profile);
         menu.Items.Add("編集", null, (_, _) => EditProfile(profile));
         menu.Items.Add("一括編集", null, (_, _) =>
         {

@@ -27,28 +27,47 @@ internal sealed partial class MainForm
         RefreshCatalog();
     }
 
+    private StorageInfoDialog? _settingsWindow;
+
     private void ShowStorageInfo()
     {
-        using var dialog = new StorageInfoDialog(_isTest, _store.FilePath, _profiles.Count, _storageStatus, () =>
+        if (_settingsWindow is { IsDisposed: false } open)
         {
-            using var editor = new GlobalSettingsEditor(_globalStore, _global, _globalLoadFailure, _resolutions, () =>
+            (open.OwnedForms.LastOrDefault(form => form.Visible) ?? open).Activate();
+            return;
+        }
+        var dialog = new StorageInfoDialog(_isTest, _store.FilePath, _profiles.Count, _storageStatus, () =>
+        {
+            if (_settingsWindow is not { Enabled: true } parent) return;
+            var editor = new GlobalSettingsEditor(_globalStore, _global, _globalLoadFailure, _resolutions, () =>
             {
                 foreach (SessionWindow session in _active.Values)
                     session.RefreshResolutionChoices();
             });
-            if (editor.ShowDialog(ActiveForm ?? this) == DialogResult.OK)
-                ApplyGlobalSettings(editor.Settings);
+            SettingsWindow.Show(parent, editor, result =>
+            {
+                if (result == DialogResult.OK) ApplyGlobalSettings(editor.Settings);
+            });
         });
-        DialogResult result = dialog.ShowDialog(this);
-        if (result == DialogResult.Retry)
-            RestoreCatalog();
-        else if (result == DialogResult.Yes)
-            SaveSettingsBackup();
+        _settingsWindow = dialog;
+        SettingsWindow.Show(this, dialog, result =>
+        {
+            _settingsWindow = null;
+            if (result == DialogResult.Retry)
+                RestoreCatalog();
+            else if (result == DialogResult.Yes)
+                SaveSettingsBackup();
+        });
     }
 
     private void ApplyGlobalSettings(GlobalPreferences settings)
     {
         _global = settings;
+        if (_catalog.Columns["account"] is { } account)
+        {
+            account.Visible = settings.ShowCatalogAccounts;
+            _catalog.InvalidateColumn(account.Index);
+        }
         Color background = Ui.DesktopBackground(settings.DesktopBackgroundRgb);
         foreach (SessionWindow session in _active.Values)
         {
@@ -106,64 +125,55 @@ internal sealed partial class MainForm
     private void RefreshGroups()
     {
         string? selected = SelectedGroup;
-        Guid? selectedProfile = (_groups.SelectedNode?.Tag as Profile)?.Id;
-        var groups = _profiles.Select(profile => profile.Group).Where(group => group.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase);
+        var selectedNode = _groups.SelectedNode;
+        Guid? selectedProfile = (selectedNode?.Tag as Profile)?.Id;
+        bool fromAll = selectedNode?.Parent == _allGroupNode;
+        bool expandAll = _allGroupNode?.IsExpanded == true;
         _updatingGroups = true;
         _groups.BeginUpdate();
         try
         {
-            var collapsed = _groupNodes.Where(node => node.Value.Nodes.Count > 0 && !node.Value.IsExpanded)
-                .Select(node => node.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var collapsed = _groupNodes.Where(pair => pair.Value.Nodes.Count > 0 && !pair.Value.IsExpanded)
+                .Select(pair => pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             _groupNodes.Clear();
             _profileNodes.Clear();
+            _allProfileNodes.Clear();
             _groups.Nodes.Clear();
-            var all = _groups.Nodes.Add("すべて");
+            var all = _allGroupNode = _groups.Nodes.Add("すべて");
             all.ToolTipText = all.Text;
-            _groupNodes.Add("", _groups.Nodes.Add("グループ未設定"));
-            _groupNodes[""].Tag = "";
-            _groupNodes[""].ToolTipText = _groupNodes[""].Text;
-            foreach (string group in groups)
+            foreach (string group in new[] { "" }.Concat(GroupNames()))
             {
-                TreeNodeCollection siblings = _groups.Nodes;
-                int offset = 0;
-                foreach (string segment in group.Split('/'))
-                {
-                    offset += segment.Length;
-                    if (offset > 0)
-                    {
-                        string path = group[..offset];
-                        if (!_groupNodes.TryGetValue(path, out TreeNode? node))
-                        {
-                            node = siblings.Add(segment.Length == 0 ? "/" : segment);
-                            node.Tag = path;
-                            node.ToolTipText = path;
-                            _groupNodes.Add(path, node);
-                        }
-                        siblings = node.Nodes;
-                    }
-                    offset++;
-                }
+                var node = _groups.Nodes.Add(GroupDisplayName(group));
+                node.Tag = group;
+                node.ToolTipText = node.Text;
+                _groupNodes.Add(group, node);
             }
             foreach (Profile profile in _profiles.OrderBy(profile => profile.Name, StringComparer.CurrentCultureIgnoreCase))
             {
-                TreeNode node = _groupNodes.GetValueOrDefault(profile.Group, _groupNodes[""]).Nodes.Add(profile.Name);
-                node.Tag = profile;
-                _profileNodes.Add(profile.Id, node);
+                _profileNodes.Add(profile.Id, AddProfileNode(_groupNodes[profile.Group], profile));
+                _allProfileNodes.Add(profile.Id, AddProfileNode(all, profile));
             }
+            _treeSelection.IntersectWith(_profileNodes.Keys);
             UpdateGroupIndicators();
-            foreach (var (path, node) in _groupNodes)
-                if (!collapsed.Contains(path))
-                    node.Expand();
+            foreach (var (name, node) in _groupNodes)
+                if (!collapsed.Contains(name)) node.Expand();
+            if (expandAll) all.Expand();
             TreeNode selectedGroup = selected is null ? all : _groupNodes.GetValueOrDefault(selected, all);
-            if (selectedGroup == all)
-                SelectedGroup = null;
-            _groups.SelectedNode = selectedProfile is Guid id ? _profileNodes.GetValueOrDefault(id, selectedGroup) : selectedGroup;
+            if (selectedGroup == all) SelectedGroup = null;
+            var nodes = fromAll ? _allProfileNodes : _profileNodes;
+            _groups.SelectedNode = selectedProfile is Guid id ? nodes.GetValueOrDefault(id, selectedGroup) : selectedGroup;
         }
         finally
         {
             _groups.EndUpdate();
             _updatingGroups = false;
+        }
+
+        static TreeNode AddProfileNode(TreeNode parent, Profile profile)
+        {
+            var node = parent.Nodes.Add(profile.Name);
+            node.Tag = profile;
+            return node;
         }
     }
 
@@ -193,7 +203,9 @@ internal sealed partial class MainForm
         Point point = _groups.PointToClient(new Point(e.X, e.Y));
         if (!_groups.ClientRectangle.Contains(point) || _groups.GetNodeAt(point) is not TreeNode { Tag: string group } node ||
             !_profileNodes.TryGetValue(id, out TreeNode? source) || source.Tag is not Profile profile ||
-            group.Equals(profile.Group, StringComparison.OrdinalIgnoreCase))
+            (group.Equals(profile.Group, StringComparison.OrdinalIgnoreCase) &&
+                (!_treeSelection.Contains(id) || _treeSelection.All(selected => _profiles.Any(item => item.Id == selected &&
+                    item.Group.Equals(group, StringComparison.OrdinalIgnoreCase))))))
             return null;
         return node;
     }
@@ -213,15 +225,11 @@ internal sealed partial class MainForm
         if (target?.Tag is not string group || _draggedProfileId is not Guid id ||
             _profiles.Find(profile => profile.Id == id) is not Profile profile)
             return;
-        string? previousGroup = SelectedGroup;
-        if (!ProfileSearch.InGroup(group, previousGroup))
-            SelectedGroup = group;
-        if (!SaveProfile(profile with { Group = group }))
-        {
-            SelectedGroup = previousGroup;
-            return;
-        }
-        e.Effect = DragDropEffects.Move;
+        HashSet<Guid> ids = _treeSelection.Contains(id) ? [.. _treeSelection] : [id];
+        var targets = _profiles.Where(item => ids.Contains(item.Id)).ToArray();
+        bool moved = GroupChanges(targets, group).Length > 0
+            ? ShowGroupMove(targets, group) : CommitGroupMove(targets, group) is null;
+        if (moved) e.Effect = DragDropEffects.Move;
     }
 
     private void HighlightGroupDrop(TreeNode? node)
@@ -241,15 +249,15 @@ internal sealed partial class MainForm
         if (e.Node is not TreeNode node)
             return;
 
-        bool selected = e.State.HasFlag(TreeNodeStates.Selected);
+        bool selected = node.Tag is Profile profile && _treeSelection.Count > 0
+            ? _treeSelection.Contains(profile.Id) : e.State.HasFlag(TreeNodeStates.Selected);
         bool highlighted = selected || node == _groupDropTarget;
         bool device = node.Tag is Profile;
         bool compact = _groups.CompactNames;
-        bool group = node.Tag is string;
-        bool rootGroup = group && node.Parent is null;
+        bool group = node.Tag is string || node == _allGroupNode;
         bool highContrast = SystemInformation.HighContrast;
         Color background = highlighted ? SystemColors.Highlight : group && !highContrast
-            ? (rootGroup ? RootGroupBackground : NestedGroupBackground) : _groups.BackColor;
+            ? RootGroupBackground : _groups.BackColor;
         Color foreground = highlighted ? SystemColors.HighlightText : _groups.ForeColor;
         if (device && compact && !highContrast)
         {
@@ -263,14 +271,10 @@ internal sealed partial class MainForm
 
         using var guide = new SolidBrush(highlighted || highContrast ? foreground : GroupGuideColor);
         int lineWidth = _groups.LogicalToDeviceUnits(1);
-        if (rootGroup)
+        if (group)
             e.Graphics.FillRectangle(guide, row.Left, row.Top, row.Width, lineWidth);
         else if (node.Parent is not null)
-        {
             e.Graphics.FillRectangle(guide, row.Left, row.Top, lineWidth, row.Height);
-            if (node.Level > 1)
-                e.Graphics.FillRectangle(guide, row.Left + _groups.LogicalToDeviceUnits(2), row.Top, lineWidth, row.Height);
-        }
 
         int left = _groups.LogicalToDeviceUnits(2);
         int iconSize = _groups.LogicalToDeviceUnits(12);
@@ -304,6 +308,22 @@ internal sealed partial class MainForm
             ControlPaint.DrawFocusRectangle(e.Graphics, row, foreground, background);
     }
 
+    private void BrowseTreeGroup(TreeNode node)
+    {
+        bool synchronizing = _synchronizingSelection;
+        _synchronizingSelection = true;
+        try
+        {
+            _treeSelection.Clear();
+            _treeSelectionAnchor = null;
+            SelectedGroup = node.Tag as string;
+            RefreshCatalog();
+            ShowBoard(false);
+            _groups.Invalidate();
+        }
+        finally { _synchronizingSelection = synchronizing; }
+    }
+
     private void SelectTreeProfile(Profile profile)
     {
         if (!_entries.Any(entry => entry.Profile?.Id == profile.Id))
@@ -311,7 +331,7 @@ internal sealed partial class MainForm
             _synchronizingSelection = true;
             try
             {
-                if (!ProfileSearch.InGroup(profile.Group, SelectedGroup))
+                if (!MatchesCatalogGroup(profile.Group, SelectedGroup))
                     SelectedGroup = profile.Group;
                 if (!BuildEntries().Any(entry => entry.Profile?.Id == profile.Id))
                 {
@@ -325,7 +345,9 @@ internal sealed partial class MainForm
         }
         if (_showingTabs)
             ShowBoard(_browseView == WorkspaceView.Board);
-        SynchronizeSelection(_entries.FirstOrDefault(entry => entry.Profile?.Id == profile.Id));
+        _selectingFromTree = true;
+        try { SynchronizeSelection(_entries.FirstOrDefault(entry => entry.Profile?.Id == profile.Id)); }
+        finally { _selectingFromTree = false; }
     }
 
     private void RefreshCatalog(Guid? select = null)
@@ -376,8 +398,17 @@ internal sealed partial class MainForm
             }
             if (entry?.Profile is { } profile && _profileNodes.TryGetValue(profile.Id, out TreeNode? node))
             {
-                _groups.SelectedNode = node;
-                node.EnsureVisible();
+                if (_groups.SelectedNode?.Tag is not Profile current || current.Id != profile.Id)
+                {
+                    if (!_selectingFromTree)
+                    {
+                        _treeSelection.Clear();
+                        _treeSelectionAnchor = null;
+                        _groups.Invalidate();
+                    }
+                    _groups.SelectedNode = node;
+                    node.EnsureVisible();
+                }
             }
             else if (_groups.SelectedNode?.Tag is Profile)
             {
@@ -395,11 +426,11 @@ internal sealed partial class MainForm
         bool connectedOnly = _filters.SelectedIndex == 3;
         var sessions = _tiles.Where(tile => tile.IsAlive && (!connectedOnly || tile.IsConnected)).ToLookup(tile => tile.ProfileId);
         var connected = connectedOnly ? sessions.Where(matches => matches.Key.HasValue).Select(matches => matches.Key!.Value).ToHashSet() : null;
-        var profiles = ProfileSearch.Filter(_profiles, _query.Text, group, _filters.SelectedIndex == 1,
+        var profiles = ProfileSearch.Filter(_profiles.Where(profile => MatchesCatalogGroup(profile.Group, group)), _query.Text, null, _filters.SelectedIndex == 1,
             _filters.SelectedIndex == 2, connected);
         var entries = profiles.SelectMany(profile => sessions[profile.Id].DefaultIfEmpty(),
             (profile, session) => new ConnectionEntry(profile, session)).ToList();
-        bool allowUnregistered = ProfileSearch.InGroup("", group) && _filters.SelectedIndex is 0 or 3;
+        bool allowUnregistered = MatchesCatalogGroup("", group) && _filters.SelectedIndex is 0 or 3;
         if (allowUnregistered && _tiles.Count != 0)
         {
             var registered = _profiles.Select(profile => profile.Id).ToHashSet();
@@ -441,7 +472,7 @@ internal sealed partial class MainForm
     private void UpdateGroupIndicators()
     {
         var connected = _tiles.Where(tile => tile.IsAlive && tile.IsConnected).Select(tile => tile.ProfileId).ToHashSet();
-        foreach (var (id, node) in _profileNodes)
+        foreach (var (id, node) in _profileNodes.Concat(_allProfileNodes))
         {
             string status = connected.Contains(id) ? "接続中"
                 : GetConnectionBorder(false, (Profile)node.Tag!) == Color.Firebrick ? "到達不可" : "未接続";
@@ -517,8 +548,7 @@ internal sealed partial class MainForm
                 int y = unchecked((short)(position >> 16));
                 if (x >= 0 && x < GroupNameLeft && GetNodeAt(x, y) is { } node && IsExpanderHit(node, x))
                 {
-                    if (m.Msg == leftButtonDown)
-                        node.Toggle();
+                    if (m.Msg == leftButtonDown) node.Toggle();
                     return;
                 }
             }
@@ -619,7 +649,8 @@ internal sealed partial class MainForm
         if (_loadError is not null || _profiles.Count < 2)
             return;
         IReadOnlyList<ResolutionPreset> resolutions;
-        try { resolutions = _resolutions.ListForSelection(); }
+        IReadOnlyList<string>? order = null;
+        try { resolutions = _resolutions.ListForSelection(); order = _resolutions.ListGroups(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             ShowFailure($"登録した解像度を読み込めません。{ex.Message}");
@@ -627,7 +658,7 @@ internal sealed partial class MainForm
         }
         var candidates = _profiles.OrderByDescending(profile => selected.Contains(profile.Id))
             .ThenBy(profile => profile.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
-        using var editor = new BulkProfileEditor(candidates, selected, resolutions, Save);
+        using var editor = new BulkProfileEditor(candidates, selected, resolutions, Save, order);
         editor.ShowDialog(this);
 
         string? Save(HashSet<Guid> targets, Func<Profile, Profile> apply)

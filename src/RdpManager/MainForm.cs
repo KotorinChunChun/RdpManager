@@ -7,7 +7,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
 {
     private const string GroupDragFormat = "RdpManager.ProfileGroup";
     private static readonly Color RootGroupBackground = Color.FromArgb(48, 68, 100);
-    private static readonly Color NestedGroupBackground = Color.FromArgb(37, 56, 87);
     private static readonly Color GroupGuideColor = Color.FromArgb(106, 133, 169);
     private readonly ProfileStore _store;
     private readonly RdpPasswordStore _passwords;
@@ -69,7 +68,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly SplitContainer _root = new() { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1,
         SplitterWidth = 6, BackColor = Ui.Line, AccessibleName = "左ペインの幅" };
     private readonly TableLayoutPanel _rail = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize,
-        SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize, SizeType.AutoSize);
+        SizeType.Percent, SizeType.AutoSize, SizeType.AutoSize);
     private readonly Panel _content = new() { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(10, 4, 10, 4) };
     private readonly Label _catalogCount = Ui.Label("");
     private readonly Label _status = new() { AutoEllipsis = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
@@ -183,16 +182,14 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _catalogActions.Margin = new Padding(0, 3, 0, 0);
         _groups.ImageList = _groupIcons;
         _groups.ImageKey = _groups.SelectedImageKey = "グループ";
-        _rail.Controls.Add(SidebarHeading("表示切替", 0), 0, 0);
-        _rail.Controls.Add(views, 0, 1);
-        _rail.Controls.Add(_catalogActions, 0, 2);
-        _rail.Controls.Add(_filters, 0, 3);
-        _rail.Controls.Add(SidebarHeading("グループ"), 0, 4);
-        _rail.Controls.Add(_groups, 0, 5);
+        _rail.Controls.Add(views, 0, 0);
+        _rail.Controls.Add(_catalogActions, 0, 1);
+        _rail.Controls.Add(_filters, 0, 2);
+        _rail.Controls.Add(_groups, 0, 3);
         var dataActions = SidebarButtons(new ToolbarButton("接続設定テンプレート", ToolbarIcon.Templates, _toolbarHint,
                 (sender, _) => ShowTemplateCommands((Control)sender!), opensMenu: true),
             new ToolbarButton("出力", ToolbarIcon.Export, _toolbarHint, (_, _) => BackupCatalog()));
-        _rail.Controls.Add(dataActions, 0, 6);
+        _rail.Controls.Add(dataActions, 0, 4);
         var dataSettings = Ui.Button("設定", (_, _) => ShowStorageInfo());
         dataSettings.AccessibleName = "接続先データの設定";
         var workspaceMenu = new ContextMenuStrip { Font = Ui.Body };
@@ -201,10 +198,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
         dataSettings.Disposed += (_, _) => workspaceMenu.Dispose();
         dataSettings.Dock = DockStyle.Fill;
         dataSettings.Margin = new Padding(1, 1, 1, 0);
-        _rail.Controls.Add(dataSettings, 0, 7);
+        _rail.Controls.Add(dataSettings, 0, 5);
         _root.Panel1.Controls.Add(_rail);
 
-        var workspace = Ui.Vertical(SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize, SizeType.AutoSize);
+        var workspace = Ui.Vertical(SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize);
         var footer = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -224,14 +221,15 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _actionRow.Padding = new Padding(0, 10, 0, 0);
         _filters.Items.AddRange(["絞込なし", "お気に入り", "最近使った", "接続中"]);
         _filters.SelectedIndex = 0;
-        _filters.Margin = new Padding(0, 5, 0, 2);
+        _filters.Margin = new Padding(0, 5, 0, 5);
         _content.Controls.Add(_board);
         _content.Controls.Add(_catalog);
         _content.Controls.Add(_mainPanes);
         workspace.Controls.Add(_actionRow, 0, 0);
         workspace.Controls.Add(_content, 0, 1);
         workspace.Controls.Add(footer, 0, 2);
-        workspace.Controls.Add(_failureBar, 0, 3);
+        workspace.Controls.Add(CreateGroupMoveNotice(), 0, 3);
+        workspace.Controls.Add(_failureBar, 0, 4);
         _root.Panel2.Controls.Add(workspace);
         Controls.Add(_root);
         foreach (Control surface in new Control[] { this, _rail, views, _actionRow, _catalogActions, dataActions, _content,
@@ -249,12 +247,14 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _catalog.DefaultCellStyle.SelectionForeColor = Ui.Ink;
         _catalog.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(246, 249, 253);
         _catalog.RowTemplate.Height = 33;
-        foreach (var (label, weight) in new[] { ("接続先", 25f), ("PC名・IPアドレス", 22f), ("アカウント", 16f),
-            ("タグ", 15f), ("解像度", 12f), ("状態", 10f) })
+        foreach (var (name, label, weight) in new[] { ("name", "接続先", 25f), ("group", "グループ", 14f),
+            ("host", "PC名・IPアドレス", 22f), ("account", "アカウント", 16f), ("tags", "タグ", 15f),
+            ("resolution", "解像度", 12f), ("status", "状態", 10f) })
         {
             _catalog.Columns.Add(new DataGridViewTextBoxColumn
             {
-                HeaderText = label, FillWeight = weight, AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
+                Name = name, HeaderText = label, FillWeight = weight,
+                Visible = name != "account" || _global.ShowCatalogAccounts, AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
                 MinimumWidth = label == "解像度" ? TextRenderer.MeasureText("8192 × 8192", Ui.Body).Width + 12 : 8,
                 SortMode = DataGridViewColumnSortMode.NotSortable
             });
@@ -299,15 +299,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
         }
     }
 
-    private static Label SidebarHeading(string text, int top = 5)
-    {
-        var label = Ui.Label(text);
-        label.ForeColor = Ui.SidebarInk;
-        label.Font = Ui.Bold;
-        label.Margin = new Padding(1, top, 0, 3);
-        return label;
-    }
-
     private void WireEvents()
     {
         _catalog.CellValueNeeded += (_, e) =>
@@ -316,13 +307,14 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 return;
             ConnectionEntry entry = _entries[e.RowIndex];
             Profile? target = entry.Target;
-            e.Value = e.ColumnIndex switch
+            e.Value = _catalog.Columns[e.ColumnIndex].Name switch
             {
-                0 => entry.Profile?.Favorite == true ? $"★  {entry.Name}" : entry.Name,
-                1 => target is { Port: not 3389 } ? $"{target.Host} : {target.Port}" : entry.Host,
-                2 => target?.UserName,
-                3 => target?.Tags ?? "RDP取込",
-                4 => entry.Session?.Managed is { HasConnection: true } managed ? $"{managed.DesktopSize.Width} × {managed.DesktopSize.Height}" :
+                "name" => entry.Profile?.Favorite == true ? $"★  {entry.Name}" : entry.Name,
+                "group" => target is null ? "" : GroupDisplayName(target.Group),
+                "host" => target is { Port: not 3389 } ? $"{target.Host} : {target.Port}" : entry.Host,
+                "account" => _global.ShowCatalogAccounts ? target?.UserName : null,
+                "tags" => target?.Tags ?? "RDP取込",
+                "resolution" => entry.Session?.Managed is { HasConnection: true } managed ? $"{managed.DesktopSize.Width} × {managed.DesktopSize.Height}" :
                     target is not null ? CatalogResolution(target) : "",
                 _ => entry.Status
             };
@@ -406,13 +398,12 @@ internal sealed partial class MainForm : Form, IMessageFilter
             if (_updatingGroups || _synchronizingSelection || e.Node is null)
                 return;
             if (e.Node.Tag is Profile profile)
-                SelectTreeProfile(profile);
-            else
             {
-                SelectedGroup = e.Node.Tag as string;
-                RefreshCatalog();
-                ShowBoard(false);
+                if (e.Action == TreeViewAction.ByKeyboard) UpdateTreeSelection(e.Node, ModifierKeys);
+                SelectTreeProfile(profile);
             }
+            else
+                BrowseTreeGroup(e.Node);
         };
         _groups.NodeMouseDoubleClick += async (_, e) =>
         {
@@ -421,8 +412,11 @@ internal sealed partial class MainForm : Form, IMessageFilter
         };
         _groups.NodeMouseClick += (_, e) =>
         {
-            if (e.Button == MouseButtons.Right && e.Node?.Tag is Profile profile)
+            if (e.Button == MouseButtons.Left && e.Node?.Tag is Profile)
+                UpdateTreeSelection(e.Node, ModifierKeys);
+            else if (e.Button == MouseButtons.Right && e.Node?.Tag is Profile profile)
             {
+                if (!_treeSelection.Contains(profile.Id)) UpdateTreeSelection(e.Node, Keys.None);
                 _groups.SelectedNode = e.Node;
                 ShowEntryMenu(GetTreeEntry(profile), _groups, _groups.PointToScreen(e.Location));
             }
@@ -434,15 +428,15 @@ internal sealed partial class MainForm : Form, IMessageFilter
             else if (e.Button == MouseButtons.Left && e.Node is { Tag: not Profile } group &&
                 group == _groups.SelectedNode && !_groups.IsExpanderHit(group, e.X))
             {
-                ShowBoard(false);
+                if (_browseView != WorkspaceView.Catalog || _showingTabs) BrowseTreeGroup(group);
             }
         };
         _groups.KeyDown += async (_, e) =>
         {
-            if (e.KeyData == Keys.Enter && _groups.SelectedNode is { Tag: not Profile })
+            if (e.KeyData == Keys.Enter && _groups.SelectedNode is { Tag: not Profile } group)
             {
                 e.Handled = e.SuppressKeyPress = true;
-                ShowBoard(false);
+                BrowseTreeGroup(group);
                 return;
             }
             if (e.KeyData is not (Keys.Enter or Keys.Apps or (Keys.Shift | Keys.F10)) ||
@@ -453,7 +447,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
             if (e.KeyData == Keys.Enter)
                 await ActivateEntryAsync(GetTreeEntry(profile));
             else
+            {
+                if (!_treeSelection.Contains(profile.Id)) UpdateTreeSelection(node, Keys.None);
                 ShowEntryMenu(GetTreeEntry(profile), _groups, _groups.PointToScreen(new Point(node.Bounds.Left, node.Bounds.Bottom)));
+            }
         };
         _board.SelectionChanged += () =>
         {
@@ -669,7 +666,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         if (_exitInProgress || _batchInProgress || _opening.Count > 0 || _launchingOfficial.Count > 0 || _active.Count > 0 ||
             _externalPages.Count > 0 || _tiles.Any(tile => tile.Managed is null && tile.IsAlive))
             return "接続中または取り込み中です。接続を切断し、取り込んだ画面を戻してから停止してください。";
-        if (Application.OpenForms.Cast<Form>().Any(form => form.Visible && form.Modal))
+        if (_settingsWindow is { IsDisposed: false } || Application.OpenForms.Cast<Form>().Any(form => form.Visible && form.Modal))
             return "ダイアログを閉じてから停止してください。";
         return null;
     }
