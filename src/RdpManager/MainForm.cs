@@ -463,19 +463,6 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _board.MenuRequested += (entry, point) => ShowEntryMenu(entry, _board, point);
         WatchSessionTabs(_sessionTabs);
         WatchSessionTabs(_mainPanes.RightTabs);
-        FormWindowState lastWindowState = WindowState;
-        Resize += (_, _) =>
-        {
-            bool maximized = WindowState == FormWindowState.Maximized && lastWindowState != WindowState;
-            lastWindowState = WindowState;
-            if (maximized && _global.FullScreenOnMaximize && _showingTabs && IsHandleCreated)
-                BeginInvoke(() =>
-                {
-                    if (!_closing && _showingTabs && WindowState == FormWindowState.Maximized &&
-                        _mainPanes.ActiveTabs.SelectedTab?.Tag is SessionWindow session)
-                        session.TryMaximizeAcrossMonitors();
-                });
-        };
         _rdpPortTimer.Tick += async (_, _) => await RefreshReachabilityAsync();
         _refresh.Tick += (_, _) =>
         {

@@ -138,7 +138,7 @@ internal sealed partial class SessionWindow : Form
         Func<GlobalPreferences>? preferences = null, Action<SessionWindow>? selectClipboardTarget = null,
         Func<SessionWindow, bool>? isClipboardTarget = null, Action<string, string>? recordHistory = null,
         Action<SessionWindow>? closeDetached = null, Action<SessionWindow, Point>? detachAt = null,
-        Func<Guid, bool, bool>? saveClipboardOverride = null)
+        Func<Guid, bool, bool>? saveClipboardOverride = null, Func<Guid, int?, bool>? savePinColor = null)
     {
         _profile = profile;
         _passwords = new RdpPasswordStore(isTest);
@@ -224,7 +224,8 @@ internal sealed partial class SessionWindow : Form
             (sender, _) => ShowMonitorResolutionMenu(((ToolbarButton)sender!).CommandAnchor), opensMenu: true);
         _hint.SetToolTip(_monitorResolutionButton, "画面ごとの解像度を表示・変更します。");
         new RemoteClickMenuDismissal(_monitorResolutionMenu, _surface);
-        Control[] resolutionControls = [_monitorResolutions[0].Input, _monitorResolutionButton, _resolution.Input];
+        Control[] resolutionControls = [_fullScreenDestinationButton, .. _monitorResolutions.Select(field => field.Input),
+            _monitorResolutionButton, _resolution.Input];
         _audio = new QuickAudioControls(_surface, () => CurrentOptions,
             () => _view?.ListRemoteAudioAsync() ??
                   Task.FromException<RemoteAudioSnapshot>(new InvalidOperationException("接続先が切断されています。")),
@@ -237,15 +238,17 @@ internal sealed partial class SessionWindow : Form
         });
         _disconnectButton = new ToolbarButton("切断", ToolbarIcon.Disconnect, _hint, (_, _) => RequestDisconnect());
         _hideButton = new ToolbarButton("非表示", ToolbarIcon.Hide, _hint, (_, _) => HidePresentation());
-        _toolbar = new SessionToolRow([_resolution, _monitorResolutions[0]], [_dockGrip, _keyButton, _dualLayoutButton,
+        _toolbar = new SessionToolRow([_resolution, .. _monitorResolutions], [_dockGrip, _keyButton, _dualLayoutButton,
             _audio.Microphone, _audio.Speaker, _clipboardToggle, _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _retry, _rollback],
-            [.. resolutionControls, _fitWindowButton, _shrinkButton, _enlargeButton, _hideButton, _fullScreenDestinationButton,
+            [.. resolutionControls, _fitWindowButton, _shrinkButton, _enlargeButton, _hideButton,
                 _fullScreenButton, _exitFullScreenButton,
                 _disconnectButton, _settings],
             [_fullScreenButton, _exitFullScreenButton, _disconnectButton, _settings],
-            [.. resolutionControls, _fullScreenDestinationButton, _dockGrip, _keyButton, _dualLayoutButton, _audio.Microphone, _audio.Speaker, _retry, _rollback,
+            [.. resolutionControls, _dockGrip, _keyButton, _dualLayoutButton, _audio.Microphone, _audio.Speaker, _retry, _rollback,
                 _clipboardToggle, _fitWindowButton, _hideButton,
                 _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _shrinkButton, _enlargeButton], _surface, _hint, ScheduleAutomaticResize);
+        _toolbar.ConfigureResolutionGroup(_fullScreenDestinationButton, _monitorResolutionButton,
+            _monitorResolutions.Select(field => (Control)field.Input).ToArray());
         _toolbar.SetAvailable(hideHost is not null, _dockGrip);
         UpdateRemoteMonitorCommands();
         _detail.Margin = new Padding(10, 2, 10, 6);
@@ -258,7 +261,9 @@ internal sealed partial class SessionWindow : Form
             () => _takingScreenshot || _resolution.Input.DroppedDown || _monitorResolutions.Any(field => field.Input.DroppedDown) ||
                 _toolbar.IsMenuOpen || _monitorResolutionMenu.Visible || _audio.IsOpen ||
                 _keyMenu.Visible || _dualLayoutMenu.Visible || connectionMenuOpen?.Invoke() == true,
-            DragOutOfFullScreen, exitInToolbar: true, minimumToolbarWidth: () => _toolbar.MinimumVisibleWidth);
+            DragOutOfFullScreen, exitInToolbar: true,
+            sourceName: () => _preferences().FullScreenSourceName ?? Environment.MachineName,
+            pinRgb: profile.FullScreenPinRgb, savePinColor: rgb => savePinColor?.Invoke(profile.Id, rgb) ?? true);
         _fullScreenBar.ReservedHeightChanged += height =>
         {
             _layout.Padding = UsesDualMonitor ? Padding.Empty : new Padding(0, height, 0, 0);

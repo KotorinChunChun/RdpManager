@@ -206,8 +206,7 @@ internal sealed partial class SessionWindow
         bool embedded = UsesDualMonitor;
         _toolbar.SetAvailable(!embedded, _resolution.Input, _audio.Microphone, _audio.Speaker, _keyButton);
         _toolbar.SetAvailable(count > 1, _dualLayoutButton);
-        _toolbar.SetAvailable(embedded && count > 1, _monitorResolutionButton!);
-        _toolbar.SetAvailable(embedded && count == 1, _monitorResolutions[0].Input);
+        _toolbar.SetRemoteResolutionCount(embedded ? count : 0);
         if (_dualLayoutMenu.Items.Count == count + 1)
             return;
         while (_dualLayoutMenu.Items.Count > 0)

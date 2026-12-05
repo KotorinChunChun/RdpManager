@@ -65,6 +65,8 @@ public sealed record Profile
     public ClipboardMode? Clipboard { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public InheritedSettings InheritFromGroup { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? FullScreenPinRgb { get; init; }
     public DateTimeOffset? LastConnectedAt { get; init; }
     public SessionOptions Options { get; init; } = SessionOptions.Default;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

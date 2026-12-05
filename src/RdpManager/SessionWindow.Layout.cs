@@ -11,6 +11,8 @@ internal sealed partial class SessionWindow
     private string[]? _fullScreenDestinations;
     private string? _fullScreenAnchor;
 
+    internal void RefreshFullScreenSourceName() => _fullScreenBar.RefreshHeader();
+
     internal bool TryMaximizeAcrossMonitors()
     {
         if (_fullScreen || !HasConnection || _dualView is null && _fullScreenDestinations is null)

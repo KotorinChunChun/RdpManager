@@ -14,6 +14,11 @@ internal sealed class SessionToolRow : Panel
     private readonly ContextMenuStrip _menu = new() { Font = Ui.Body };
     private Control[] _overflow = [];
     private bool _arranging;
+    private Control? _destination;
+    private Control? _foldedResolution;
+    private Control[] _monitorFields = [];
+    private int _remoteResolutionCount;
+    private Rectangle? _pinGap;
 
     internal SessionToolRow(IReadOnlyList<QuickResolutionField> resolutions, Control[] left, Control[] right,
         Control[] windowCommands, Control[] priority, Control desktop, ToolTip hint, Action menuClosed)
@@ -55,13 +60,35 @@ internal sealed class SessionToolRow : Panel
             PerformLayout();
     }
 
+    internal void ConfigureResolutionGroup(Control destination, Control folded, Control[] fields)
+    {
+        _destination = destination;
+        _foldedResolution = folded;
+        _monitorFields = fields;
+        PerformLayout();
+    }
+
+    internal void SetRemoteResolutionCount(int count)
+    {
+        _remoteResolutionCount = Math.Clamp(count, 0, _monitorFields.Length);
+        PerformLayout();
+    }
+
+    internal void SetPinGap(Rectangle? gap)
+    {
+        if (_pinGap == gap)
+            return;
+        _pinGap = gap;
+        PerformLayout();
+    }
+
     private bool IsAvailable(Control control) => !_unavailable.Contains(control);
 
     private static int WidthOf(Control control) => control.Width + control.Margin.Horizontal;
 
     public override Size GetPreferredSize(Size proposedSize)
     {
-        int width = _left.Concat(_right).Where(IsAvailable).Sum(WidthOf) + Padding.Horizontal;
+        int width = Commands(fold: false).Sum(WidthOf) + Padding.Horizontal;
         int height = Controls.Cast<Control>().Select(control => control.Height + control.Margin.Vertical)
             .DefaultIfEmpty().Max() + Padding.Vertical;
         return new Size(proposedSize.Width > 0 ? Math.Min(proposedSize.Width, width) : width, height);
@@ -90,63 +117,143 @@ internal sealed class SessionToolRow : Panel
         Parent?.PerformLayout(this, nameof(PreferredSize));
     }
 
+    private Control[] Commands(bool fold) => _left.Concat(_right).Where(control =>
+    {
+        if (!IsAvailable(control)) return false;
+        if (control == _foldedResolution) return fold;
+        int index = Array.IndexOf(_monitorFields, control);
+        return index < 0 || (!fold && index < _remoteResolutionCount);
+    }).ToArray();
+
+    private Control[][] Blocks(Control[] commands)
+    {
+        var result = new List<Control[]>();
+        foreach (Control command in commands)
+        {
+            if (command == _destination)
+            {
+                result.Add([command, .. commands.SkipWhile(control => control != command).Skip(1)
+                    .TakeWhile(control => _resolutions.ContainsKey(control) || control == _foldedResolution)]);
+            }
+            else if (result.Count == 0 || !result[^1].Contains(command))
+                result.Add([command]);
+        }
+        return result.ToArray();
+    }
+
     private void ArrangeTools()
     {
-        var commands = _left.Concat(_right).Where(IsAvailable).ToArray();
-        bool compact = ClientSize.Width < Padding.Horizontal + LogicalToDeviceUnits(34);
+        int total = ClientSize.Width;
+        bool compact = total < Padding.Horizontal + LogicalToDeviceUnits(34);
         int leftPadding = compact ? 0 : Padding.Left;
-        int rightPadding = compact ? 0 : Padding.Right;
-        int width = Math.Max(0, ClientSize.Width - leftPadding - rightPadding);
-        var shown = new HashSet<Control>();
-        bool hasOverflow = commands.Sum(WidthOf) > width;
-        if (hasOverflow)
+        int rightEdge = Math.Max(leftPadding, total - (compact ? 0 : Padding.Right));
+        int leftWidth = (_pinGap is Rectangle gap ? Math.Clamp(gap.Left, leftPadding, rightEdge) : rightEdge) - leftPadding;
+        int rightWidth = _pinGap is Rectangle pin ? rightEdge - Math.Clamp(pin.Right, leftPadding, rightEdge) : 0;
+
+        var commands = Commands(fold: false);
+        var blocks = Blocks(commands);
+        int split = FindSplit(blocks, leftWidth, rightWidth);
+        if (split < 0 && _remoteResolutionCount > 1)
         {
-            int remaining = Math.Max(0, width - MoreWidth);
-            foreach (Control control in _priority.Where(IsAvailable))
+            commands = Commands(fold: true);
+            blocks = Blocks(commands);
+            split = FindSplit(blocks, leftWidth, rightWidth);
+        }
+        var left = new HashSet<Control>();
+        var right = new HashSet<Control>();
+        bool overflowOnRight = _pinGap.HasValue && rightWidth >= leftWidth;
+        if (split >= 0)
+        {
+            left.UnionWith(blocks.Take(split).SelectMany(block => block));
+            right.UnionWith(blocks.Skip(split).SelectMany(block => block));
+        }
+        else
+        {
+            int leftRemaining = leftWidth - (overflowOnRight ? 0 : MoreWidth);
+            int rightRemaining = rightWidth - (overflowOnRight ? MoreWidth : 0);
+            foreach (var block in blocks.OrderBy(block => block.Min(control => Array.IndexOf(_priority, control))))
             {
-                int needed = WidthOf(control);
-                if (needed <= remaining)
+                int needed = block.Sum(WidthOf);
+                if (leftRemaining >= needed && (rightRemaining < needed || leftRemaining >= rightRemaining))
                 {
-                    shown.Add(control);
-                    remaining -= needed;
+                    left.UnionWith(block);
+                    leftRemaining -= needed;
+                }
+                else if (rightRemaining >= needed)
+                {
+                    right.UnionWith(block);
+                    rightRemaining -= needed;
                 }
             }
         }
-        else
-            shown.UnionWith(commands);
 
-        Control[] overflow = commands.Where(control => !shown.Contains(control)).ToArray();
+        Control[] overflow = commands.Where(control => !left.Contains(control) && !right.Contains(control)).ToArray();
         if (_menu.Visible && !_overflow.SequenceEqual(overflow))
             _menu.Close();
         _overflow = overflow;
 
-        int rightWidth = _right.Where(shown.Contains).Sum(WidthOf);
-        int moreWidth = hasOverflow ? Math.Min(MoreWidth, width) : 0;
-        int rightX = ClientSize.Width - rightPadding - rightWidth - moreWidth;
-        int leftX = leftPadding;
+        int moreWidth = overflow.Length == 0 ? 0 : Math.Min(MoreWidth, overflowOnRight ? rightWidth : leftWidth);
         int centerY = Padding.Top + Math.Max(0, ClientSize.Height - Padding.Vertical) / 2;
-        foreach (Control control in _left)
-            Place(control, shown.Contains(control), ref leftX);
-        if (hasOverflow && moreWidth > 0)
+        if (_pinGap.HasValue)
         {
-            // When a split pane is dragged to its minimum, keep the menu itself inside it.
-            int margin = Math.Min(_more.Margin.Right, Math.Max(0, moreWidth - LogicalToDeviceUnits(34)));
-            _more.SetBounds(rightX, centerY - _more.Height / 2, moreWidth - margin, _more.Height);
-            rightX += moreWidth;
-        }
-        _more.Visible = hasOverflow && moreWidth > 0;
-        foreach (Control control in _right)
-            Place(control, shown.Contains(control), ref rightX);
-
-        void Place(Control control, bool visible, ref int x)
-        {
-            if (visible)
+            int leftX = leftPadding + leftWidth - commands.Where(left.Contains).Sum(WidthOf) -
+                (overflowOnRight ? 0 : moreWidth);
+            int rightX = rightEdge - rightWidth;
+            foreach (Control control in commands)
             {
-                control.Location = new Point(x + control.Margin.Left, centerY - control.Height / 2);
-                x += WidthOf(control);
+                if (left.Contains(control)) Place(control, ref leftX);
+                if (right.Contains(control)) Place(control, ref rightX);
             }
-            control.Visible = visible;
+            PlaceMore(overflowOnRight ? rightX : leftX);
         }
+        else
+        {
+            int leftX = leftPadding;
+            int rightX = rightEdge - _right.Where(left.Contains).Sum(WidthOf) - moreWidth;
+            foreach (Control control in _left.Where(left.Contains)) Place(control, ref leftX);
+            PlaceMore(rightX);
+            rightX += moreWidth;
+            foreach (Control control in _right.Where(left.Contains)) Place(control, ref rightX);
+        }
+
+        foreach (Control control in _left.Concat(_right))
+            control.Visible = left.Contains(control) || right.Contains(control);
+
+        void Place(Control control, ref int x)
+        {
+            control.Location = new Point(x + control.Margin.Left, centerY - control.Height / 2);
+            x += WidthOf(control);
+        }
+
+        void PlaceMore(int x)
+        {
+            if (moreWidth > 0)
+            {
+                int margin = Math.Min(_more.Margin.Right, Math.Max(0, moreWidth - LogicalToDeviceUnits(34)));
+                _more.SetBounds(x, centerY - _more.Height / 2, moreWidth - margin, _more.Height);
+            }
+            _more.Visible = moreWidth > 0;
+        }
+    }
+
+    private static int FindSplit(Control[][] blocks, int leftWidth, int rightWidth)
+    {
+        int total = blocks.Sum(block => block.Sum(WidthOf));
+        int left = 0;
+        int split = -1;
+        long best = long.MaxValue;
+        for (int index = 0; index <= blocks.Length; index++)
+        {
+            int right = total - left;
+            long difference = Math.Abs((long)left * rightWidth - (long)right * leftWidth);
+            if (left <= leftWidth && right <= rightWidth && difference < best)
+            {
+                split = index;
+                best = difference;
+            }
+            if (index < blocks.Length) left += blocks[index].Sum(WidthOf);
+        }
+        return split;
     }
 
     private void OpenMenu()

@@ -13,13 +13,17 @@ internal sealed class FullScreenBar : IDisposable
     private readonly Panel _bar = new() { Visible = false, BackColor = Ui.Canvas };
     private readonly Panel _middle = new();
     private readonly PinButton _pin = new();
-    private readonly Label _connectionName = new()
+    private readonly HeaderLabel _connectionName = new()
     {
         Font = Ui.Bold, BackColor = Ui.Sidebar, ForeColor = Color.White,
         TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, UseMnemonic = false,
         AccessibleName = "全画面の接続先名"
     };
     private readonly Button? _exit;
+    private readonly Func<string>? _sourceName;
+    private readonly ContextMenuStrip? _pinMenu;
+    private string _targetName;
+    private int? _pinRgb;
     private readonly ToolTip _hint = new();
     private readonly System.Windows.Forms.Timer _clock = new() { Interval = 20 };
     private Point? _press;
@@ -41,14 +45,52 @@ internal sealed class FullScreenBar : IDisposable
 
     internal FullScreenBar(Control presentation, Control toolbar, string connectionName, Action leave,
         Func<bool>? popupOpen = null, Action<Point>? dragToWindow = null, bool exitInToolbar = false,
-        Func<int>? minimumToolbarWidth = null)
+        Func<int>? minimumToolbarWidth = null, Func<string>? sourceName = null,
+        int? pinRgb = null, Func<int?, bool>? savePinColor = null)
     {
         _presentation = presentation;
         _toolbar = toolbar;
         _popupOpen = popupOpen ?? (() => false);
         _minimumToolbarWidth = minimumToolbarWidth ?? (() => _presentation.LogicalToDeviceUnits(235));
-        _connectionName.Text = connectionName;
-        _hint.SetToolTip(_connectionName, connectionName);
+        _targetName = connectionName;
+        _sourceName = sourceName;
+        _pinRgb = pinRgb;
+        if (savePinColor is not null)
+        {
+            _pinMenu = new ContextMenuStrip { Font = Ui.Body };
+            AddColor("既定色に戻す", null);
+            _pinMenu.Items.Add(new ToolStripSeparator());
+            AddColor("紺", 0x162747);
+            AddColor("青", 0x2255A7);
+            AddColor("緑", 0x17664F);
+            AddColor("えんじ", 0x823751);
+            AddColor("金", 0xF5C35A);
+            AddColor("ライトグレー", 0xDDE5EF);
+            _pin.ContextMenuStrip = _connectionName.ContextMenuStrip = _pinMenu;
+        }
+        RefreshHeader();
+
+        void AddColor(string name, int? rgb)
+        {
+            var item = new ToolStripMenuItem(name);
+            if (rgb is int value)
+            {
+                var swatch = new Bitmap(16, 16);
+                using var graphics = Graphics.FromImage(swatch);
+                graphics.Clear(Color.FromArgb(value | unchecked((int)0xff000000)));
+                item.Image = swatch;
+                item.Disposed += (_, _) => swatch.Dispose();
+            }
+            item.Click += (_, _) =>
+            {
+                if (savePinColor!(rgb))
+                {
+                    _pinRgb = rgb;
+                    RefreshHeader();
+                }
+            };
+            _pinMenu!.Items.Add(item);
+        }
         if (!exitInToolbar)
             _exit = new ToolbarButton("全画面解除", ToolbarIcon.Restore, _hint, (_, _) => leave());
         _hint.SetToolTip(_pin, "クリックで固定・解除。左右へ移動し、下へドラッグすると全画面を解除します。");
@@ -57,6 +99,7 @@ internal sealed class FullScreenBar : IDisposable
             if (_dragged)
                 return;
             _pin.Pinned = !_pin.Pinned;
+            RefreshHeader();
             _expanded = true;
             _outsideSince = null;
             Position();
@@ -135,6 +178,7 @@ internal sealed class FullScreenBar : IDisposable
         _middle.Controls.Add(_toolbar);
         _bar.BringToFront();
         _pin.Pinned = false;
+        RefreshHeader();
         Hide();
         _clock.Start();
         Position();
@@ -142,14 +186,28 @@ internal sealed class FullScreenBar : IDisposable
 
     internal void SetConnectionName(string name)
     {
-        _connectionName.Text = name;
-        _hint.SetToolTip(_connectionName, name);
+        _targetName = name;
+        RefreshHeader();
         Position();
+    }
+
+    internal void RefreshHeader()
+    {
+        string? source = _sourceName?.Invoke();
+        _connectionName.Text = string.IsNullOrEmpty(source) ? _targetName : $"{source}\n→ {_targetName}";
+        _hint.SetToolTip(_connectionName, _connectionName.Text);
+        Color background = _pinRgb is int rgb ? Color.FromArgb(rgb | unchecked((int)0xff000000)) : Ui.Sidebar;
+        Color foreground = background.GetBrightness() >= .60f ? Ui.Ink : Color.White;
+        _connectionName.BackColor = background;
+        _connectionName.ForeColor = foreground;
+        _pin.BackColor = _pinRgb.HasValue || !_pin.Pinned ? background : Ui.Accent;
+        _pin.ForeColor = foreground;
     }
 
     internal void Exit()
     {
         _clock.Stop();
+        if (_toolbar is SessionToolRow row) row.SetPinGap(null);
         _pin.Pinned = false;
         _press = null;
         _dragged = false;
@@ -159,7 +217,7 @@ internal sealed class FullScreenBar : IDisposable
     internal void UpdatePointer(Point pointer, long time)
     {
         if (_automaticallyVisible || _capturing || _pin.Pinned || _pin.Capture || _connectionName.Capture ||
-            (_bar.Visible && _popupOpen()))
+            (_bar.Visible && (_popupOpen() || _pinMenu?.Visible == true)))
         {
             _outsideSince = null;
             return;
@@ -250,6 +308,8 @@ internal sealed class FullScreenBar : IDisposable
         int pinWidth = Math.Min(available, _presentation.LogicalToDeviceUnits(44));
         Size exitSize = _exit?.GetPreferredSize(Size.Empty) ?? Size.Empty;
         int exitWidth = _exit is null ? 0 : exitSize.Width + _presentation.LogicalToDeviceUnits(10);
+        if (_toolbar is SessionToolRow row)
+            return PositionSplitRow(row, viewport, pinWidth);
         int toolbarWidth = _toolbar.GetPreferredSize(new Size(int.MaxValue, 0)).Width;
         int minimumToolbarWidth = _minimumToolbarWidth();
         bool toolsOnLeft = _relativeLeft >= 0.5;
@@ -308,6 +368,39 @@ internal sealed class FullScreenBar : IDisposable
         return _pin.Pinned ? height : 0;
     }
 
+    private int PositionSplitRow(SessionToolRow row, Rectangle viewport, int pinWidth)
+    {
+        int maxName = Math.Min(_presentation.LogicalToDeviceUnits(240), Math.Max(0, viewport.Width - pinWidth));
+        int nameWidth = Math.Min(maxName, _connectionName.Text.Split('\n').Max(line =>
+            TextRenderer.MeasureText(line, _connectionName.Font, Size.Empty,
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width) + _presentation.LogicalToDeviceUnits(14));
+        int headerWidth = pinWidth + nameWidth;
+        int headerLeft = Math.Clamp(_relativeLeft is double ratio ? (int)Math.Round(ratio * viewport.Width)
+            : (viewport.Width - headerWidth) / 2, 0, viewport.Width - headerWidth);
+        int expandedHeight = Math.Max(pinWidth, row.GetPreferredSize(new Size(viewport.Width, 0)).Height);
+        bool automatic = _clock.Enabled && !_capturing && _desktopTopMargin >= expandedHeight;
+        bool show = _expanded || automatic;
+        int offset = show ? headerLeft : 0;
+        _bar.SuspendLayout();
+        _bar.SetBounds(viewport.X + (show ? 0 : headerLeft), viewport.Y,
+            show ? viewport.Width : headerWidth, show ? expandedHeight : pinWidth);
+        _pin.SetBounds(offset, 0, pinWidth, pinWidth);
+        _connectionName.SetBounds(offset + pinWidth, 0, nameWidth, pinWidth);
+        row.SetPinGap(new Rectangle(headerLeft, 0, headerWidth, expandedHeight));
+        _middle.SetBounds(0, 0, viewport.Width, expandedHeight);
+        _middle.Visible = show;
+        _middle.SendToBack();
+        _bar.ResumeLayout();
+        if (_automaticallyVisible != automatic)
+        {
+            _automaticallyVisible = automatic;
+            _hoverStarted = _outsideSince = null;
+            _bar.Visible = show;
+            if (show) _bar.BringToFront();
+        }
+        return _pin.Pinned ? expandedHeight : 0;
+    }
+
     private void Hide()
     {
         _hoverStarted = null;
@@ -330,6 +423,24 @@ internal sealed class FullScreenBar : IDisposable
     {
         _clock.Dispose();
         _hint.Dispose();
+        _pinMenu?.Dispose();
+    }
+
+    private sealed class HeaderLabel : Label
+    {
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            string[] lines = Text.Split('\n');
+            int height = Font.Height;
+            int top = (Height - height * lines.Length) / 2;
+            foreach (string line in lines)
+            {
+                TextRenderer.DrawText(e.Graphics, line, Font,
+                    new Rectangle(0, top, Width, height), ForeColor,
+                    TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                top += height;
+            }
+        }
     }
 
     private sealed class PinButton : Button

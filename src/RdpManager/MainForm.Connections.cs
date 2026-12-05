@@ -236,7 +236,7 @@ internal sealed partial class MainForm
             WindowUpdated, _resolutions, window => MoveSessionToHost(window, _sessionTabs), _isTest, _screenshots, () => _tileMenu?.Visible == true,
             () => _global, SetClipboardTarget, current => _clipboardTarget == current,
             (action, detail) => RecordHistory(profile.Id, action, detail), ChooseDetachedClose,
-            (session, point) => SeparateSession(session, point), SaveClipboardOverride) { PrefersTab = true };
+            (session, point) => SeparateSession(session, point), SaveClipboardOverride, SavePinColor) { PrefersTab = true };
         if (options is null && effective.AutomaticResolution)
             window.SetAutomaticResolution(true);
         WatchConnectionMenu(window.DockGrip, window, menu => AddManagedCommands(menu, window));
@@ -309,6 +309,10 @@ internal sealed partial class MainForm
     private bool SaveClipboardOverride(Guid id, bool automatic) =>
         _profiles.Find(profile => profile.Id == id) is Profile current &&
         SaveProfile(current with { AutomaticClipboard = automatic });
+
+    private bool SavePinColor(Guid id, int? rgb) =>
+        _profiles.Find(profile => profile.Id == id) is Profile current &&
+        SaveProfile(current with { FullScreenPinRgb = rgb });
 
     private void WindowUpdated()
     {

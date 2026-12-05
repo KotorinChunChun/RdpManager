@@ -20,7 +20,7 @@ internal static partial class Program
         store.SaveChoices(store.List(), [chosen], favoritesOnly: true);
         using var window = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => false, () => { }, store)
         {
-            MinimumSize = Size.Empty, ClientSize = new Size(1180, 500)
+            MinimumSize = Size.Empty, ClientSize = new Size(1800, 500)
         };
         typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(window, true);
         var layout = EmbeddedMonitorLayout.FromSession(selection, new Size(640, 480), null, monitors);
@@ -38,9 +38,23 @@ internal static partial class Program
         Require(destination.Visible && destination.Enabled && toolbar.ClientRectangle.Contains(destination.Bounds),
             "The fullscreen destination command did not appear in the toolbar.");
         var folded = ButtonNamed(toolbar, "解像度");
+        VerifyExpanded();
+        window.ClientSize = new Size(930, 500);
         Require(folded.Visible && folded.Enabled && toolbar.ClientRectangle.Contains(folded.Bounds) &&
-            toolbar.Controls.OfType<ResolutionComboBox>().All(combo => !combo.Visible),
-            "The wide multi-monitor toolbar must use one compact resolution button.");
+            toolbar.Controls.OfType<ResolutionComboBox>().All(combo => !combo.Visible) && destination.Right <= folded.Left,
+            "The narrow multi-monitor toolbar did not fold next to the destination command.");
+        window.ClientSize = new Size(1800, 500);
+        VerifyExpanded();
+        window.ClientSize = new Size(930, 500);
+
+        void VerifyExpanded()
+        {
+            var fields = toolbar.Controls.OfType<ResolutionComboBox>().Where(combo => combo.Visible).OrderBy(combo => combo.Left).ToArray();
+            Require(!folded.Visible && fields.Length == 4 && destination.Right <= fields[0].Left &&
+                fields.All(combo => toolbar.ClientRectangle.Contains(combo.Bounds)) &&
+                fields.Select(combo => combo.SelectedItem).SequenceEqual(original.Cast<object>()),
+                "The wide toolbar did not expand the four resolutions in order beside the destination command.");
+        }
 
         var screenMenu = (ContextMenuStrip)typeof(SessionWindow).GetField("_monitorResolutionMenu", flags)!.GetValue(window)!;
         folded.PerformClick();

@@ -51,7 +51,10 @@ internal sealed partial class MainForm
         _global = settings;
         Color background = Ui.DesktopBackground(settings.DesktopBackgroundRgb);
         foreach (SessionWindow session in _active.Values)
+        {
             session.SetDesktopBackground(background);
+            session.RefreshFullScreenSourceName();
+        }
         foreach (ExternalRdpPage page in _externalPages.Values)
             page.SetDesktopBackground(background);
         if (_globalLoadFailure is not null && _failureDetails == _globalLoadFailure)

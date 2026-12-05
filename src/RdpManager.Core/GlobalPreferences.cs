@@ -12,6 +12,9 @@ public sealed record GlobalPreferences(ClipboardMode Clipboard = ClipboardMode.A
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, GroupConnectionDefaults>? GroupDefaults { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FullScreenSourceName { get; init; }
+
     public GroupConnectionDefaults? DefaultsFor(string group)
     {
         if (GroupDefaults is null)
