@@ -24,6 +24,8 @@ public readonly record struct ResolutionPreset(int Width, int Height)
 
     public override string ToString() => $"{Width} × {Height}";
 
+    public string WithLabel(string? label) => string.IsNullOrEmpty(label) ? ToString() : $"{this}　{label}";
+
     public static bool TryParse(string? text, out ResolutionPreset preset)
     {
         preset = default;
@@ -89,13 +91,27 @@ public sealed class ResolutionPresetStore(string? path = null)
 
     public static IReadOnlyList<string> DefaultGroupOrder { get; } = Array.AsReadOnly(["4:3", "16:9", "16:10", "21:9", "9:16", "その他"]);
 
+    public const int LabelMaxLength = 60;
+
+    public static IReadOnlyDictionary<ResolutionPreset, string> DefaultLabels { get; } =
+        new System.Collections.ObjectModel.ReadOnlyDictionary<ResolutionPreset, string>(new Dictionary<ResolutionPreset, string>
+        {
+            [new(1920, 1080)] = "FHD",
+            [new(750, 1334)] = "iPhone SE3",
+            [new(1080, 1920)] = "FHD",
+            [new(2532, 1170)] = "iPhone 16e",
+            [new(2622, 1206)] = "iPhone Pro"
+        });
+
     private readonly string? _path = path is null ? null : Path.GetFullPath(path);
     private PresetSettings _memory = new([], []);
     public string? FilePath => _path;
 
+    private readonly record struct PresetLabel(ResolutionPreset Size, string Name);
+
     private sealed record PresetSettings(ResolutionPreset[] Custom, ResolutionPreset[] RemovedDefaults,
         ResolutionPreset[]? Favorites = null, bool FavoritesOnly = false,
-        string[]? GroupOrder = null, ResolutionPreset[]? ChoiceOrder = null)
+        string[]? GroupOrder = null, ResolutionPreset[]? ChoiceOrder = null, PresetLabel[]? Labels = null)
     {
         internal ResolutionPreset[] Choices()
         {
@@ -111,9 +127,26 @@ public sealed class ResolutionPresetStore(string? path = null)
 
     public IReadOnlyList<ResolutionPreset> List() => Load().Choices();
 
-    public IReadOnlyList<ResolutionPreset> ListForSelection()
+    public IReadOnlyDictionary<ResolutionPreset, string> GetLabels() => ReadLabels(Load());
+
+    public (IReadOnlyList<ResolutionPreset> Choices, IReadOnlyList<string> Groups, IReadOnlyDictionary<ResolutionPreset, string> Labels) GetSelection()
     {
         var settings = Load();
+        return (SelectionChoices(settings), settings.Groups(), ReadLabels(settings));
+    }
+
+    private static IReadOnlyDictionary<ResolutionPreset, string> ReadLabels(PresetSettings settings)
+    {
+        var labels = new Dictionary<ResolutionPreset, string>(DefaultLabels);
+        foreach (var label in settings.Labels ?? [])
+            labels[label.Size] = label.Name;
+        return labels;
+    }
+
+    public IReadOnlyList<ResolutionPreset> ListForSelection() => SelectionChoices(Load());
+
+    private static IReadOnlyList<ResolutionPreset> SelectionChoices(PresetSettings settings)
+    {
         var choices = settings.Choices();
         return settings.FavoritesOnly ? choices.Intersect(settings.Favorites ?? []).ToArray() : choices;
     }
@@ -140,20 +173,28 @@ public sealed class ResolutionPresetStore(string? path = null)
         bool favoritesOnly) => Save(choices, favorites, favoritesOnly, Load());
 
     public void SaveOrderedChoices(IEnumerable<ResolutionPreset> choices, IEnumerable<ResolutionPreset> favorites,
-        bool favoritesOnly, IEnumerable<string> groups) => Save(choices, favorites, favoritesOnly, Load(), groups);
+        bool favoritesOnly, IEnumerable<string> groups, IReadOnlyDictionary<ResolutionPreset, string>? labels = null) =>
+        Save(choices, favorites, favoritesOnly, Load(), groups, labels);
 
     private void Save(IEnumerable<ResolutionPreset> choices, IEnumerable<ResolutionPreset> favorites, bool favoritesOnly,
-        PresetSettings current, IEnumerable<string>? groupOrder = null)
+        PresetSettings current, IEnumerable<string>? groupOrder = null, IReadOnlyDictionary<ResolutionPreset, string>? labels = null)
     {
         ResolutionPreset[] sizes = choices.Distinct().ToArray();
         if (sizes.Any(item => !item.IsValid))
             throw new InvalidDataException($"解像度は縦横ともに {SessionOptions.MinDimension}～{SessionOptions.MaxDimension} ピクセルで入力してください。");
         ResolutionPreset[] marked = sizes.Intersect(favorites).ToArray();
         string[] groups = (groupOrder ?? current.Groups()).Intersect(DefaultGroupOrder).Concat(DefaultGroupOrder).Distinct().ToArray();
+        PresetLabel[] overrides = labels is null
+            ? (current.Labels ?? []).Where(label => sizes.Contains(label.Size)).ToArray()
+            : Sort(sizes).Where(labels.ContainsKey).Select(size => new PresetLabel(size, labels[size].Trim()))
+                .Where(label => label.Name != (DefaultLabels.GetValueOrDefault(label.Size) ?? "")).ToArray();
+        if (overrides.Any(label => !ValidLabel(label)))
+            throw new InvalidDataException($"補足名は改行を含めず{LabelMaxLength}文字以内で入力してください。");
         var settings = new PresetSettings(sizes.Except(DefaultSizes).ToArray(), DefaultSizes.Except(sizes).ToArray(),
-            marked, favoritesOnly, groups, sizes);
+            marked, favoritesOnly, groups, sizes, overrides.Length > 0 ? overrides : null);
         if (settings.Choices().SequenceEqual(current.Choices()) && groups.SequenceEqual(current.Groups()) &&
-            marked.SequenceEqual(current.Favorites ?? []) && current.FavoritesOnly == favoritesOnly)
+            marked.SequenceEqual(current.Favorites ?? []) && current.FavoritesOnly == favoritesOnly &&
+            overrides.SequenceEqual(current.Labels ?? []))
             return;
         if (_path is null)
             _memory = settings;
@@ -163,6 +204,9 @@ public sealed class ResolutionPresetStore(string? path = null)
 
     private static ResolutionPreset[] Sort(IEnumerable<ResolutionPreset> choices) =>
         choices.Distinct().OrderBy(item => item.Width).ThenBy(item => item.Height).ToArray();
+
+    private static bool ValidLabel(PresetLabel label) =>
+        label.Size.IsValid && label.Name is { Length: <= LabelMaxLength } && !label.Name.Any(char.IsControl);
 
     private PresetSettings Load()
     {
@@ -180,6 +224,8 @@ public sealed class ResolutionPresetStore(string? path = null)
             if (settings is not { Custom: not null, RemovedDefaults: not null } ||
                 settings.Custom.Concat(settings.RemovedDefaults).Concat(settings.Favorites ?? []).Any(item => !item.IsValid))
                 throw new InvalidDataException("よく使う解像度の設定ファイルに無効な解像度があります。");
+            if ((settings.Labels ?? []).Any(label => !ValidLabel(label)))
+                throw new InvalidDataException("よく使う解像度の補足名に無効な値があります。");
             return settings;
         }
         catch (FileNotFoundException)

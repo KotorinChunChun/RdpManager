@@ -8,6 +8,7 @@ internal sealed class ResolutionComboBox : ComboBox
     internal const string AutomaticChoice = "自動";
     private int RowHeight => Math.Max(Font.Height + 5, DeviceDpi * 23 / 96);
     private readonly Dictionary<ResolutionPreset, string> _headings = [];
+    private IReadOnlyDictionary<ResolutionPreset, string> _labels = ResolutionPresetStore.DefaultLabels;
     private readonly PopupList _popup;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal string SelectionPrefix { get; set; } = "";
@@ -23,7 +24,7 @@ internal sealed class ResolutionComboBox : ComboBox
     }
 
     private string CandidateDetails(ResolutionPreset size) => string.Join("　",
-        new[] { PhoneLabel(size), DescribeFit(size, CandidateViewport) }.Where(value => value.Length > 0));
+        new[] { _labels.GetValueOrDefault(size, ""), DescribeFit(size, CandidateViewport) }.Where(value => value.Length > 0));
 
     internal ResolutionComboBox()
     {
@@ -37,25 +38,27 @@ internal sealed class ResolutionComboBox : ComboBox
     {
         IReadOnlyList<ResolutionPreset> choices;
         IReadOnlyList<string> groups;
+        IReadOnlyDictionary<ResolutionPreset, string> labels;
         try
         {
-            choices = store.ListForSelection();
-            groups = store.ListGroups();
+            (choices, groups, labels) = store.GetSelection();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
         {
             choices = ResolutionPresetStore.DefaultSizes;
             groups = ResolutionPresetStore.DefaultGroupOrder;
+            labels = ResolutionPresetStore.DefaultLabels;
         }
         if (current is { } size && !choices.Contains(size))
             choices = [.. choices, size];
-        SetChoices(choices, groupOrder: groups);
+        SetChoices(choices, groupOrder: groups, labels: labels);
         SelectedItem = current;
     }
 
     internal void SetChoices(IReadOnlyList<ResolutionPreset> choices, bool includeAutomatic = false,
-        IReadOnlyList<string>? groupOrder = null)
+        IReadOnlyList<string>? groupOrder = null, IReadOnlyDictionary<ResolutionPreset, string>? labels = null)
     {
+        _labels = labels ?? ResolutionPresetStore.DefaultLabels;
         Items.Clear();
         _headings.Clear();
         if (includeAutomatic)
@@ -68,15 +71,6 @@ internal sealed class ResolutionComboBox : ComboBox
                 Items.Add(choice);
         }
     }
-
-    private static string PhoneLabel(ResolutionPreset value) => value switch
-    {
-        (750, 1334) => "iPhone SE3",
-        (1080, 1920) => "FHD",
-        (2532, 1170) => "iPhone 16e",
-        (2622, 1206) => "iPhone Pro",
-        _ => ""
-    };
 
     private string? Heading(int index) => index >= 0 && index < Items.Count && Items[index] is ResolutionPreset size &&
         _headings.TryGetValue(size, out string? heading) ? heading : null;
@@ -122,8 +116,8 @@ internal sealed class ResolutionComboBox : ComboBox
         string caption = AutomaticChoice;
         if (Items[e.Index] is ResolutionPreset size)
         {
-            string label = list ? CandidateDetails(size) : "";
-            caption = label.Length == 0 ? size.ToString() : $"{size}　{label}";
+            string? label = list ? CandidateDetails(size) : _labels.GetValueOrDefault(size);
+            caption = size.WithLabel(label);
         }
         else if (list)
         {

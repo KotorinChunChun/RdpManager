@@ -23,14 +23,14 @@ internal sealed class BulkProfileEditor : EditorForm
 
     internal BulkProfileEditor(IReadOnlyList<Profile> profiles, HashSet<Guid> selected,
         IReadOnlyList<ResolutionPreset> resolutions, Func<HashSet<Guid>, Func<Profile, Profile>, string?> save,
-        IReadOnlyList<string>? groupOrder = null)
+        IReadOnlyList<string>? groupOrder = null, IReadOnlyDictionary<ResolutionPreset, string>? labels = null)
         : base("接続先の一括編集")
     {
         _save = save;
         foreach (var profile in profiles)
             _targets.Items.Add(new Target(profile.Id, $"{profile.Name}　{profile.Address}"), selected.Contains(profile.Id));
         AddField("対象の接続先", _targets);
-        _size.SetChoices(resolutions, groupOrder: groupOrder);
+        _size.SetChoices(resolutions, groupOrder: groupOrder, labels: labels);
         _size.Text = new ResolutionPreset(SessionOptions.Default.Width, SessionOptions.Default.Height).ToString();
         _changeGroup = AddOption("グループ", _group);
         _changeSize = AddOption("解像度", _size);

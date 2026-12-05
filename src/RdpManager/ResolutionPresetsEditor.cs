@@ -10,7 +10,14 @@ internal sealed class ResolutionPresetsEditor : EditorForm
     private readonly AspectResolutionFields _dimensions = new(new(1920, 1080), true);
     private readonly Button _up;
     private readonly Button _down;
+    private static readonly ResolutionPreset ComparisonDefault = new(1920, 1080);
     private readonly HashSet<ResolutionPreset> _favorites;
+    private readonly Dictionary<ResolutionPreset, string> _labels;
+    private readonly TextBox _name = new() { Width = 204, AccessibleName = "補足名", PlaceholderText = "例 FHD", MaxLength = ResolutionPresetStore.LabelMaxLength, Enabled = false };
+    private readonly ComboBox _reference = new() { Width = 254, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "比較する解像度" };
+    private readonly ResolutionComparisonPreview _preview = new();
+    private readonly Label _selectionLegend = Ui.Label("");
+    private readonly Label _referenceLegend = Ui.Label("");
     private readonly CheckBox _favoritesOnly = new() { Text = "候補にお気に入りだけ表示", AutoSize = true };
     private readonly ListBox _list = new()
     {
@@ -28,6 +35,7 @@ internal sealed class ResolutionPresetsEditor : EditorForm
         _store = store;
         _choices = choices.Distinct().ToList();
         _groups = store.ListGroups().ToList();
+        _labels = new Dictionary<ResolutionPreset, string>(store.GetLabels());
         var (favorites, favoritesOnly) = store.GetFavorites();
         _favorites = favorites.ToHashSet();
         _favoritesOnly.Checked = favoritesOnly;
@@ -35,7 +43,8 @@ internal sealed class ResolutionPresetsEditor : EditorForm
         _list.DrawItem += DrawItem;
         _list.Format += (_, e) =>
         {
-            if (e.ListItem is ResolutionPreset size && _favorites.Contains(size)) e.Value = $"★ {size}";
+            if (e.ListItem is ResolutionPreset size)
+                e.Value = (_favorites.Contains(size) ? "★ " : "") + size.WithLabel(_labels.GetValueOrDefault(size));
         };
         _up = Ui.Button("上へ", (_, _) => MoveSelection(-1));
         _down = Ui.Button("下へ", (_, _) => MoveSelection(1));
@@ -46,7 +55,22 @@ internal sealed class ResolutionPresetsEditor : EditorForm
             _choices.AddRange(ResolutionPresetStore.DefaultSizes.Except(_choices).ToArray());
             RefreshList(_list.SelectedItem is ResolutionPreset size ? size : null);
         });
-        _list.SelectedIndexChanged += (_, _) => RefreshButtons();
+        _list.SelectedIndexChanged += (_, _) =>
+        {
+            RefreshButtons();
+            _name.Enabled = _list.SelectedItem is ResolutionPreset;
+            _name.Text = _list.SelectedItem is ResolutionPreset size ? _labels.GetValueOrDefault(size, "") : "";
+            RefreshComparison();
+        };
+        _name.TextChanged += (_, _) =>
+        {
+            if (_list.SelectedItem is ResolutionPreset size)
+            {
+                _labels[size] = _name.Text;
+                _list.Invalidate();
+            }
+        };
+        _reference.SelectedIndexChanged += (_, _) => RefreshComparison();
         _input.KeyDown += (_, e) =>
         {
             if (e.KeyData == Keys.Enter)
@@ -67,16 +91,24 @@ internal sealed class ResolutionPresetsEditor : EditorForm
             Ui.Row(_up, _down),
             Ui.Row(_favorite, _remove),
             _restore,
-            _favoritesOnly
+            Ui.Row(Ui.Label("補足名"), _name),
+            _favoritesOnly,
+            Ui.Label("比較する解像度"),
+            _reference,
+            _preview,
+            _selectionLegend,
+            _referenceLegend
         ]);
+        _selectionLegend.ForeColor = ResolutionComparisonPreview.SelectionColor;
+        _referenceLegend.ForeColor = ResolutionComparisonPreview.ReferenceColor;
         var content = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty };
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 280));
+        content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 306));
         content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         content.Controls.Add(_list, 0, 0);
         content.Controls.Add(commands, 1, 0);
-        UseResizableContent(content, new Size(840, 840), new Size(580, 360));
-        RefreshList();
+        UseResizableContent(content, new Size(880, 840), new Size(610, 360));
+        RefreshList(_choices.Count > 0 ? _choices[0] : null);
     }
 
     private void AddSize()
@@ -102,6 +134,9 @@ internal sealed class ResolutionPresetsEditor : EditorForm
             int index = _list.SelectedIndex;
             _choices.Remove(size);
             _favorites.Remove(size);
+            _labels.Remove(size);
+            if (ResolutionPresetStore.DefaultLabels.TryGetValue(size, out string? defaultName))
+                _labels[size] = defaultName;
             RefreshList();
             _list.SelectedIndex = Math.Min(index, _list.Items.Count - 1);
         }
@@ -137,6 +172,23 @@ internal sealed class ResolutionPresetsEditor : EditorForm
         }
         RefreshButtons();
         _restore.Enabled = ResolutionPresetStore.DefaultSizes.Any(size => !_choices.Contains(size));
+        object? reference = _reference.SelectedItem;
+        _reference.BeginUpdate();
+        _reference.Items.Clear();
+        _reference.Items.AddRange(_choices.Prepend(ComparisonDefault).Distinct().Cast<object>().ToArray());
+        _reference.SelectedItem = reference is ResolutionPreset preset && _reference.Items.Contains(preset) ? preset : ComparisonDefault;
+        _reference.EndUpdate();
+        RefreshComparison();
+    }
+
+    private void RefreshComparison()
+    {
+        if (_reference.SelectedItem is not ResolutionPreset reference)
+            return;
+        var selected = _list.SelectedItem as ResolutionPreset?;
+        _preview.ShowSizes(selected, reference);
+        _selectionLegend.Text = selected is { } size ? $"━ 選択　{size}" : "";
+        _referenceLegend.Text = $"┄ 比較　{reference}";
     }
 
     private void RefreshButtons()
@@ -183,9 +235,10 @@ internal sealed class ResolutionPresetsEditor : EditorForm
         e.DrawBackground();
         object item = _list.Items[e.Index];
         bool selected = e.State.HasFlag(DrawItemState.Selected);
-        if (item is ResolutionPreset size)
-            TextRenderer.DrawText(e.Graphics, _favorites.Contains(size) ? $"   ★ {size}" : $"   {size}", Ui.Body,
-                e.Bounds, selected ? SystemColors.HighlightText : Ui.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        if (item is ResolutionPreset)
+            TextRenderer.DrawText(e.Graphics, $"   {_list.GetItemText(item)}", Ui.Body,
+                e.Bounds, selected ? SystemColors.HighlightText : Ui.Ink,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
         else
         {
             if (!selected) e.Graphics.FillRectangle(SystemBrushes.Control, e.Bounds);
@@ -200,6 +253,6 @@ internal sealed class ResolutionPresetsEditor : EditorForm
     {
         if (!string.IsNullOrWhiteSpace(_input.Text))
             throw new InvalidDataException("入力した解像度を追加するか、入力を消してから保存してください。");
-        _store.SaveOrderedChoices(_choices, _favorites, _favoritesOnly.Checked, _groups);
+        _store.SaveOrderedChoices(_choices, _favorites, _favoritesOnly.Checked, _groups, _labels);
     }
 }

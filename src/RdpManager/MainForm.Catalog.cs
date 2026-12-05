@@ -639,7 +639,8 @@ internal sealed partial class MainForm
             return;
         IReadOnlyList<ResolutionPreset> resolutions;
         IReadOnlyList<string>? order = null;
-        try { resolutions = _resolutions.ListForSelection(); order = _resolutions.ListGroups(); }
+        IReadOnlyDictionary<ResolutionPreset, string>? labels = null;
+        try { (resolutions, order, labels) = _resolutions.GetSelection(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             ShowFailure($"登録した解像度を読み込めません。{ex.Message}");
@@ -647,7 +648,7 @@ internal sealed partial class MainForm
         }
         var candidates = _profiles.OrderByDescending(profile => selected.Contains(profile.Id))
             .ThenBy(profile => profile.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
-        using var editor = new BulkProfileEditor(candidates, selected, resolutions, Save, order);
+        using var editor = new BulkProfileEditor(candidates, selected, resolutions, Save, order, labels);
         editor.ShowDialog(this);
 
         string? Save(HashSet<Guid> targets, Func<Profile, Profile> apply)

@@ -77,10 +77,10 @@ internal sealed class QuickResolutionField : IDisposable
     {
         IReadOnlyList<ResolutionPreset> choices;
         IReadOnlyList<string>? groupOrder = null;
+        IReadOnlyDictionary<ResolutionPreset, string>? labels = null;
         try
         {
-            choices = Presets.ListForSelection();
-            groupOrder = Presets.ListGroups();
+            (choices, groupOrder, labels) = Presets.GetSelection();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -92,7 +92,7 @@ internal sealed class QuickResolutionField : IDisposable
         try
         {
             Input.SetChoices(_current.IsValid && !choices.Contains(_current) ? [.. choices, _current] : choices,
-                includeAutomatic: _applyAutomatic is not null, groupOrder: groupOrder);
+                includeAutomatic: _applyAutomatic is not null, groupOrder: groupOrder, labels: labels);
             if (_current.IsValid || _automatic)
                 ShowCurrent(_current, _automatic);
         }
