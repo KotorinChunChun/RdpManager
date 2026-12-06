@@ -10,6 +10,8 @@ public readonly record struct MonitorDisplay(string DeviceName, ResolutionPreset
 
 public readonly record struct RemoteMonitor(int X, int Y, ResolutionPreset Resolution, bool LockAspectRatio = true);
 
+public readonly record struct MonitorPosition(int X, int Y);
+
 public sealed record MonitorLayoutPreference(RemoteMonitor[] Screens, string[] Destinations)
 {
     public bool Matches(MonitorLayoutPreference? other) => other is not null &&
@@ -27,14 +29,15 @@ public sealed record MonitorLayoutPreference(RemoteMonitor[] Screens, string[] D
 }
 
 public readonly record struct MonitorSelection(MonitorMode Mode, string? Ids = null, MonitorDisplay[]? Displays = null,
-    MonitorLayoutPreference? Layout = null)
+    MonitorLayoutPreference? Layout = null, MonitorPosition[]? Positions = null)
 {
     [JsonIgnore]
     public bool UsesStandardFullScreen => Mode is MonitorMode.All or MonitorMode.Selected;
 
     public bool Matches(MonitorSelection other) => Mode == other.Mode && Ids == other.Ids &&
         (Displays is null ? other.Displays is null : other.Displays is not null && Displays.SequenceEqual(other.Displays)) &&
-        (Layout is null ? other.Layout is null : Layout.Matches(other.Layout));
+        (Layout is null ? other.Layout is null : Layout.Matches(other.Layout)) &&
+        (Positions is null ? other.Positions is null : other.Positions is not null && Positions.SequenceEqual(other.Positions));
 
     public static MonitorSelection FromSelectedIds(string? value)
     {
@@ -60,6 +63,8 @@ public readonly record struct MonitorSelection(MonitorMode Mode, string? Ids = n
                 throw new InvalidDataException("使用するモニターの設定を確認してください。");
             Layout.Validate(Mode);
         }
+        if (Positions is not null && Positions.Length != (Layout?.Destinations.Length ?? Displays?.Length))
+            throw new InvalidDataException("手元のモニターの配置を確認してください。");
         bool standard = Mode == MonitorMode.Selected;
         if (Displays is { } displays &&
             (Mode is not (MonitorMode.Selected or MonitorMode.EmbeddedDual) ||

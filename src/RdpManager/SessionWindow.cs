@@ -158,7 +158,6 @@ internal sealed partial class SessionWindow : Form
         _passwords = new RdpPasswordStore(isTest);
         _request = new SettingsRequest(initial, saveDefault);
         _switchToStandard = switchToStandard;
-        _fullScreenDestinations = profile.Monitors.Layout?.Destinations;
         _scaleToFit = initial.ShrinkToFit;
         _scaleUp = initial.EnlargeToFit;
         _markConnected = markConnected;

@@ -103,6 +103,7 @@ internal static partial class Program
                 VerifyMonitorSelection(Catalog(), directory);
                 VerifyMonitorResolutionTools();
                 VerifyDisplayConfigurationEditor(Catalog());
+                VerifyMonitorRecovery(directory);
             }),
             new("credential-settings", () => VerifyPasswordSettings(Catalog())),
             new("connection-options", () => VerifyConnectionOptionsEditor(Catalog()), "Session options editor records apply scope and device modes"),

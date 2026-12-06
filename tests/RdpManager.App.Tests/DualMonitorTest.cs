@@ -200,7 +200,9 @@ internal static class DualMonitorTest
             var profile = new Profile
             {
                 Host = "127.0.0.1", Name = "保存した画面構成の検証", Port = int.Parse(ready[0]), UserName = "monitor-fixture",
-                Monitors = remote.WithDestinations(onOne), Options = new(800, 600, AudioChoice.Disabled, AudioChoice.Disabled)
+                Monitors = remote.WithDestinations(["DISPLAY-with-previous-session-id", "DISPLAY-with-previous-session-id"])
+                    with { Positions = [primary.Position, primary.Position] },
+                Options = new(800, 600, AudioChoice.Disabled, AudioChoice.Disabled)
             };
             var store = new ProfileStore(Path.Combine(directory.FullName, "profiles.json"));
             store.Save([profile]);
@@ -227,7 +229,7 @@ internal static class DualMonitorTest
             Ensure(active.MonitorLayout.Monitors.SequenceEqual(remote.Monitors) && session.IsFullScreen,
                 "The connected session did not open the saved remote layout.");
             Ensure(session.Bounds == primary.Bounds && active.Projections().Count() == 2,
-                "Two saved remote screens were not displayed on one physical monitor.");
+                "Two remote screens stored with a stale Windows device name did not recover to one physical monitor.");
 
             string[] destinations = monitors.Length >= 3 ? [monitors[0].DeviceName, monitors[^1].DeviceName] : onOne;
             session.ApplyDisplayConfiguration(restored, restored, destinations);

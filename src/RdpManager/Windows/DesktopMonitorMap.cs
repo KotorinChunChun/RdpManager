@@ -12,6 +12,7 @@ namespace RdpManager.Windows;
 internal sealed record DesktopMonitor(string DeviceName, Rectangle Bounds, bool Primary, int Number)
 {
     internal string Caption => $"モニター {Number}";
+    internal MonitorPosition Position => new(Bounds.X, Bounds.Y);
 }
 
 internal static partial class DesktopMonitorMap
@@ -19,11 +20,72 @@ internal static partial class DesktopMonitorMap
     internal static DesktopMonitor[] Read() => Screen.AllScreens.Select((screen, index) =>
         new DesktopMonitor(screen.DeviceName, screen.Bounds, screen.Primary, index + 1)).ToArray();
 
-    internal static DesktopMonitor[] Resolve(IEnumerable<MonitorDisplay> selection, IReadOnlyList<DesktopMonitor> current)
+    internal static DesktopMonitor[] Resolve(IReadOnlyList<string> names, IReadOnlyList<DesktopMonitor> current,
+        IReadOnlyList<MonitorPosition>? positions = null, DesktopMonitor? anchor = null)
     {
-        var map = current.ToDictionary(display => display.DeviceName, StringComparer.OrdinalIgnoreCase);
-        return selection.Select(display => map.TryGetValue(display.DeviceName, out var found) ? found :
-            throw new InvalidDataException("保存したモニターが見つかりません。接続先のモニター配置で選び直してください。")).ToArray();
+        if (names.Count == 0)
+            return [];
+        if (current.Count == 0)
+            throw new InvalidDataException("Windowsで使用できるモニターがありません。");
+
+        var ordered = current.OrderBy(monitor => monitor.Bounds.Left).ThenBy(monitor => monitor.Bounds.Top).ToArray();
+        DesktopMonitor first = anchor ?? ordered.FirstOrDefault(monitor => monitor.Primary) ?? ordered[0];
+        var byName = current.ToDictionary(monitor => monitor.DeviceName, StringComparer.OrdinalIgnoreCase);
+        var assigned = new Dictionary<string, DesktopMonitor>(StringComparer.OrdinalIgnoreCase);
+        var occupied = new HashSet<DesktopMonitor>();
+
+        void Assign(string name, DesktopMonitor monitor)
+        {
+            assigned.Add(name, monitor);
+            occupied.Add(monitor);
+        }
+
+        // Reserve exact matches before allocating replacements for the missing displays.
+        foreach (string name in names.Distinct(StringComparer.OrdinalIgnoreCase))
+            if (byName.TryGetValue(name, out var monitor))
+                Assign(name, monitor);
+        if (positions is not null)
+            for (int index = 0; index < names.Count; index++)
+                if (!assigned.ContainsKey(names[index]) && ordered.FirstOrDefault(monitor =>
+                    monitor.Position == positions[index] && !occupied.Contains(monitor)) is { } monitor)
+                    Assign(names[index], monitor);
+
+        for (int index = 0; index < names.Count; index++)
+        {
+            string name = names[index];
+            if (assigned.ContainsKey(name))
+                continue;
+            MonitorPosition preferred = positions?[index] ?? first.Position;
+            var candidates = ordered.OrderBy(monitor => Math.Abs((long)monitor.Bounds.X - preferred.X) +
+                Math.Abs((long)monitor.Bounds.Y - preferred.Y)).ToArray();
+            Assign(name, candidates.FirstOrDefault(monitor => !occupied.Contains(monitor)) ?? candidates[0]);
+        }
+        return names.Select(name => assigned[name]).ToArray();
+    }
+
+    internal static DesktopMonitor[] ResolveStandard(MonitorSelection selection, DesktopMonitor[] current,
+        IReadOnlyDictionary<string, int>? ids = null)
+    {
+        string[] names;
+        if (selection.Displays is { } displays)
+            names = displays.Select(display => display.DeviceName).ToArray();
+        else
+        {
+            var byId = (ids ?? StandardIds(current)).ToDictionary(pair => pair.Value, pair => pair.Key);
+            names = MonitorSelection.FromSelectedIds(selection.Ids).Ids!.Split(',').Select(id =>
+                byId.GetValueOrDefault(int.Parse(id, CultureInfo.InvariantCulture)) ?? $"/rdp-id:{id}").ToArray();
+        }
+        var chosen = Resolve(names, current, selection.Positions);
+        if (names.SequenceEqual(chosen.Select(monitor => monitor.DeviceName), StringComparer.OrdinalIgnoreCase))
+            return chosen;
+
+        // Standard RDP needs unique, adjacent monitors even when recovering a saved selection.
+        var candidates = chosen.Concat(current).Distinct().ToArray();
+        var adjacent = new List<DesktopMonitor> { chosen[0] };
+        while (adjacent.Count < names.Length && candidates.FirstOrDefault(candidate => !adjacent.Contains(candidate) &&
+            adjacent.Any(monitor => Adjacent(monitor.Bounds, candidate.Bounds))) is { } next)
+            adjacent.Add(next);
+        return adjacent.ToArray();
     }
 
     internal static Rectangle BoundsOf(IEnumerable<Rectangle> rectangles) => rectangles.Aggregate(Rectangle.Union);

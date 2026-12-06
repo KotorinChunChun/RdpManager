@@ -9,13 +9,15 @@ internal sealed partial class SessionWindow
 {
     private FullScreenOutput[]? _fullScreenOutputs;
     private string[]? _fullScreenDestinations;
+    private MonitorPosition[]? _fullScreenDestinationPositions;
     private string? _fullScreenAnchor;
     private string? _singleOutputMonitor;
     private bool _useCurrentMonitorOnly;
 
     internal bool TryMaximizeOnMonitor(string deviceName)
     {
-        if (_fullScreen || !HasConnection || _dualView is null && _fullScreenDestinations is null)
+        if (_fullScreen || !HasConnection ||
+            _dualView is null && _fullScreenDestinations is null && _profile.Monitors.Layout is null)
             return false;
         ToggleFullScreenCore(deviceName);
         return _fullScreen;
@@ -325,9 +327,16 @@ internal sealed partial class SessionWindow
         return string.Join("\n", changes);
     }
 
-    private void SetFullScreenDestinations(string[] destinations)
+    private void RememberFullScreenDestinations(string[] destinations)
     {
         _fullScreenDestinations = destinations;
+        _fullScreenDestinationPositions = DesktopMonitorMap.Resolve(destinations, DesktopMonitorMap.Read())
+            .Select(monitor => monitor.Position).ToArray();
+    }
+
+    private void SetFullScreenDestinations(string[] destinations)
+    {
+        RememberFullScreenDestinations(destinations);
         if (_fullScreen)
         {
             _useCurrentMonitorOnly = false;
@@ -342,9 +351,14 @@ internal sealed partial class SessionWindow
         DesktopMonitor? Find(string? name) => monitors.FirstOrDefault(monitor =>
             StringComparer.OrdinalIgnoreCase.Equals(monitor.DeviceName, name));
         DesktopMonitor fallback = Find(anchor) ?? monitors.FirstOrDefault(monitor => monitor.Primary) ?? monitors[0];
-        MonitorDisplay[]? configured = UsesDualMonitor ? CurrentMonitorLayout?.Displays ?? _profile.Monitors.Displays : null;
-        return Enumerable.Range(0, RemoteMonitorCount).Select(index =>
-            Find(_fullScreenDestinations?.ElementAtOrDefault(index)) ?? Find(configured?.ElementAtOrDefault(index).DeviceName) ?? fallback).ToArray();
+        var selection = _profile.Monitors;
+        MonitorDisplay[]? configured = UsesDualMonitor ? selection.Displays ?? CurrentMonitorLayout?.Displays : null;
+        string[]? names = _fullScreenDestinations ?? selection.Layout?.Destinations ??
+            configured?.Select(display => display.DeviceName).ToArray();
+        var positions = _fullScreenDestinations is null ? selection.Positions : _fullScreenDestinationPositions;
+        var assigned = names is null ? [] : DesktopMonitorMap.Resolve(names, monitors, positions, fallback);
+        return Enumerable.Range(0, RemoteMonitorCount)
+            .Select(index => assigned.ElementAtOrDefault(index) ?? fallback).ToArray();
     }
 
     private void UpdateFullScreenOutputs()

@@ -182,23 +182,11 @@ internal sealed class FullScreenDestinationEditor : EditorForm
     {
         if (saved is not { Mode: MonitorMode.Selected } selection)
             return;
-        if (selection.Displays is { Length: > 0 } displays)
-        {
-            _standardSelection.UnionWith(displays.Select(display => display.DeviceName));
-            _standardPrimary = displays[0].DeviceName;
-            return;
-        }
         try
         {
-            var lookup = DesktopMonitorMap.StandardIds(_monitors).ToDictionary(pair => pair.Value, pair => pair.Key);
-            string[] ids = (selection.Ids ?? "").Split(',');
-            foreach (string id in ids)
-                if (int.TryParse(id, out int number) && lookup.TryGetValue(number, out string? device))
-                {
-                    _standardPrimary ??= device;
-                    _standardSelection.Add(device);
-                }
-            _missingStandardIds = _standardSelection.Count != ids.Length;
+            var outputs = DesktopMonitorMap.ResolveStandard(selection, _monitors);
+            _standardSelection.UnionWith(outputs.Select(monitor => monitor.DeviceName));
+            _standardPrimary = outputs[0].DeviceName;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
@@ -234,15 +222,9 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         }
         string[]? destinationNames = saved.Layout?.Destinations ??
             (saved.Mode == MonitorMode.EmbeddedDual ? saved.Displays?.Select(display => display.DeviceName).ToArray() : null);
-        var placement = new DesktopMonitor[layout?.Monitors.Length ?? 1];
-        for (int index = 0; index < placement.Length; index++)
-        {
-            string? name = destinationNames?.ElementAtOrDefault(index);
-            var display = monitors.FirstOrDefault(item => StringComparer.OrdinalIgnoreCase.Equals(item.DeviceName, name));
-            if (name is not null && display is null)
-                notice ??= "保存した表示先が見つかりません。手元のモニター図で選び直せます。";
-            placement[index] = display ?? fallback;
-        }
+        var selected = destinationNames is null ? [] : DesktopMonitorMap.Resolve(destinationNames, monitors, saved.Positions);
+        var placement = Enumerable.Range(0, layout?.Monitors.Length ?? 1)
+            .Select(index => selected.ElementAtOrDefault(index) ?? fallback).ToArray();
         return (monitors, placement, layout, notice);
     }
 
@@ -265,20 +247,18 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         if (selection.Mode == MonitorMode.Selected)
         {
             int selected = selection.Displays?.Length ?? (selection.Ids ?? "").Split(',').Length;
-            if (selection.Displays is not { } displays)
+            if (selection.Displays is null)
                 return $"標準RDP・{selected}枚を指定";
             var local = DesktopMonitorMap.Read();
-            var targets = displays.Select(display => local.FirstOrDefault(monitor =>
-                StringComparer.OrdinalIgnoreCase.Equals(monitor.DeviceName, display.DeviceName))?.Caption ?? "要再選択");
-            return $"標準RDP・{selected}枚・{string.Join("、", targets.Distinct())}";
+            var targets = DesktopMonitorMap.ResolveStandard(selection, local);
+            return $"標準RDP・{targets.Length}枚・{string.Join("、", targets.Select(monitor => monitor.Caption))}";
         }
         string[]? names = selection.Layout?.Destinations ?? (selection.Mode == MonitorMode.EmbeddedDual
             ? selection.Displays?.Select(display => display.DeviceName).ToArray() : null);
         if (names is null)
             return $"アプリ内・{count}画面・現在のモニター";
         var monitors = DesktopMonitorMap.Read();
-        var captions = names.Distinct(StringComparer.OrdinalIgnoreCase).Select(name =>
-            monitors.FirstOrDefault(monitor => StringComparer.OrdinalIgnoreCase.Equals(monitor.DeviceName, name))?.Caption ?? "要再選択");
+        var captions = DesktopMonitorMap.Resolve(names, monitors, selection.Positions).Select(monitor => monitor.Caption);
         return $"アプリ内・{count}画面・全画面時 {string.Join("、", captions.Distinct())}";
     }
 
@@ -516,8 +496,10 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             {
                 if (StandardSelectionError() is string issue)
                     throw new InvalidDataException(issue);
-                SelectionResult = new(MonitorMode.Selected, Displays: StandardSelection()
-                    .Select(monitor => new MonitorDisplay(monitor.DeviceName)).ToArray());
+                var selected = StandardSelection();
+                SelectionResult = new(MonitorMode.Selected,
+                    Displays: selected.Select(monitor => new MonitorDisplay(monitor.DeviceName)).ToArray(),
+                    Positions: selected.Select(monitor => monitor.Position).ToArray());
             }
             return;
         }
@@ -528,14 +510,19 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         bool sameLayout = _layout is not null ? ReferenceEquals(LayoutResult, _layout) :
             _sizes.Count == 1 && _sizes[0] == _initialSize && _ratioLocks[0] == _initialRatio;
         if (_saved is { UsesStandardFullScreen: false } saved && sameLayout && !_hasStartupNotice &&
-            _placement.SequenceEqual(_initialPlacement) &&
+            _placement.SequenceEqual(_initialPlacement) && saved.Displays is null &&
+            (saved.Layout is null || saved.Positions is not null &&
+                saved.Layout.Destinations.SequenceEqual(Result, StringComparer.OrdinalIgnoreCase)) &&
             (_sizes.Count > 1 || _recordingConnection.Checked == (saved.Mode == MonitorMode.EmbeddedDual)))
             SelectionResult = saved;
         else
         {
             if (Result.Length > 4)
                 throw new InvalidDataException("新しい画面構成は4画面まで指定できます。");
-            SelectionResult = LayoutResult.WithDestinations(Result, _recordingConnection.Checked);
+            SelectionResult = LayoutResult.WithDestinations(Result, _recordingConnection.Checked) with
+            {
+                Positions = _placement.Select(monitor => monitor.Position).ToArray()
+            };
         }
     }
 }

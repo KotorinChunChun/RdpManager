@@ -96,7 +96,7 @@ internal sealed partial class SessionWindow
             if (_selectedRemoteScreens?.Any(index => index >= connection.Layout.Monitors.Length) == true)
                 _selectedRemoteScreens = null;
             if (request.FullScreenDestinations is { } destinations)
-                _fullScreenDestinations = destinations;
+                RememberFullScreenDestinations(destinations);
             view.SelectMonitors(_selectedRemoteScreens);
             view.Enter += (_, _) => view.BeginInvoke(() =>
             {

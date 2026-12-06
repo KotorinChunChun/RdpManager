@@ -53,7 +53,7 @@ internal sealed class EmbeddedMonitorLayout
             if (overrides is not null)
                 displays = displays.Select((display, index) => display with
                     { Resolution = Override(index) ?? display.Resolution }).ToArray();
-            return FromSelection(displays, current);
+            return FromSelection(displays, current, selection.Positions);
         }
         if (overrides is null)
             return Legacy(fallback);
@@ -63,9 +63,11 @@ internal sealed class EmbeddedMonitorLayout
         return new([new(Point.Empty, first), new(new Point(first.Width, 0), second)], null);
     }
 
-    internal static EmbeddedMonitorLayout FromSelection(MonitorDisplay[] displays, IReadOnlyList<DesktopMonitor> current)
+    internal static EmbeddedMonitorLayout FromSelection(MonitorDisplay[] displays, IReadOnlyList<DesktopMonitor> current,
+        MonitorPosition[]? positions = null)
     {
-        DesktopMonitor[] outputs = DesktopMonitorMap.Resolve(displays, current);
+        DesktopMonitor[] outputs = DesktopMonitorMap.Resolve(displays.Select(display => display.DeviceName).ToArray(),
+            current, positions);
         var rectangles = outputs.Select((monitor, index) => new Rectangle(monitor.Bounds.Location,
             displays[index].Resolution is { } preset ? new Size(preset.Width, preset.Height) : monitor.Bounds.Size)).ToArray();
         bool native = rectangles.Select((rectangle, index) => rectangle == outputs[index].Bounds).All(match => match);
