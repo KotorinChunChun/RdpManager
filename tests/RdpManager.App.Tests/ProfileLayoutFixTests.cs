@@ -95,21 +95,43 @@ internal static partial class Program
         Require(EmbeddedMonitorLayout.FromSession(loaded.Monitors, new(loaded.Options.Width, loaded.Options.Height), null, local)
             .Resolutions.SequenceEqual([initial, changed]), "The effective session changed both resolutions or lost the edited one.");
 
-        var mixed = new MonitorSelection(MonitorMode.EmbeddedDual, Layout: new(
-            [new(0, 0, new(3840, 2160)), new(3840, 0, new(800, 600))], [display, display]));
-        using var diagram = new FullScreenDestinationEditor(mixed, profile.Options, presets);
-        UseModal<FullScreenDestinationEditor>(() => diagram.ShowDialog(owner), config =>
+        CheckTile(new ResolutionPreset(800, 600), compact: false);
+        CheckTile(new ResolutionPreset(260, 260), compact: true);
+        Console.WriteLine("PASS Both diagram captions fit, and editable screen sizes and identities survive saving and reopening.");
+
+        void CheckTile(ResolutionPreset size, bool compact)
         {
-            var tile = ButtonNamed(config, "画面 2");
-            Require(tile.Visible && tile.Text == "2", "The small remote screen did not use a legible number.");
-            tile.PerformClick();
+            Guid id = Guid.NewGuid();
+            var mixed = new MonitorSelection(MonitorMode.EmbeddedDual, Layout: new(
+                [new(0, 0, new(3840, 2160)), new(3840, 0, size, Id: id)], [display, display]));
+            using var diagram = new FullScreenDestinationEditor(mixed, profile.Options, presets);
             DesktopMonitor destination = local[Math.Min(1, local.Length - 1)];
-            ButtonNamed(config, destination.Primary ? $"{destination.Caption}（主）" : destination.Caption).PerformClick();
-            var details = ControlOf<Label>(config, label => label.AccessibleName == "選択中の画面と表示先");
-            Require(details.Text.Contains("画面 2　800 × 600", StringComparison.Ordinal) &&
-                details.Text.Contains(destination.Caption, StringComparison.Ordinal), "The details did not follow the screen and destination.");
-            ((Button)config.CancelButton!).PerformClick();
-        });
-        Console.WriteLine("PASS Editable per-screen sizes survive save/reopen and the small diagram tile retains its details.");
+            UseModal<FullScreenDestinationEditor>(() => diagram.ShowDialog(owner), config =>
+            {
+                var tile = ButtonNamed(config, "画面 2");
+                string fullCaption = $"画面 2\n{size}";
+                string expected = compact ? "2" : fullCaption;
+                Size area = new(tile.Width - config.LogicalToDeviceUnits(6), tile.Height - config.LogicalToDeviceUnits(5));
+                const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
+                Size measured = TextRenderer.MeasureText(tile.Text, tile.Font, area, flags);
+                Require(tile.Visible && tile.Text == expected && measured.Width <= area.Width && measured.Height <= area.Height,
+                    $"Screen 2 caption '{tile.Text}' measured {measured} in {area}; expected '{expected}'.");
+                if (compact)
+                {
+                    using var smallest = new Font(config.Font.FontFamily, 5);
+                    Size full = TextRenderer.MeasureText(fullCaption, smallest, area, flags);
+                    Require(full.Width > area.Width || full.Height > area.Height, "The compact case could fit the full caption.");
+                }
+                tile.PerformClick();
+                ButtonNamed(config, destination.Primary ? $"{destination.Caption}（主）" : destination.Caption).PerformClick();
+                var details = ControlOf<Label>(config, label => label.AccessibleName == "選択中の画面と表示先");
+                Require(details.Text.Contains($"画面 2　{size}", StringComparison.Ordinal) &&
+                    details.Text.Contains(destination.Caption, StringComparison.Ordinal), "The details did not follow the screen and destination.");
+                ((Button)config.AcceptButton!).PerformClick();
+            });
+            var accepted = diagram.SelectionResult.Layout;
+            Require(accepted is not null && accepted.Screens[1].Id == id && accepted.Screens[1].Resolution == size &&
+                accepted.Destinations[1] == destination.DeviceName, "The caption or destination change replaced the screen identity.");
+        }
     }
 }
