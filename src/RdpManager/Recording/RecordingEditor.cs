@@ -4,6 +4,10 @@ namespace RdpManager.Recording;
 
 internal sealed class RecordingEditor : EditorForm
 {
+    private readonly ComboBox _saveMode = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly TextBox _title = new() { MaxLength = RecordingPreference.TitleMaxLength };
+    private readonly IReadOnlyList<Rectangle>? _monitors;
+    private readonly IReadOnlyList<Guid>? _screenIds;
     private readonly ComboBox _format = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly ComboBox _fps = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     internal static string DefaultDirectory
@@ -32,9 +36,14 @@ internal sealed class RecordingEditor : EditorForm
 
     internal RecordingEditor(string connection, bool remoteReady, string? ffmpeg, string? encoderIssue,
         string[] microphones, string? microphoneIssue, bool configureAuto = false, RecordingPreference? saved = null,
-        IReadOnlyList<Rectangle>? monitors = null)
+        IReadOnlyList<Rectangle>? monitors = null, IReadOnlyList<Guid>? screenIds = null)
         : base(configureAuto ? "自動録画の設定" : "録画設定", configureAuto ? "適用" : "録画開始", width: 650)
     {
+        _monitors = monitors;
+        _screenIds = screenIds;
+        _saveMode.Items.AddRange(["画面ごとに保存", "全画面を1ファイルにまとめる"]);
+        _saveMode.SelectedIndex = saved?.CombineScreens == true ? 1 : 0;
+        _title.Text = saved?.Title ?? "";
         _ffmpeg = ffmpeg;
         _encoderIssue = encoderIssue;
         _microphoneIssue = microphoneIssue;
@@ -65,8 +74,9 @@ internal sealed class RecordingEditor : EditorForm
         AddField("録画する接続", Ui.Label(connection));
         if (monitors is { Count: > 1 })
         {
-            int[]? selected = saved is { ScreenMask: not 0 }
-                ? RecordingPreference.SelectedScreens(saved.ScreenMask, monitors.Count) : null;
+            int[]? selected = saved?.ScreenIds is { } selectedIds && screenIds is not null
+                ? Enumerable.Range(0, screenIds.Count).Where(index => selectedIds.Contains(screenIds[index])).ToArray()
+                : saved is { ScreenMask: not 0 } ? RecordingPreference.SelectedScreens(saved.ScreenMask, monitors.Count) : null;
             _screens = MonitorTargetEditor.ScreenChoices(monitors, selected);
             AddField("録画する画面", _screens);
         }
@@ -76,6 +86,8 @@ internal sealed class RecordingEditor : EditorForm
             AddField("", _autoEnabled);
             AddField("対応する接続方式", Ui.Label("RdpManager内の複数画面、または録画対応の1画面"));
         }
+        AddField("録画の保存方式", _saveMode);
+        AddField("タイトル", _title);
         AddField("保存先", _directory);
         AddField("形式", _format);
         AddField("フレームレート", _fps);
@@ -86,16 +98,20 @@ internal sealed class RecordingEditor : EditorForm
         AddField("", _availability);
         if (!configureAuto) AddField("", _videoOnly);
         _format.SelectedIndexChanged += (_, _) => UpdateChoices();
+        _saveMode.SelectedIndexChanged += (_, _) => UpdateChoices();
         _microphone.SelectedIndexChanged += (_, _) => UpdateChoices();
         _recordMicrophone.CheckedChanged += (_, _) => UpdateChoices();
         _remote.CheckedChanged += (_, _) => UpdateChoices();
         _format.SelectedIndex = (int)(saved?.Format ?? RecordingFormat.Mp4);
+        UseScrollableFields();
     }
 
+    private bool CombineScreens => _saveMode.SelectedIndex == 1;
     private bool IsMp4 => _format.SelectedIndex == (int)RecordingFormat.Mp4;
 
     private void UpdateChoices()
     {
+        if (_screens is not null) _screens.Enabled = !CombineScreens;
         _fps.Enabled = !IsMp4;
         _recordMicrophone.Enabled = _remote.Enabled = IsMp4;
         _microphone.Enabled = IsMp4 && _recordMicrophone.Checked && _microphone.Items.Count > 0;
@@ -109,6 +125,15 @@ internal sealed class RecordingEditor : EditorForm
         _availability.Text = IsMp4 ? string.Join("\n", new[] { "30 fps" }.Concat(issues)) : "";
         if (!IsMp4 && _ffmpeg is null)
             _availability.Text = _encoderIssue ?? "";
+        if (CombineScreens && _monitors is { Count: > 0 })
+        {
+            try
+            {
+                Size frame = CompositeCapture.Validate(_monitors, (RecordingFormat)_format.SelectedIndex);
+                _availability.Text += $"\n合成する外接寸法　{frame.Width} × {frame.Height}";
+            }
+            catch (InvalidDataException ex) { _availability.Text += $"\n{ex.Message}"; }
+        }
         _videoOnly.Enabled = IsMp4 && _ffmpeg is not null &&
             (_recordMicrophone.Checked && _microphone.SelectedItem is null || _remote.Checked && !_remoteReady);
     }
@@ -123,13 +148,17 @@ internal sealed class RecordingEditor : EditorForm
             throw new InvalidDataException(_encoderIssue ?? "FFmpegを利用できません。");
         if (IsMp4 && (_recordMicrophone.Checked && _microphone.SelectedItem is null || _remote.Checked && !_remoteReady))
             throw new InvalidDataException("利用できる音源を選ぶか「映像のみで開始」を選んでください。");
-        if (_screens?.CheckedItems.Count == 0)
+        if (!CombineScreens && _screens?.CheckedItems.Count == 0)
             throw new InvalidDataException("録画する画面を1枚以上選んでください。");
-        int mask = _screens is null || _screens.CheckedItems.Count == _screens.Items.Count ? 0 :
+        if (CombineScreens && _monitors is { Count: > 0 })
+            _ = CompositeCapture.Validate(_monitors, format);
+        int mask = CombineScreens || _screens is null || _screens.CheckedItems.Count == _screens.Items.Count ? 0 :
             _screens.CheckedIndices.Cast<int>().Aggregate(0, (value, index) => value | (1 << index));
         string directory = Path.GetFullPath(_directory.Text);
         if (_autoEnabled is null) Directory.CreateDirectory(directory);
         Result = new RecordingOptions(directory, format, IsMp4 ? 30 : (int)_fps.SelectedItem!, _pointer.Checked,
-            IsMp4 && _recordMicrophone.Checked ? (string?)_microphone.SelectedItem : null, IsMp4 && _remote.Checked, _ffmpeg, mask);
+            IsMp4 && _recordMicrophone.Checked ? (string?)_microphone.SelectedItem : null, IsMp4 && _remote.Checked, _ffmpeg, mask,
+            CombineScreens, string.IsNullOrWhiteSpace(_title.Text) ? null : _title.Text.Trim(),
+            mask != 0 && _screenIds is not null ? _screens!.CheckedIndices.Cast<int>().Select(index => _screenIds[index]).ToArray() : null);
     }
 }

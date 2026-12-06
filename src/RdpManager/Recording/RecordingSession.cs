@@ -8,14 +8,20 @@ using RdpManager.RemoteDesktop;
 namespace RdpManager.Recording;
 
 internal sealed record RecordingOptions(string Directory, RecordingFormat Format, int Fps, bool Pointer,
-    string? Microphone = null, bool RemoteAudio = false, string? Ffmpeg = null, int ScreenMask = 0)
+    string? Microphone = null, bool RemoteAudio = false, string? Ffmpeg = null, int ScreenMask = 0,
+    bool CombineScreens = false, string? Title = null, Guid[]? ScreenIds = null)
 {
-    internal RecordingPreference ToPreference() => new(Directory, Format, Fps, Pointer, Microphone, RemoteAudio, ScreenMask);
+    internal RecordingPreference ToPreference() => new(Directory, Format, Fps, Pointer, Microphone, RemoteAudio, ScreenMask, CombineScreens, Title, ScreenIds);
+
+    internal int[] ResolveScreens(EmbeddedMonitorLayout layout) => CombineScreens
+        ? Enumerable.Range(0, layout.Monitors.Length).ToArray()
+        : ScreenIds is { } ids ? ids.Select(id => Array.IndexOf(layout.ScreenIds, id)).ToArray()
+        : RecordingPreference.SelectedScreens(ScreenMask, layout.Monitors.Length);
 }
 
 internal sealed record RecordingFile(int Screen, string Path, byte[]? PreviewPng);
 internal sealed record SavedRecording(int Part, TimeSpan Duration, RecordingFile[] Files, Rectangle WorkingArea,
-    long? Started = null, string? RecordingId = null);
+    long? Started = null, string? RecordingId = null, string? Title = null);
 
 internal sealed class RecordingSession
 {
@@ -30,10 +36,12 @@ internal sealed class RecordingSession
     private int _part;
     private readonly List<string> _failures = [];
     private readonly int[]? _screens;
+    private int[] _activeScreens = [];
     private readonly string? _filePrefix;
     private readonly FileStream? _reservation;
     private readonly long _started = DateTime.UtcNow.Ticks;
     internal bool IsPaused => _segment is null;
+    internal bool IsComposite => _options.CombineScreens;
     internal TimeSpan Elapsed => TimeSpan.FromTicks(_recordedTicks + (_segment?.Elapsed.Ticks ?? 0));
     internal string Directory { get; }
 
@@ -75,7 +83,7 @@ internal sealed class RecordingSession
             catch (IOException) when (File.Exists(marker)) { continue; }
             try
             {
-                if (!System.IO.Directory.EnumerateFiles(directory, $"{prefix}_画面*").Any())
+                if (!System.IO.Directory.EnumerateFiles(directory, $"{prefix}_*").Any())
                     return (prefix, reservation);
             }
             catch
@@ -103,11 +111,15 @@ internal sealed class RecordingSession
             if (!ReferenceEquals(view, _source))
             {
                 Pause();
-                int[] screens = _screens ?? Enumerable.Range(0, view.MonitorLayout.Monitors.Length).ToArray();
-                if (screens.Any(index => index >= view.MonitorLayout.Monitors.Length)) return;
-                _segment = new RecordingSegment(Directory, ++_part, _options,
-                    screens.Select(index => view.MonitorLayout.Monitors[index].Size).ToArray(), _completed,
-                    _filePrefix, screens, _filePrefix is null ? null : _started);
+                _activeScreens = _options.ScreenIds is not null || _options.CombineScreens
+                    ? _options.ResolveScreens(view.MonitorLayout)
+                    : _screens ?? _options.ResolveScreens(view.MonitorLayout);
+                if (_activeScreens.Length == 0 || _activeScreens.Any(index => (uint)index >= view.MonitorLayout.Monitors.Length))
+                    return;
+                Size[] sizes = _options.CombineScreens ? [CompositeCapture.Validate(view.MonitorLayout.Monitors, _options.Format)] :
+                    _activeScreens.Select(index => view.MonitorLayout.Monitors[index].Size).ToArray();
+                _segment = new RecordingSegment(Directory, ++_part, _options, sizes, _completed,
+                    _filePrefix, _activeScreens, _filePrefix is null ? null : _started);
                 _source = view;
                 if (_options.RemoteAudio)
                 {
@@ -116,7 +128,8 @@ internal sealed class RecordingSession
                 }
             }
             ReadVisibleArea();
-            _segment!.Sample(screen => view.CopyRecordingFrame(_screens?[screen] ?? screen, _options.Pointer));
+            _segment!.Sample(screen => _options.CombineScreens ? CompositeCapture.Snapshot(view, _options.Pointer) :
+                view.CopyRecordingFrame(_activeScreens[screen], _options.Pointer));
         }
         catch (Exception ex) when (RecordingSegment.Expected(ex))
         {
@@ -278,16 +291,29 @@ internal sealed class RecordingSegment
         return _completion;
     }
 
-    private int ScreenNumber(int index) => (_screens?[index] ?? index) + 1;
+    private int ScreenNumber(int index) => _options.CombineScreens ? 0 : (_screens?[index] ?? index) + 1;
+
+    private string ScreenLabel(int index, bool padded = false) => _options.CombineScreens ? "全画面" :
+        "画面" + (padded ? ScreenNumber(index).ToString("00") : ScreenNumber(index).ToString());
+
+    private string TitleSuffix()
+    {
+        if (string.IsNullOrWhiteSpace(_options.Title)) return "";
+        char[] invalid = Path.GetInvalidFileNameChars();
+        string title = new string(_options.Title.Select(character => invalid.Contains(character) ? '_' : character).ToArray())
+            .Trim().TrimEnd('.', ' ');
+        return title.Length == 0 ? "" : $"_{title}";
+    }
 
     private string[] WriteFiles()
     {
         var errors = new List<string>();
         var writers = new IRecordingWriter?[_sizes.Length];
         string segment = _part > 1 ? $"_区間{_part:00}" : "";
+        string title = TitleSuffix();
         var files = _sizes.Select((_, index) => Path.Combine(_directory, _filePrefix is null
-            ? $"画面{ScreenNumber(index):00}-区間{_part:000}.{Extension()}"
-            : $"{_filePrefix}_画面{ScreenNumber(index)}{segment}.{Extension()}")).ToArray();
+            ? $"{ScreenLabel(index, padded: true)}-区間{_part:000}{title}.{Extension()}"
+            : $"{_filePrefix}_{ScreenLabel(index)}{segment}{title}.{Extension()}")).ToArray();
         byte[][]? previous = null;
         byte[]?[] previews = new byte[]?[_sizes.Length];
         long previousIndex = 0;
@@ -365,6 +391,7 @@ internal sealed class RecordingSegment
                 catch (Exception ex) when (Expected(ex))
                 {
                     errors.Add($"{file}: 音声を追加できませんでした。{ex.Message}");
+                    if (_options.CombineScreens) continue;
                 }
             }
             try
@@ -379,11 +406,14 @@ internal sealed class RecordingSegment
                 errors.Add($"{file}: {ex.Message}");
             }
         }
-        DeleteTemporary(_microphone?.Path);
-        DeleteTemporary(_remoteAudioPath);
+        if (!_options.CombineScreens || errors.Count == 0)
+        {
+            DeleteTemporary(_microphone?.Path);
+            DeleteTemporary(_remoteAudioPath);
+        }
         if (_completed is not null && saved.Count > 0)
         {
-            try { _completed(new SavedRecording(_part, Elapsed, [.. saved], _workingArea, _started, _filePrefix)); }
+            try { _completed(new SavedRecording(_part, Elapsed, [.. saved], _workingArea, _started, _filePrefix, _options.Title)); }
             catch (Exception ex) when (Expected(ex)) { errors.Add($"録画履歴: {ex.Message}"); }
         }
         return errors.ToArray();
@@ -431,7 +461,7 @@ internal sealed class RecordingSegment
         }
     }
 
-    private static byte[] CreatePreview(Bitmap frame)
+    internal static byte[] CreatePreview(Bitmap frame)
     {
         float scale = Math.Min(176f / frame.Width, 112f / frame.Height);
         using var preview = new Bitmap(frame, new Size(Math.Max(1, (int)(frame.Width * scale)),
@@ -467,5 +497,5 @@ internal sealed class RecordingSegment
     }
 
     internal static bool Expected(Exception ex) => ex is IOException or
-        InvalidOperationException or ArgumentException or UnauthorizedAccessException or ExternalException;
+        InvalidDataException or InvalidOperationException or ArgumentException or UnauthorizedAccessException or ExternalException;
 }

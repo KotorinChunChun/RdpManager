@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using RdpManager.Core;
+using RdpManager.Recording;
 using RdpManager.RemoteDesktop;
 using RdpManager.Windows;
 
@@ -289,6 +290,19 @@ internal sealed partial class SessionWindow
                 {
                     results.Add($"PNGを保存できません。{ex.Message}");
                 }
+                if (path is not null)
+                {
+                    try
+                    {
+                        _captureHistory?.Add(ProfileId, [new CaptureHistoryEntry(path, DateTimeOffset.Now,
+                            Path.GetFileNameWithoutExtension(path), dual?.DisplayedScreenLabel ?? "画面 1",
+                            false, RecordingSegment.CreatePreview(image))]);
+                    }
+                    catch (Exception ex) when (RecordingSegment.Expected(ex))
+                    {
+                        results.Add($"撮影履歴に追加できません。{ex.Message}");
+                    }
+                }
                 ReportError("");
                 var snapshot = new Bitmap(image);
                 CaptureToast.Display(area, string.Join("\n", results),
@@ -312,39 +326,41 @@ internal sealed partial class SessionWindow
         }
     }
 
-    private void AddShortcut(string label, RemoteShortcut shortcut)
+    private void AddShortcut(string label, RemoteShortcut shortcut) =>
+        _keyMenu.Items.Add(label, null, (_, _) => SendShortcut(label, shortcut, null));
+
+    private void SendShortcut(string label, RemoteShortcut? shortcut, KeyboardScan[]? chord)
     {
-        _keyMenu.Items.Add(label, null, (_, _) =>
+        if (!HasConnection || !_keyButton.Enabled || _presentation.FindForm() is not Form host)
+            return;
+        RdpView? view = _view;
+        DualMonitorView? embedded = _dualView;
+        // ToolStrip restores focus when its popup closes. Give the RDP control focus afterwards.
+        host.BeginInvoke(() =>
         {
-            if (!HasConnection || !_keyButton.Enabled || _presentation.FindForm() is not Form host)
+            if (view != _view || embedded != _dualView || !HasConnection || !_keyButton.Enabled ||
+                NativeInput.GetForegroundWindow() != host.Handle)
                 return;
-            RdpView? view = _view;
-            DualMonitorView? embedded = _dualView;
-            // ToolStrip restores focus when its popup closes. Give the RDP control focus afterwards.
-            host.BeginInvoke(() =>
+            try
             {
-                if (view != _view || embedded != _dualView || !HasConnection || !_keyButton.Enabled ||
-                    NativeInput.GetForegroundWindow() != host.Handle)
-                    return;
-                try
+                if (embedded is not null)
                 {
-                    if (embedded is not null)
-                    {
-                        embedded.Focus();
-                        embedded.SendShortcut(shortcut);
-                    }
-                    else if (view is not null)
-                    {
-                        view.Focus();
-                        view.SendShortcut(shortcut, host.Handle);
-                    }
-                    ReportError("");
+                    embedded.Focus();
+                    if (shortcut is { } builtin) embedded.SendShortcut(builtin);
+                    else embedded.SendShortcut(chord!);
                 }
-                catch (Exception ex) when (Expected(ex))
+                else if (view is not null)
                 {
-                    ReportError($"キーを送信できません。{label}。{ex.Message}");
+                    view.Focus();
+                    if (shortcut is { } builtin) view.SendShortcut(builtin, host.Handle);
+                    else view.SendShortcut(chord!, host.Handle);
                 }
-            });
+                ReportError("");
+            }
+            catch (Exception ex) when (Expected(ex))
+            {
+                ReportError($"キーを送信できません。{label}。{ex.Message}");
+            }
         });
     }
 }

@@ -5,6 +5,15 @@ namespace RdpManager.Core;
 
 public enum ClipboardMode { Manual, AutomaticText, AutomaticAll, Off, ManualText }
 
+[Flags]
+public enum RemoteKeyModifiers { None = 0, Ctrl = 1, Alt = 2, Shift = 4, Win = 8 }
+
+public sealed record RemoteKeyFavorite(string Name, int Key, RemoteKeyModifiers Modifiers)
+{
+    internal bool IsValid => !string.IsNullOrWhiteSpace(Name) && Name.Length <= 60 && Key is >= 1 and <= 254 &&
+        (Modifiers & ~(RemoteKeyModifiers.Ctrl | RemoteKeyModifiers.Alt | RemoteKeyModifiers.Shift | RemoteKeyModifiers.Win)) == 0;
+}
+
 public sealed record GlobalPreferences(ClipboardMode Clipboard = ClipboardMode.AutomaticAll, bool FullScreenOnMaximize = true,
     bool AutoReconnect = true, bool ConfirmReconnect = true, SessionOptions? NewConnectionOptions = null,
     int? DesktopBackgroundRgb = null)
@@ -27,6 +36,9 @@ public sealed record GlobalPreferences(ClipboardMode Clipboard = ClipboardMode.A
 
     public bool ShowCatalogAccounts { get; init; }
     public bool ConfirmResolutionReconnect { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RemoteKeyFavorite[]? RemoteKeyFavorites { get; init; }
 
     public GroupConnectionDefaults? DefaultsFor(string group)
     {
@@ -101,6 +113,9 @@ public sealed class GlobalPreferenceStore(string path)
         settings is not null && settings.Clipboard is >= ClipboardMode.Manual and <= ClipboardMode.Off &&
         settings.NewConnectionOptions is not { IsValid: false } &&
         settings.DesktopBackgroundRgb is null or (>= 0 and <= 0xFFFFFF) &&
+        (settings.RemoteKeyFavorites is not { } favorites ||
+            favorites.All(favorite => favorite?.IsValid == true) &&
+            favorites.Select(favorite => favorite.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() == favorites.Length) &&
         (settings.GroupDefaults is not { } groups ||
             groups.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() == groups.Count &&
             groups.All(pair => pair.Key.Length > 0 && pair.Value?.IsValid == true))

@@ -14,6 +14,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly SettingsTemplateStore _templates;
     private readonly ScreenshotPreferences _screenshots;
     private readonly LastRecordingStore _lastRecordings;
+    private readonly CaptureHistoryStore _captureHistory;
     private readonly GlobalPreferenceStore _globalStore;
     private readonly ConnectionHistoryStore _history;
     private readonly SidebarWidthStore _sidebarWidthStore;
@@ -126,6 +127,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _sessionTabs.Visible = true;
         _templates = new SettingsTemplateStore(Path.Combine(store.DataDirectory, "templates.json"));
         _lastRecordings = new LastRecordingStore(Path.Combine(store.DataDirectory, "last-recordings"));
+        _captureHistory = new CaptureHistoryStore(Path.Combine(store.DataDirectory, "capture-history"));
         _screenshots = new ScreenshotPreferences(Path.Combine(store.DataDirectory, "screenshots.json"));
         _globalStore = new GlobalPreferenceStore(Path.Combine(store.DataDirectory, "application-settings.json"));
         _history = new ConnectionHistoryStore(Path.Combine(store.DataDirectory, "connection-history.json"));

@@ -189,6 +189,17 @@ internal readonly record struct KeyboardScan(Keys VirtualKey, int ScanCode);
 
 internal static class NativeInput
 {
+    internal static KeyboardScan ScanFor(Keys key)
+    {
+        uint mapped = MapVirtualKeyW((uint)key, 4);
+        if (mapped == 0 || (mapped & 0xff00) == 0xe100)
+            throw new InvalidDataException($"このキーは送信できません。{key}");
+        // The navigation keys use extended scans even when the active layout maps them to keypad scans.
+        bool extended = (mapped & 0xff00) == 0xe000 || key is Keys.PageUp or Keys.PageDown or Keys.Home or
+            Keys.End or Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Insert or Keys.Delete or Keys.Snapshot;
+        return new KeyboardScan(key, (int)(mapped & 0xff) | (extended ? 0x100 : 0));
+    }
+
     internal static bool IsFocusWithin(nint root, nint focus) => root != 0 && focus != 0 &&
         (root == focus || IsChild(root, focus));
 

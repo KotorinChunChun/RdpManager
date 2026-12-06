@@ -57,6 +57,27 @@ internal static class FfmpegRecording
             throw new IOException($"FFmpegが終了コード{process.ExitCode}を返しました。{error.GetAwaiter().GetResult().Trim()}");
     }
 
+    internal static async Task CheckCompositeEncoderAsync(string ffmpeg, Size frame)
+    {
+        try
+        {
+            using var process = Launch(ffmpeg, false, "-hide_banner", "-loglevel", "error", "-nostdin",
+                "-f", "lavfi", "-i", $"nullsrc=size={frame.Width}x{frame.Height}:rate=30,format=bgr0", "-frames:v", "1",
+                "-an", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-pix_fmt", PixelFormat(frame), "-f", "null", "-");
+            var error = process.StandardError.ReadToEndAsync();
+            await WaitAsync(process, TimeSpan.FromSeconds(12)).ConfigureAwait(false);
+            if (process.ExitCode != 0)
+                throw new IOException((await error).Trim());
+        }
+        catch (IOException ex)
+        {
+            throw new InvalidDataException($"全画面のMP4録画は {frame.Width} × {frame.Height} を要求しています。" +
+                $"エンコーダーがこの寸法で開始できません。画面別録画を選べます。\n{ex.Message}", ex);
+        }
+    }
+
+    internal static string PixelFormat(Size size) => (size.Width | size.Height) % 2 == 0 ? "yuv420p" : "yuv444p";
+
     internal static void Mux(string ffmpeg, string video, string? microphone, string? remotePcm, string output, double duration)
     {
         var arguments = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", video };
@@ -83,7 +104,7 @@ internal sealed class Mp4Writer : IRecordingWriter
 
     internal Mp4Writer(string ffmpeg, string path, Size size)
     {
-        string pixelFormat = (size.Width | size.Height) % 2 == 0 ? "yuv420p" : "yuv444p";
+        string pixelFormat = FfmpegRecording.PixelFormat(size);
         _process = FfmpegRecording.Launch(ffmpeg, true, "-hide_banner", "-loglevel", "error", "-n",
             "-f", "rawvideo", "-pixel_format", "bgr0", "-video_size", $"{size.Width}x{size.Height}", "-framerate", "30",
             "-i", "pipe:0", "-an", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-pix_fmt", pixelFormat,

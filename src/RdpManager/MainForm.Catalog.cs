@@ -59,6 +59,16 @@ internal sealed partial class MainForm
         });
     }
 
+    private void SaveRemoteKeyFavorites(RemoteKeyFavorite[] favorites)
+    {
+        if (_globalLoadFailure is not null)
+            throw new InvalidDataException(_globalLoadFailure);
+        var next = _global with { RemoteKeyFavorites = favorites };
+        _globalStore.Save(next);
+        _global = next;
+        _settingsWindow?.UpdateRemoteKeyFavorites(favorites);
+    }
+
     private void ApplyGlobalSettings(GlobalPreferences settings)
     {
         _global = settings;

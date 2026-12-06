@@ -121,6 +121,8 @@ internal static partial class Program
             new("recording", () => VerifyRecording(Catalog(), directory)),
             new("recording-selection", () => VerifyRecordingSelectionAndHistory(Catalog(), directory)),
             new("recording-independent-save", () => VerifyRecordingIndependentMp4(directory)),
+            new("capture-0152", () => VerifyCapture0152(directory), "Composite recording in all formats, layout limits and capture history"),
+            new("key-favorites-0152", () => VerifyKeyFavorites0152(directory), "Named key combinations persist and use the existing session menu"),
             new("recording-notification-placement", () => VerifyRecordingNotificationPlacement(Catalog(), directory)),
             new("capture-delivery", () => VerifyCaptureDelivery(Catalog(), directory)),
             new("capture-drag-explorer", () => VerifyNativeConsecutiveCaptureDrag(directory), Interactive: true),

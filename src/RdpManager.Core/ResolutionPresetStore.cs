@@ -119,6 +119,7 @@ public sealed class ResolutionPresetStore(string? path = null)
             [new(3440, 1440)] = "UWQHD",
             [new(5120, 2160)] = "5K2K",
             [new(7680, 4320)] = "8K UHD",
+            [new(8192, 4096)] = "アプリ内接続の上限候補",
             [new(8192, 8192)] = "RDP規格上限",
             [new(750, 1334)] = "iPhone SE3",
             [new(1080, 1920)] = "FHD",

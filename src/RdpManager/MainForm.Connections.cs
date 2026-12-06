@@ -259,7 +259,7 @@ internal sealed partial class MainForm
             () => _global, SetClipboardTarget, current => _clipboardTarget == current,
             (action, detail) => RecordHistory(profile.Id, action, detail), ChooseDetachedClose,
             (session, point) => SeparateSession(session, point), SaveClipboardOverride, SavePinColor,
-            _lastRecordings, this, SwitchToStandardFullScreenAsync) { PrefersTab = true };
+            _lastRecordings, this, SwitchToStandardFullScreenAsync, _captureHistory, SaveRemoteKeyFavorites) { PrefersTab = true };
         if (options is null && effective.AutomaticResolution)
             window.SetAutomaticResolution(true);
         WatchConnectionMenu(window.DockGrip, window, menu =>

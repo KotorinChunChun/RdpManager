@@ -113,6 +113,9 @@ internal sealed class GlobalSettingsEditor : EditorForm
     private readonly TextBox? _loadFailure;
     internal GlobalPreferences Settings { get; private set; }
 
+    internal void UpdateRemoteKeyFavorites(RemoteKeyFavorite[] favorites) =>
+        Settings = Settings with { RemoteKeyFavorites = favorites };
+
     internal GlobalSettingsEditor(GlobalPreferenceStore store, GlobalPreferences settings, string? loadFailure = null,
         ResolutionPresetStore? resolutions = null, Action? resolutionsSaved = null,
         Action<GlobalSettingsEditor>? showBackup = null)
@@ -220,6 +223,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
             LegacyNestedGroups = Settings.LegacyNestedGroups,
             ShowCatalogAccounts = _showAccounts.Checked,
             ConfirmResolutionReconnect = _confirmResolutionReconnect.Checked,
+            RemoteKeyFavorites = Settings.RemoteKeyFavorites,
             FullScreenSourceName = _useMachineName ? null : _sourceName.Text.Trim()
         };
         _store.Save(settings);

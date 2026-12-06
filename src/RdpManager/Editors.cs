@@ -290,16 +290,16 @@ internal sealed class ProfileEditor : EditorForm
             }
             if (IsDisposed) return;
             autoRecording.Enabled = true;
-            Rectangle[]? monitors = null;
+            EmbeddedMonitorLayout? layout = null;
             try
             {
                 if (Result.Monitors.Mode == MonitorMode.EmbeddedDual)
-                    monitors = EmbeddedMonitorLayout.FromSession(Result.Monitors, new(Result.Options.Width, Result.Options.Height),
-                        null, DesktopMonitorMap.Read()).Monitors;
+                    layout = EmbeddedMonitorLayout.FromSession(Result.Monitors, new(Result.Options.Width, Result.Options.Height),
+                        null, DesktopMonitorMap.Read());
             }
             catch (InvalidDataException ex) { ShowError(ex.Message); return; }
             using var editor = new RecordingEditor(_name.Text, true, ffmpeg, encoderIssue, microphones, microphoneIssue,
-                configureAuto: true, saved: Result.AutoRecording, monitors: monitors);
+                configureAuto: true, saved: Result.AutoRecording, monitors: layout?.Monitors, screenIds: layout?.ScreenIds);
             if (await SettingsWindow.ShowAsync(this, editor) != DialogResult.OK || IsDisposed) return;
             Result = Result with { AutoRecording = editor.AutoEnabled ? editor.Result?.ToPreference() : null };
             autoRecording.Text = Result.AutoRecording is null ? "無効" : "有効";

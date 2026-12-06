@@ -149,12 +149,14 @@ internal sealed partial class SessionWindow : Form
         Action<SessionWindow>? closeDetached = null, Action<SessionWindow, Point>? detachAt = null,
         Func<Guid, bool, bool>? saveClipboardOverride = null, Func<Guid, int?, bool>? savePinColor = null,
         LastRecordingStore? lastRecordings = null, Control? noticeHost = null,
-        Func<SessionWindow, MonitorSelection, Task>? switchToStandard = null)
+        Func<SessionWindow, MonitorSelection, Task>? switchToStandard = null, CaptureHistoryStore? captureHistory = null,
+        Action<RemoteKeyFavorite[]>? saveRemoteKeyFavorites = null)
     {
         _profile = profile;
         _fullScreenPinColor = profile.FullScreenPinRgb;
         _saveFullScreenPinColor = savePinColor;
         _lastRecordings = lastRecordings;
+        _captureHistory = captureHistory;
         _noticeHost = noticeHost;
         _passwords = new RdpPasswordStore(isTest);
         _request = new SettingsRequest(initial, saveDefault);
@@ -230,6 +232,7 @@ internal sealed partial class SessionWindow : Form
         _keyMenu.Items.Add(new ToolStripSeparator());
         AddShortcut("接続先のアクティブウィンドウをコピー（Alt+PrintScreen）", RemoteShortcut.CopyActiveWindow);
         AddShortcut("接続先で範囲を切り取る（Win+Shift+S）", RemoteShortcut.SnipRegion);
+        ConfigureRemoteKeyFavorites(saveRemoteKeyFavorites);
         _dualLayoutButton = new ToolbarButton("リモート画面を切り替える", ToolbarIcon.Thumbnails, _hint,
             (sender, _) => ShowMonitorSwitch((ToolbarButton)sender!), opensMenu: true);
         new RemoteClickMenuDismissal(_dualLayoutMenu, _surface);

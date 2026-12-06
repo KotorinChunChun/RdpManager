@@ -291,6 +291,15 @@ internal sealed partial class MainForm
             menu.Items.Add("接続診断", null, (_, _) => Diagnose(profile));
         }
         SeparateMenuItems(menu);
+        menu.Items.Add("撮影履歴", null, async (_, _) =>
+        {
+            try
+            {
+                using var dialog = new CaptureHistoryDialog(profile.Name, _captureHistory.Load(profile.Id));
+                await SettingsWindow.ShowAsync(this, dialog);
+            }
+            catch (Exception ex) when (Recording.RecordingSegment.Expected(ex)) { ShowFailure(ex.Message); }
+        });
         menu.Items.Add(SessionWindow.OpenLastRecordingLabel, null, (_, _) =>
         {
             try { Windows.ExplorerSelection.OpenRecordingFolder(_lastRecordings, profile.Id); }

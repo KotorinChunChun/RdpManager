@@ -85,7 +85,11 @@ public sealed class RdpView : AxHost
         client.AdvancedSettings9.SmartSizing = scaleToFit;
     }
 
-    internal void SendShortcut(RemoteShortcut shortcut, nint host)
+    internal void SendShortcut(RemoteShortcut shortcut, nint host) => SendShortcut(host, shortcut, null);
+
+    internal void SendShortcut(KeyboardScan[] chord, nint host) => SendShortcut(host, null, chord);
+
+    private void SendShortcut(nint host, RemoteShortcut? shortcut, KeyboardScan[]? chord)
     {
         if (!IsConnected)
             throw new InvalidOperationException("RDP接続が切断されています。");
@@ -111,7 +115,7 @@ public sealed class RdpView : AxHost
             return;
         }
 
-        NativeInput.PostChord(focus, ShortcutChord(shortcut));
+        NativeInput.PostChord(focus, chord ?? ShortcutChord(shortcut!.Value));
     }
 
     internal static KeyboardScan[] ShortcutChord(RemoteShortcut shortcut) => shortcut switch

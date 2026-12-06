@@ -96,6 +96,10 @@ internal sealed class DualMonitorView : Control
         ArrangeViewports();
     }
 
+    internal string DisplayedScreenLabel => "画面 " +
+        (_selectedScreens is null ? string.Join("・", Enumerable.Range(1, _monitors.Monitors.Length)) :
+            string.Join("・", _selectedScreens.Select(index => index + 1)));
+
     internal Bitmap CopyDisplayedFrame() => CopyShareFrame(Source, SelectedSources);
 
     internal Bitmap CopyShareFrame(Rectangle source, IReadOnlyList<Rectangle> monitors)
@@ -116,9 +120,10 @@ internal sealed class DualMonitorView : Control
 
     internal void SendSharedInput(char action, int x, int y, int button, bool down) => Send(action, x, y, button, down);
 
-    internal void SendShortcut(RemoteShortcut shortcut)
+    internal void SendShortcut(RemoteShortcut shortcut) => SendShortcut(RdpView.ShortcutChord(shortcut));
+
+    internal void SendShortcut(KeyboardScan[] chord)
     {
-        var chord = RdpView.ShortcutChord(shortcut);
         foreach (var key in chord)
             Send('K', RdpScanCode(key.ScanCode), down: true);
         for (int index = chord.Length - 1; index >= 0; index--)

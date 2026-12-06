@@ -1,5 +1,6 @@
 using RdpManager.Core;
 using RdpManager.Recording;
+using RdpManager.RemoteDesktop;
 using RdpManager.Windows;
 
 namespace RdpManager;
@@ -11,6 +12,7 @@ internal sealed partial class SessionWindow
     private readonly ToolbarButton _recordMenuButton;
     private readonly ContextMenuStrip _recordMenu = new() { Font = Ui.Body };
     private readonly LastRecordingStore? _lastRecordings;
+    private readonly CaptureHistoryStore? _captureHistory;
     private readonly Control? _noticeHost;
     private bool _autoRecordingEvaluated;
     private bool _recordingStoppedManually;
@@ -21,7 +23,7 @@ internal sealed partial class SessionWindow
     private void ShowRecordingMenu(Control anchor)
     {
         while (_recordMenu.Items.Count > 0) _recordMenu.Items[0].Dispose();
-        _recordMenu.Items.Add("録画設定から開始…", null, async (_, _) => await OpenRecordingEditorAsync())
+        _recordMenu.Items.Add("録画設定から開始…", null, async (_, _) => await OpenRecordingEditorAsync(anchor))
             .Enabled = HasConnection && _dualView is not null && _recording is null && _recordingSave is null && !_openingRecording;
         _recordMenu.Items.Add(new ToolStripSeparator());
         _recordMenu.Items.Add(OpenLastRecordingLabel, null, (_, _) =>
@@ -63,9 +65,11 @@ internal sealed partial class SessionWindow
                 if (_dualView == view && !view.CanRecordRemoteAudio)
                     throw new InvalidOperationException("このRDP接続で録画用の再生音チャンネルを確認できません。");
             }
+            var request = new RecordingOptions(options.Directory, options.Format, options.Fps, options.Pointer,
+                options.Microphone, options.RemoteAudio, ffmpeg, options.ScreenMask, options.CombineScreens, options.Title, options.ScreenIds);
+            await CheckCompositeAsync(request, view);
             if (!_closing && !IsDisposed && HasConnection && _dualView == view && !_recordingStoppedManually)
-                StartRecording(new RecordingOptions(options.Directory, options.Format, options.Fps, options.Pointer,
-                    options.Microphone, options.RemoteAudio, ffmpeg, options.ScreenMask));
+                StartRecording(request);
         }
         catch (Exception ex) when (RecordingSegment.Expected(ex))
         {
@@ -104,6 +108,9 @@ internal sealed partial class SessionWindow
         {
             _lastRecordings?.Save(ProfileId, recording.Part, recording.Files.Select(file => file.Path).ToArray(),
                 recording.Started, recording.RecordingId);
+            _captureHistory?.Add(ProfileId, recording.Files.Select(file => new CaptureHistoryEntry(file.Path,
+                DateTimeOffset.Now, string.IsNullOrWhiteSpace(recording.Title) ? Path.GetFileNameWithoutExtension(file.Path) : recording.Title,
+                file.Screen == 0 ? "全画面" : $"画面 {file.Screen}", true, file.PreviewPng)).ToArray());
         }
         finally
         {
@@ -128,7 +135,7 @@ internal sealed partial class SessionWindow
                 using var image = new Bitmap(stream);
                 preview = new Bitmap(image);
             }
-            return new CaptureToastItem($"画面 {file.Screen}", preview, file.Path);
+            return new CaptureToastItem(file.Screen == 0 ? "全画面" : $"画面 {file.Screen}", preview, file.Path);
         }).ToArray();
         CaptureToast.Display(recording.WorkingArea,
             $"「{ProfileName}」の録画を保存しました（区間 {recording.Part}・{recording.Duration:hh\\:mm\\:ss}）\n{Path.GetDirectoryName(recording.Files[0].Path)}",
@@ -136,6 +143,7 @@ internal sealed partial class SessionWindow
     }
     private RecordingSession? _recording;
     private Task<string[]>? _recordingSave;
+    private bool _savingComposite;
     private bool _openingRecording;
 
     private async Task ToggleRecordingAsync(Control anchor)
@@ -172,12 +180,14 @@ internal sealed partial class SessionWindow
             }
             if (_closing || !HasConnection || _dualView != view || IsDisposed) return;
             using var editor = new RecordingEditor(ProfileName, view.CanRecordRemoteAudio, ffmpeg, encoderIssue, microphones, microphoneIssue,
-                saved: _manualRecordingOptions, monitors: view.MonitorLayout.Monitors);
+                saved: _manualRecordingOptions, monitors: view.MonitorLayout.Monitors, screenIds: view.MonitorLayout.ScreenIds);
             if (await SettingsWindow.ShowAsync(_presentation.FindForm() ?? this, editor, anchor) != DialogResult.OK || editor.Result is not { } options ||
                 _closing || !HasConnection || _dualView != view)
                 return;
             _manualRecordingOptions = options.ToPreference();
-            StartRecording(options);
+            await CheckCompositeAsync(options, view);
+            if (!_closing && !IsDisposed && HasConnection && _dualView == view)
+                StartRecording(options);
         }
         catch (Exception ex) when (RecordingSegment.Expected(ex)) { ReportError(ex.Message); }
         finally
@@ -187,16 +197,30 @@ internal sealed partial class SessionWindow
         }
     }
 
+    private static async Task CheckCompositeAsync(RecordingOptions options, DualMonitorView view)
+    {
+        if (!options.CombineScreens) return;
+        Size frame = CompositeCapture.Validate(view.MonitorLayout.Monitors, options.Format);
+        if (options.Format == RecordingFormat.Mp4)
+            await FfmpegRecording.CheckCompositeEncoderAsync(options.Ffmpeg ?? FfmpegRecording.Find(), frame);
+    }
+
     internal string StartRecording(RecordingOptions options)
     {
         if (_recording is not null || !HasConnection || _dualView is not { HasRecordingFrame: true } view)
             throw new InvalidOperationException("この接続から録画を開始できません。");
-        var screens = RecordingPreference.SelectedScreens(options.ScreenMask, view.MonitorLayout.Monitors.Length);
-        if (screens.Length == 0 || (options.ScreenMask >> view.MonitorLayout.Monitors.Length) != 0)
+        options.ToPreference().Validate();
+        if (options.CombineScreens)
+            _ = CompositeCapture.Validate(view.MonitorLayout.Monitors, options.Format);
+        var screens = options.ResolveScreens(view.MonitorLayout);
+        if (screens.Length == 0 || screens.Any(index => index < 0) ||
+            (!options.CombineScreens && options.ScreenIds is null && (options.ScreenMask >> view.MonitorLayout.Monitors.Length) != 0))
             throw new InvalidOperationException("指定された録画対象の画面が見つかりません。");
+        if (!options.CombineScreens && options.ScreenMask != 0 && options.ScreenIds is null)
+            options = options with { ScreenIds = screens.Select(index => view.MonitorLayout.ScreenIds[index]).ToArray() };
         var recording = new RecordingSession(options, RecordingCompleted,
             () => _presentation.Visible && _presentation.FindForm() is { WindowState: not FormWindowState.Minimized }
-                ? CaptureWorkingArea() : Rectangle.Empty, CaptureWorkingArea(), _profile, screens);
+                ? CaptureWorkingArea() : Rectangle.Empty, CaptureWorkingArea(), _profile);
         _recording = recording;
         _recordingTimer.Start();
         CaptureRecordingTick();
@@ -224,6 +248,7 @@ internal sealed partial class SessionWindow
         _recordingTimer.Stop();
         if (_recording is not { } recording) return _recordingSave;
         _recording = null;
+        _savingComposite = recording.IsComposite;
         _recordingSave = recording.FinishAsync();
         return _recordingSave;
     }
@@ -276,7 +301,7 @@ internal sealed partial class SessionWindow
         string clock = !recording ? "" : time.TotalHours >= 1
             ? $"{(int)time.TotalHours}:{time.Minutes:00}:{time.Seconds:00}" : $"{time.Minutes:00}:{time.Seconds:00}";
         string label = recording ? $"{(_recording!.IsPaused ? "録画再開待ち" : "録画を停止")} {clock}" :
-            _recordingSave is null ? "録画" : "録画を保存中";
+            _recordingSave is null ? "録画" : _savingComposite ? "合成録画を保存中" : "録画を保存中";
         foreach (var button in _monitorBars.Values.Select(bar => bar.Record).Prepend(_recordButton))
         {
             button.SetCommand(label, recording ? ToolbarIcon.None : ToolbarIcon.Record, _hint);
