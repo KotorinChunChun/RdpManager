@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using RdpManager.RemoteDesktop;
 
 namespace RdpManager.Windows;
 
@@ -8,6 +9,7 @@ internal sealed class FocusReleaseShortcut(Func<SessionWindow?> remoteWithFocus,
     private const int LowLevelKeyboardHook = 13;
     private readonly AltCtrlGesture _gesture = new();
     private readonly HashSet<Keys> _otherKeysDown = [];
+    private readonly Dictionary<int, DualMonitorView> _forwardedKeys = [];
     private SessionWindow? _session;
     private NativeInput.HookProcedure? _callback;
     private nint _hook;
@@ -16,7 +18,7 @@ internal sealed class FocusReleaseShortcut(Func<SessionWindow?> remoteWithFocus,
     internal void Refresh()
     {
         // Install after the RDP control so we can observe modifier releases even when its keyboard hook handles them.
-        Dispose();
+        Uninstall();
         _callback = ObserveKey;
         _hook = NativeInput.SetWindowsHookEx(LowLevelKeyboardHook, _callback, NativeInput.GetModuleHandle(null), 0);
     }
@@ -43,7 +45,9 @@ internal sealed class FocusReleaseShortcut(Func<SessionWindow?> remoteWithFocus,
                 else
                     _otherKeysDown.Add(key);
             }
-            bool releaseFocus = session is not null && _gesture.Observe(key, released, _otherKeysDown.Count != 0);
+            bool releaseFocus = session is not null && _gesture.Observe(key, released, _otherKeysDown.Count != 0) &&
+                session.ReleaseFocusWithAltCtrl;
+            var redirect = session?.KeyboardRedirectView;
             if (key == Keys.F10)
             {
                 if (_fullScreenKeyDown)
@@ -51,7 +55,9 @@ internal sealed class FocusReleaseShortcut(Func<SessionWindow?> remoteWithFocus,
                     _fullScreenKeyDown = !released;
                     return 1;
                 }
-                if (!released && NativeInput.IsControlAltPressed() && !dispatch.IsDisposed &&
+                bool controlsHeld = redirect is null ? NativeInput.IsControlAltPressed() :
+                    _gesture.ControlAltHeld && !_otherKeysDown.Overlaps([Keys.LShiftKey, Keys.RShiftKey, Keys.LWin, Keys.RWin]);
+                if (!released && controlsHeld && !dispatch.IsDisposed &&
                     foregroundFullScreen() is { } window)
                 {
                     _fullScreenKeyDown = true;
@@ -63,6 +69,9 @@ internal sealed class FocusReleaseShortcut(Func<SessionWindow?> remoteWithFocus,
                     return 1;
                 }
             }
+            int scan = NativeInput.KeyboardHookScan(key, Marshal.ReadInt32(data, 4), Marshal.ReadInt32(data, 8));
+            bool redirected = scan != 0 && RouteKey(redirect, key, scan, released);
+
             if (releaseFocus && session is not null && !dispatch.IsDisposed)
             {
                 dispatch.BeginInvoke(() =>
@@ -71,19 +80,45 @@ internal sealed class FocusReleaseShortcut(Func<SessionWindow?> remoteWithFocus,
                         session.FocusLocally();
                 });
             }
+            if (redirected)
+                return 1;
         }
         return NativeInput.CallNextHookEx(0, code, message, data);
     }
 
-    public void Dispose()
+    private bool RouteKey(DualMonitorView? view, Keys key, int scan, bool released)
+    {
+        if (_forwardedKeys.TryGetValue(scan, out var owner))
+        {
+            if (released)
+                _forwardedKeys.Remove(scan);
+            if (released || view == owner)
+                owner.QueueKeyboardInput(scan, released);
+            return true;
+        }
+        // During the hook callback the asynchronous state still describes the previous event.
+        // Leave any key that was already held on the local PC with its original input target.
+        if (released || view is null || NativeInput.KeyWasAlreadyDown(key) || !view.QueueKeyboardInput(scan, released: false))
+            return false;
+        _forwardedKeys.Add(scan, view);
+        return true;
+    }
+
+    private void Uninstall()
     {
         if (_hook != 0)
             NativeInput.UnhookWindowsHookEx(_hook);
         _hook = 0;
+    }
+
+    public void Dispose()
+    {
+        Uninstall();
         _session = null;
         _fullScreenKeyDown = false;
         _gesture.Reset();
         _otherKeysDown.Clear();
+        _forwardedKeys.Clear();
     }
 }
 
@@ -95,6 +130,8 @@ internal sealed class AltCtrlGesture
     private int _participating;
     private bool _paired;
     private bool _usedWithOtherKey;
+
+    internal bool ControlAltHeld => (_held & Control) != 0 && (_held & Alt) != 0;
 
     internal static bool IsModifier(Keys key) => key is >= Keys.LControlKey and <= Keys.RMenu;
 
@@ -194,6 +231,17 @@ internal static class NativeInput
 
     internal static bool IsControlAltPressed() =>
         GetAsyncKeyState((int)Keys.ControlKey) < 0 && GetAsyncKeyState((int)Keys.Menu) < 0 && !HasOtherModifier();
+
+    internal static bool KeyWasAlreadyDown(Keys key) => GetAsyncKeyState((int)key) < 0;
+
+    internal static int KeyboardHookScan(Keys key, int scan, int flags) => key switch
+    {
+        // With Alt held, Windows may report the same key as the legacy SysRq scan.
+        Keys.Snapshot => 0xe037,
+        Keys.Packet or Keys.ProcessKey or Keys.Pause => 0,
+        _ when scan is > 0 and <= 0xff => (flags & 1) == 0 ? scan : 0xe000 | scan,
+        _ => 0
+    };
 
     internal static void PostChord(nint focusedWindow, ReadOnlySpan<KeyboardScan> chord)
     {

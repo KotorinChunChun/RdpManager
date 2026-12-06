@@ -41,6 +41,7 @@ internal static partial class Program
         [
             new("compression-layout", VerifyCompressionSettingsLayout),
             new("catalog-layout", () => VerifyLayout(Catalog()), "Main catalog docking"),
+            new("sidebar-width", () => VerifySidebarWidth(directory), "Sidebar drag survives view switches and reopening with local DPI-aware storage"),
             new("session-layout", VerifySessionLayout, "Session desktop layout, proportional fit and original-size mode without connecting"),
             new("session-toolbar", VerifySessionToolbarOverflow, "Single-row toolbar overflows into a menu and keeps resolution changes in its viewport"),
             new("rdp-reachability", VerifyRdpReachability, "RDP reachability tracks each TCP port and connected borders take priority"),

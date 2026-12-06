@@ -16,6 +16,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly LastRecordingStore _lastRecordings;
     private readonly GlobalPreferenceStore _globalStore;
     private readonly ConnectionHistoryStore _history;
+    private readonly SidebarWidthStore _sidebarWidthStore;
+    private int _sidebarWidth;
     private GlobalPreferences _global = new();
     private string? _globalLoadFailure;
     private string? _failureDetails;
@@ -65,7 +67,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly TabControl _sessionTabs = new() { Dock = DockStyle.Fill, AccessibleName = "接続タブ", Visible = false };
     private readonly SessionPanes _mainPanes;
     private readonly Panel _actionRow = new() { Height = 49, Dock = DockStyle.Fill, Margin = new Padding(10, 0, 10, 0) };
-    private readonly SplitContainer _root = new() { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1,
+    private readonly SidebarSplitContainer _root = new() { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1,
         SplitterWidth = 6, BackColor = Ui.Line, AccessibleName = "左ペインの幅" };
     private readonly TableLayoutPanel _rail = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize,
         SizeType.Percent, SizeType.AutoSize, SizeType.AutoSize);
@@ -115,7 +117,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _store = store;
         _profileClipboard = profileClipboard ?? (() => Clipboard.GetText(TextDataFormat.UnicodeText),
             text => Clipboard.SetText(text, TextDataFormat.UnicodeText));
-        _focusRelease = new FocusReleaseShortcut(FocusedSessionForRelease, this, ForegroundFullScreenWindow, LeaveFullScreen);
+        _focusRelease = new FocusReleaseShortcut(FocusedManagedSession, this, ForegroundFullScreenWindow, LeaveFullScreen);
         _board = new TileBoard(GetConnectionBorder);
         _isTest = isTest;
         _passwords = new RdpPasswordStore(isTest);
@@ -127,6 +129,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _screenshots = new ScreenshotPreferences(Path.Combine(store.DataDirectory, "screenshots.json"));
         _globalStore = new GlobalPreferenceStore(Path.Combine(store.DataDirectory, "application-settings.json"));
         _history = new ConnectionHistoryStore(Path.Combine(store.DataDirectory, "connection-history.json"));
+        _sidebarWidthStore = new SidebarWidthStore(store.DataDirectory);
+        _sidebarWidth = _sidebarWidthStore.Load();
         try { _global = _globalStore.Load(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -173,7 +177,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _root.Size = ClientSize;
         _root.Panel1MinSize = 88;
         _root.Panel2MinSize = 420;
-        _root.SplitterDistance = 190;
+        _root.SplitterDistance = SidebarWidthStore.DefaultWidth;
         _root.Panel2.BackColor = Ui.Canvas;
 
         _rail.Padding = new Padding(3, 5, 3, 3);
@@ -233,6 +237,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
         workspace.Controls.Add(_failureBar, 0, 4);
         _root.Panel2.Controls.Add(workspace);
         Controls.Add(_root);
+        ApplySidebarWidth();
+        _root.SizeChanged += (_, _) => ApplySidebarWidth();
+        _root.DpiChangedAfterParent += (_, _) => ApplySidebarWidth();
+        _root.DragCompleted += SaveSidebarWidth;
         foreach (Control surface in new Control[] { this, _rail, views, _actionRow, _catalogActions, dataActions, _content,
             _catalog, _board, _groups, _mainPanes, _sessionTabs })
             _tabDrag.WatchTarget(surface, DropSessionTab);
@@ -624,13 +632,13 @@ internal sealed partial class MainForm : Form, IMessageFilter
             group.LeaveFullScreen();
     }
 
-    private SessionWindow? FocusedSessionForRelease()
+    private SessionWindow? FocusedManagedSession()
     {
         if (Control.FromHandle(NativeInput.GetForegroundWindow()) is not (MainForm or SessionWindow or SessionGroupWindow))
             return null;
         nint focus = NativeInput.FocusedWindow;
         return _active.Values.FirstOrDefault(session =>
-            session.HasConnection && session.ReleaseFocusWithAltCtrl && session.HasRemoteFocus(focus));
+            session.HasConnection && session.HasRemoteFocus(focus));
     }
 
     public bool PreFilterMessage(ref Message message)

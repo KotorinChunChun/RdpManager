@@ -199,6 +199,10 @@ internal static class Program
         };
         foreach (var (shortcut, presses) in cases)
             Check(RdpView.ShortcutChord(shortcut).SequenceEqual(presses), $"Incorrect key sequence for {shortcut}.");
+        Check(NativeInput.KeyboardHookScan(Keys.LWin, 0x5b, 1) == 0xe05b, "The Windows key lost its extended flag.");
+        Check(NativeInput.KeyboardHookScan(Keys.Snapshot, 0x54, 0x20) == 0xe037, "Alt+PrintScreen was treated as a legacy key.");
+        Check(NativeInput.KeyboardHookScan(Keys.LShiftKey, 0x2a, 0) == 0x2a &&
+            NativeInput.KeyboardHookScan(Keys.Packet, 0x3042, 0) == 0, "Keyboard scan conversion changed the fallback rules.");
         Check(!view.IsConnected, "The offline input check must not initiate a session.");
     }
 

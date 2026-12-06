@@ -475,6 +475,29 @@ internal sealed class DualMonitorView : Control
         Send(kind, x, y, button, down);
     }
 
+    private readonly Queue<(int Scan, bool Released)> _keyboardInput = new();
+    private bool _keyboardDispatchPending;
+
+    internal bool QueueKeyboardInput(int scan, bool released)
+    {
+        if (!_hasFrame || _closing || _process is null || !IsHandleCreated || !Focused)
+            return false;
+        _keyboardInput.Enqueue((scan, released));
+        if (!_keyboardDispatchPending)
+        {
+            _keyboardDispatchPending = true;
+            BeginInvoke(SendQueuedKeyboardInput);
+        }
+        return true;
+    }
+
+    private void SendQueuedKeyboardInput()
+    {
+        _keyboardDispatchPending = false;
+        while (_keyboardInput.TryDequeue(out var key))
+            Send('K', key.Scan, down: !key.Released);
+    }
+
     protected override bool IsInputKey(Keys keyData) => true;
 
     protected override void WndProc(ref Message message)
@@ -494,6 +517,7 @@ internal sealed class DualMonitorView : Control
 
     protected override void OnLostFocus(EventArgs e)
     {
+        _keyboardInput.Clear();
         Send('R');
         base.OnLostFocus(e);
     }

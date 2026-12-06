@@ -131,6 +131,7 @@ internal sealed partial class SessionWindow : Form
     internal bool PrefersTab { get; set; }
     internal bool PresentationFocused => _presentation.ContainsFocus;
     internal bool ReleaseFocusWithAltCtrl => CurrentOptions.ReleaseFocusWithAltCtrl;
+    internal DualMonitorView? KeyboardRedirectView => HasConnection && CurrentOptions.ShortcutsToRemote ? _dualView : null;
     internal bool CanUseLiveThumbnail => Visible && _presentation.Parent == this;
     internal bool IsFullScreen => _fullScreen;
     internal bool IsInMainWindow => _tabHost?.FindForm() is MainForm;
