@@ -130,7 +130,10 @@ internal sealed class CaptureToast : Form
         {
             var openFolder = new ToolbarButton("保存フォルダを開く", ToolbarIcon.Folder, _hint,
                 (_, _) => OpenSavedPath(folder, title))
-                { Size = new Size(28, 26), Margin = Padding.Empty };
+                { Size = new Size(30, 28), Margin = new Padding(3, 0, 2, 0), BackColor = BackColor, ForeColor = ForeColor };
+            openFolder.FlatAppearance.BorderSize = 0;
+            openFolder.FlatAppearance.MouseOverBackColor = ControlPaint.Light(BackColor, 0.25f);
+            openFolder.FlatAppearance.MouseDownBackColor = ControlPaint.Light(BackColor, 0.35f);
             heading.Controls.Add(openFolder, 1, 0);
         }
         heading.Controls.Add(close, 2, 0);

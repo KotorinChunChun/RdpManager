@@ -86,7 +86,7 @@ internal sealed partial class SessionWindow
             (sender, _) => ShowMonitorResolutionMenu(((ToolbarButton)sender!).CommandAnchor, fields), opensMenu: true);
         var capture = new ToolbarButton("スクリーンショット", ToolbarIcon.Camera, _hint,
             async (sender, _) => await SaveScreenshotAsync(((ToolbarButton)sender!).CommandAnchor));
-        var record = new ToolbarButton("録画", ToolbarIcon.Record, _hint, async (_, _) => await ToggleRecordingAsync());
+        var record = new ToolbarButton("録画", ToolbarIcon.Record, _hint, async (source, _) => await ToggleRecordingAsync(((ToolbarButton)source!).CommandAnchor));
         var exit = new ToolbarButton("全画面解除", ToolbarIcon.Restore, _hint, (_, _) => ToggleFullScreen());
         Control[] inputs = fields.Select(field => (Control)field.Input).ToArray();
         var toolbar = new SessionToolRow(fields, [capture, record], [switchScreen, configuration, .. inputs, picker, exit],

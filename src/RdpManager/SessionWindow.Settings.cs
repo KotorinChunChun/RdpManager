@@ -25,7 +25,7 @@ internal sealed partial class SessionWindow
         var currentDisplay = new SessionDisplaySettings(_scaleToFit, _scaleUp, options.ShortcutsToRemote, options.ReleaseFocusWithAltCtrl);
         using var editor = new SessionOptionsEditor($"{_profile.Name}　{_profile.Host}　{_profile.UserName}", options,
             loadRemoteOutput, currentDisplay, _screenshots, _resolution.Presets, UsesDualMonitor);
-        if (await SettingsWindow.ShowAsync(_presentation.FindForm() ?? this, editor) != DialogResult.OK || _closing || IsDisposed)
+        if (await SettingsWindow.ShowAsync(_presentation.FindForm() ?? this, editor, (_settings as ToolbarButton)?.CommandAnchor ?? _settings) != DialogResult.OK || _closing || IsDisposed)
             return;
         if (CurrentOptions != options)
         {
@@ -46,7 +46,8 @@ internal sealed partial class SessionWindow
     {
         if (!_settings.Enabled)
             return;
-        var change = _request with { Options = options, SaveDefault = save, MatchWindow = false };
+        var change = _request with { Options = options, SaveDefault = save, MatchWindow = false,
+            ResolutionOnly = IsResolutionOnlyChange(CurrentOptions, options) };
         try
         {
             RdpView.ValidateAudioDevices(options);
@@ -223,7 +224,7 @@ internal sealed partial class SessionWindow
             SetAutomaticResolution(false);
         if (request.FullScreenDestinations is { } destinations)
             SetFullScreenDestinations(destinations);
-        _request = request with { SaveDefault = false, MatchWindow = false, FullScreenDestinations = null, MonitorChange = null };
+        _request = request with { SaveDefault = false, MatchWindow = false, FullScreenDestinations = null, MonitorChange = null, ResolutionOnly = false };
         SetDisplayScaling(request.Options.ShrinkToFit, request.Options.EnlargeToFit);
         SetStatus("接続中");
         SaveIfRequested(request);
@@ -234,6 +235,10 @@ internal sealed partial class SessionWindow
         if (request.SaveDefault && !_saveDefaults(_profile.Id, request.Options))
             ReportError("設定を次回の既定値として保存できませんでした。");
     }
+
+    internal static bool IsResolutionOnlyChange(SessionOptions current, SessionOptions selected) =>
+        (current.Width != selected.Width || current.Height != selected.Height) &&
+        (current with { Width = selected.Width, Height = selected.Height, LockAspectRatio = selected.LockAspectRatio }) == selected;
 
     internal static string? DescribeSettingsChanges(SessionOptions current, SessionOptions selected)
     {

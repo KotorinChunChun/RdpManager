@@ -168,7 +168,8 @@ internal sealed partial class SessionWindow
         sizes[index] = size;
         try
         {
-            Reconnect(_request with { Options = CurrentOptions, SaveDefault = false, MonitorLayout = view.MonitorLayout.WithResolutions(sizes) },
+            Reconnect(_request with { Options = CurrentOptions, SaveDefault = false,
+                MonitorLayout = view.MonitorLayout.WithResolutions(sizes), ResolutionOnly = true },
                 change: $"画面 {index + 1} の解像度　{previous} → {size}");
         }
         catch (InvalidDataException ex) { ReportError(ex.Message); }

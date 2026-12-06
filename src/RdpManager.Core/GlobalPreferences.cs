@@ -26,6 +26,7 @@ public sealed record GlobalPreferences(ClipboardMode Clipboard = ClipboardMode.A
     public string? FullScreenSourceName { get; init; }
 
     public bool ShowCatalogAccounts { get; init; }
+    public bool ConfirmResolutionReconnect { get; init; }
 
     public GroupConnectionDefaults? DefaultsFor(string group)
     {

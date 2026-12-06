@@ -83,9 +83,20 @@ internal static class Ui
 
 internal sealed class NoticeDialog : Form
 {
-    internal NoticeDialog(string message, bool confirm = false, string confirmText = "続ける", Rectangle? workingArea = null,
-        string? alternative = null, bool allowConfirmation = true, bool defaultToCancel = false)
+    private readonly Control? _placementAnchor;
+    private readonly Rectangle? _workingArea;
+
+    protected override void OnLoad(EventArgs e)
     {
+        base.OnLoad(e);
+        DialogPlacement.Move(this, Owner, _placementAnchor, _workingArea);
+    }
+
+    internal NoticeDialog(string message, bool confirm = false, string confirmText = "続ける", Rectangle? workingArea = null,
+        string? alternative = null, bool allowConfirmation = true, bool defaultToCancel = false, Control? anchor = null)
+    {
+        _placementAnchor = anchor;
+        _workingArea = workingArea;
         Text = WindowTitle.Create("確認");
         StartPosition = FormStartPosition.CenterParent;
         Font = Ui.Body;
@@ -159,12 +170,13 @@ internal sealed class NoticeDialog : Form
         return dialog.ShowDialog(owner) == DialogResult.OK;
     }
 
-    internal static bool ConfirmReconnect(IWin32Window owner, string name, string? operation = null)
+    internal static bool ConfirmReconnect(IWin32Window owner, string name, string? operation = null, Control? anchor = null)
     {
         string question = "現在の接続をいったん切断して再接続しますか？";
         string message = operation is null ? $"接続先「{name}」\n\n{question}" :
             $"接続先「{name}」\n\n{operation}\n\n{question}";
-        using var dialog = new NoticeDialog(message, true, "再接続", Screen.FromHandle(owner.Handle).WorkingArea);
+        using var dialog = new NoticeDialog(message, true, "再接続", (anchor is { IsDisposed: false, IsHandleCreated: true }
+            ? Screen.FromControl(anchor) : Screen.FromHandle(owner.Handle)).WorkingArea, anchor: anchor);
         dialog.ActiveControl = (Control?)dialog.AcceptButton;
         return dialog.ShowDialog(owner) == DialogResult.OK;
     }

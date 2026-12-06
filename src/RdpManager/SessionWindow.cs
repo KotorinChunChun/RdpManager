@@ -205,7 +205,7 @@ internal sealed partial class SessionWindow : Form
         _hint.SetToolTip(_fullScreenDestinationButton, "リモート画面の枚数・解像度と、手元のモニターへの割り当てを選びます。");
         _exitFullScreenButton = new ToolbarButton("全画面解除", ToolbarIcon.Restore, _hint, (_, _) => ToggleFullScreen());
         _captureButton = new ToolbarButton("スクリーンショット", ToolbarIcon.Camera, _hint, async (_, _) => await SaveScreenshotAsync());
-        _recordButton = new ToolbarButton("録画", ToolbarIcon.Record, _hint, async (_, _) => await ToggleRecordingAsync());
+        _recordButton = new ToolbarButton("録画", ToolbarIcon.Record, _hint, async (source, _) => await ToggleRecordingAsync(((ToolbarButton)source!).CommandAnchor));
         _recordButton.Margin = Padding.Empty;
         _recordMenuButton = new ToolbarButton("録画メニュー", ToolbarIcon.DownArrow, _hint,
             (sender, _) => ShowRecordingMenu(((ToolbarButton)sender!).CommandAnchor)) { Width = 24 };
@@ -503,6 +503,7 @@ internal sealed partial class SessionWindow : Form
     {
         internal string? MonitorChange { get; init; }
         internal bool? UseEmbeddedMonitor { get; init; }
+        internal bool ResolutionOnly { get; init; }
     }
 
 }

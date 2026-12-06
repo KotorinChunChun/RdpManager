@@ -175,7 +175,8 @@ internal sealed partial class SessionWindow
 
     private void Reconnect(SettingsRequest request, Func<bool>? beforeDisconnect = null, string? change = null)
     {
-        bool confirm = request.MonitorChange is not null || _preferences().ConfirmReconnect;
+        bool confirm = request.ResolutionOnly ? _preferences().ConfirmResolutionReconnect :
+            request.MonitorChange is not null || _preferences().ConfirmReconnect;
         change ??= request.MonitorChange ?? DescribeSettingsChanges(CurrentOptions, request.Options);
         if (UsesDualMonitor)
         {

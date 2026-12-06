@@ -41,7 +41,7 @@ internal sealed class ToolbarButton : Button
             return;
         _icon = icon;
         AccessibleName = name;
-        ForeColor = CommandColor(icon);
+        ForeColor = ToggleState == true ? Color.White : CommandColor(icon);
         hint.SetToolTip(this, name);
         AccessibilityNotifyClients(AccessibleEvents.NameChange, -1);
         Invalidate();

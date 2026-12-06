@@ -15,6 +15,17 @@ internal abstract class EditorForm : Form
     private readonly TableLayoutPanel _fields = new() { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill };
     private readonly Label _error = new() { AutoSize = true, ForeColor = Color.Firebrick, MaximumSize = new Size(590, 0) };
 
+    private bool _hasCustomPlacement;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Control? PlacementAnchor { get; set; }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        if (!_hasCustomPlacement)
+            DialogPlacement.Move(this, Owner, PlacementAnchor);
+    }
+
     protected EditorForm(string title, string apply = "保存", int width = 620)
     {
         Text = WindowTitle.Create(title);
@@ -64,17 +75,8 @@ internal abstract class EditorForm : Form
         _fields.Dispose();
         _layout.Controls.Add(content, 0, 0);
 
-        Load += (_, _) =>
-        {
-            Rectangle area = Screen.FromControl(Owner ?? this).WorkingArea;
-            Rectangle anchor = Owner?.Bounds ?? area;
-            MinimumSize = new Size(Math.Min(MinimumSize.Width, area.Width), Math.Min(MinimumSize.Height, area.Height));
-            int width = Math.Min(Width, area.Width);
-            int height = Math.Min(Height, area.Height);
-            int left = Math.Clamp(anchor.Left + (anchor.Width - width) / 2, area.Left, area.Right - width);
-            int top = Math.Clamp(anchor.Top + (anchor.Height - height) / 2, area.Top, area.Bottom - height);
-            Bounds = new Rectangle(left, top, width, height);
-        };
+        _hasCustomPlacement = true;
+        Load += (_, _) => DialogPlacement.Move(this, Owner, PlacementAnchor);
     }
 
     protected void UseScrollableFields(Rectangle? testArea = null)
@@ -91,10 +93,10 @@ internal abstract class EditorForm : Form
             AccessibleName = "設定項目" };
         viewport.Controls.Add(_fields);
         _layout.Controls.Add(viewport, 0, 0);
+        _hasCustomPlacement = true;
         Load += (_, _) =>
         {
-            Rectangle area = testArea ?? Screen.FromControl(Owner ?? this).WorkingArea;
-            Rectangle anchor = Owner?.Bounds ?? area;
+            Rectangle area = testArea ?? DialogPlacement.WorkArea(Owner, PlacementAnchor, this);
             MinimumSize = new Size(Math.Min(MinimumSize.Width, area.Width), 0);
             int width = Math.Min(Width, area.Width);
             int innerWidth = Math.Max(1, width - (Width - ClientSize.Width) - _layout.Padding.Horizontal -
@@ -103,8 +105,8 @@ internal abstract class EditorForm : Form
             int footer = _layout.GetControlFromPosition(0, 2)!.PreferredSize.Height + _error.PreferredSize.Height;
             int height = Math.Min(SizeFromClientSize(new Size(innerWidth, content + footer + _layout.Padding.Vertical)).Height,
                 area.Height);
-            Bounds = new Rectangle(Math.Clamp(anchor.Left + (anchor.Width - width) / 2, area.Left, area.Right - width),
-                Math.Clamp(anchor.Top + (anchor.Height - height) / 2, area.Top, area.Bottom - height), width, height);
+            Size = new Size(width, height);
+            DialogPlacement.Move(this, Owner, PlacementAnchor, area);
         };
     }
 

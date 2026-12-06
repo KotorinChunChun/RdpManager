@@ -114,6 +114,7 @@ internal static partial class Program
             new("connection-options", () => VerifyConnectionOptionsEditor(Catalog()), "Session options editor records apply scope and device modes"),
             new("remote-audio-settings", () => VerifyRemoteEndpointEditor(Catalog()), "Remote output list and stored device are separate from client playback settings"),
             new("audio-toolbar", VerifyQuickAudioControls, "Toolbar audio icons show full choices and apply the selected device"),
+            new("display-policy-0152", VerifyDisplayPolicy0152, "Dialog bounds, reconnect classification, recording text and full-screen tab bounds"),
             new("disconnect", VerifyDisconnectConfirmation, "Disconnect in a tab asks for confirmation and cancellation keeps the session"),
             new("screenshot", () => VerifyScreenshotPreferences(Catalog(), directory), "Screenshot folder settings and optional PNG use the specified path"),
             new("recording", () => VerifyRecording(Catalog(), directory)),

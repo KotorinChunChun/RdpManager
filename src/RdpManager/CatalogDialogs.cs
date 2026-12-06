@@ -103,6 +103,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
     private readonly ComboBox _clipboard = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly CheckBox _fullScreen = new() { AutoSize = true, Text = "独立ウィンドウを最大化したら全画面にする" };
     private readonly CheckBox _reconnect = new() { AutoSize = true, Text = "一時的な通信断から自動で再接続する" };
+    private readonly CheckBox _confirmResolutionReconnect = new() { Text = "解像度の変更だけで再接続するときに確認する", AutoSize = true };
     private readonly CheckBox _confirmReconnect = new() { AutoSize = true, Text = "接続中の設定変更などで再接続する前に確認する" };
     private readonly TextBox _sourceName = new() { Width = 200 };
     private bool _useMachineName;
@@ -156,6 +157,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
         AddField("接続先一覧", _showAccounts);
         AddField("通信断", _reconnect);
         AddField("再接続の確認", _confirmReconnect);
+        AddField("解像度の確認", _confirmResolutionReconnect);
         _background.Items.AddRange(BackgroundChoices.Select(choice => choice.Name).ToArray());
         _background.TextChanged += (_, _) => _backgroundPreview.BackColor = TryReadBackground(out int? rgb)
             ? Ui.DesktopBackground(rgb) : SystemColors.Control;
@@ -184,6 +186,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
         _fullScreen.Checked = settings.FullScreenOnMaximize;
         _reconnect.Checked = settings.AutoReconnect;
         _confirmReconnect.Checked = settings.ConfirmReconnect;
+        _confirmResolutionReconnect.Checked = settings.ConfirmResolutionReconnect;
         _sourceName.Text = settings.FullScreenSourceName ?? Environment.MachineName;
         _useMachineName = settings.FullScreenSourceName is null;
         _showAccounts.Checked = settings.ShowCatalogAccounts;
@@ -216,6 +219,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
             GroupDefaults = Settings.GroupDefaults,
             LegacyNestedGroups = Settings.LegacyNestedGroups,
             ShowCatalogAccounts = _showAccounts.Checked,
+            ConfirmResolutionReconnect = _confirmResolutionReconnect.Checked,
             FullScreenSourceName = _useMachineName ? null : _sourceName.Text.Trim()
         };
         _store.Save(settings);

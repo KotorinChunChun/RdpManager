@@ -236,17 +236,11 @@ internal sealed partial class SessionWindow
         }
         var size = _desktopSize.IsEmpty ? new ResolutionPreset(options.Width, options.Height) :
             new ResolutionPreset(_desktopSize.Width, _desktopSize.Height);
-        using var dialog = new FullScreenDestinationEditor(monitors, ResolveFullScreenDestinations(monitors),
+        var originalDestinations = ResolveFullScreenDestinations(monitors);
+        using var dialog = new FullScreenDestinationEditor(monitors, originalDestinations,
             _selectedRemoteMonitor, current, size, _resolution.Presets, options.LockAspectRatio,
             new MonitorSelection(UsesDualMonitor ? MonitorMode.EmbeddedDual : MonitorMode.Single));
-        if (_fullScreenOutputs is { Length: > 0 } outputs)
-        {
-            Rectangle area = (anchor is null ? Screen.FromRectangle(outputs[0].Bounds) : Screen.FromControl(anchor)).WorkingArea;
-            dialog.StartPosition = FormStartPosition.Manual;
-            dialog.Load += (_, _) => dialog.Location = new Point(area.Left + Math.Max(0, (area.Width - dialog.Width) / 2),
-                area.Top + Math.Max(0, (area.Height - dialog.Height) / 2));
-        }
-        if (await SettingsWindow.ShowAsync(_presentation.FindForm() ?? this, dialog) != DialogResult.OK || _closing || IsDisposed)
+        if (await SettingsWindow.ShowAsync(_presentation.FindForm() ?? this, dialog, anchor) != DialogResult.OK || _closing || IsDisposed)
             return;
         if (dialog.SelectionResult.UsesStandardFullScreen)
         {
@@ -259,16 +253,18 @@ internal sealed partial class SessionWindow
         var previous = current ?? EmbeddedMonitorLayout.FromGeometry([new Rectangle(0, 0, size.Width, size.Height)],
             [options.LockAspectRatio]);
         ApplyDisplayConfiguration(previous, dialog.LayoutResult!, dialog.Result,
-            dialog.SelectionResult.Mode == MonitorMode.EmbeddedDual);
+            dialog.SelectionResult.Mode == MonitorMode.EmbeddedDual,
+            !originalDestinations.Select(monitor => monitor.DeviceName).SequenceEqual(dialog.Result, StringComparer.OrdinalIgnoreCase));
         FocusLocally();
     }
 
     internal void ApplyDisplayConfiguration(EmbeddedMonitorLayout previous, EmbeddedMonitorLayout layout, string[] destinations,
-        bool? recordingConnection = null)
+        bool? recordingConnection = null, bool destinationsChanged = false)
     {
         var options = CurrentOptions;
         bool embedded = recordingConnection ?? (layout.Monitors.Length > 1 || UsesDualMonitor && previous.Monitors.Length == 1);
         bool sameClient = embedded == UsesDualMonitor;
+        bool resolutionOnly = sameClient && !destinationsChanged && IsResolutionOnlyLayout(previous, layout);
         if (sameClient && previous.Monitors.SequenceEqual(layout.Monitors))
         {
             if (UsesDualMonitor && !previous.RatioLocks.SequenceEqual(layout.RatioLocks))
@@ -282,7 +278,7 @@ internal sealed partial class SessionWindow
             var fixedSize = layout.Resolutions[0];
             var request = _request with { Options = options with { Width = fixedSize.Width, Height = fixedSize.Height,
                 LockAspectRatio = layout.RatioLocks[0] }, FullScreenDestinations = destinations, SaveDefault = false,
-                MatchWindow = false, MonitorChange = DescribeMonitorChanges(previous, layout) };
+                MatchWindow = false, MonitorChange = DescribeMonitorChanges(previous, layout), ResolutionOnly = resolutionOnly };
             if (!TryRequestDesktopResize(request))
                 Reconnect(request);
         }
@@ -300,9 +296,19 @@ internal sealed partial class SessionWindow
                 Options = options with { Width = first.Width, Height = first.Height, LockAspectRatio = layout.RatioLocks[0] },
                 SaveDefault = false, MatchWindow = false, MonitorLayout = layout, FullScreenDestinations = destinations,
                 UseEmbeddedMonitor = embedded,
-                MonitorChange = change
+                MonitorChange = change, ResolutionOnly = resolutionOnly
             });
         }
+    }
+
+    private static bool IsResolutionOnlyLayout(EmbeddedMonitorLayout previous, EmbeddedMonitorLayout next)
+    {
+        if (previous.Monitors.Length != next.Monitors.Length || previous.Resolutions.SequenceEqual(next.Resolutions))
+            return false;
+        if (previous.Monitors.Select(monitor => monitor.Location).SequenceEqual(next.Monitors.Select(monitor => monitor.Location)))
+            return true;
+        try { return previous.WithResolutions(next.Resolutions).Monitors.SequenceEqual(next.Monitors); }
+        catch (InvalidDataException) { return false; }
     }
 
     private static string DescribeMonitorChanges(EmbeddedMonitorLayout from, EmbeddedMonitorLayout to)

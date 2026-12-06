@@ -138,7 +138,7 @@ internal sealed partial class SessionWindow
     private Task<string[]>? _recordingSave;
     private bool _openingRecording;
 
-    private async Task ToggleRecordingAsync()
+    private async Task ToggleRecordingAsync(Control anchor)
     {
         if (_recording is not null)
         {
@@ -146,10 +146,10 @@ internal sealed partial class SessionWindow
             await StopRecordingAsync();
             return;
         }
-        await OpenRecordingEditorAsync();
+        await OpenRecordingEditorAsync(anchor);
     }
 
-    private async Task OpenRecordingEditorAsync()
+    private async Task OpenRecordingEditorAsync(Control? anchor = null)
     {
         if (!HasConnection || _recording is not null || _openingRecording || _recordingSave is not null) return;
         if (_dualView is not { HasRecordingFrame: true } view)
@@ -173,7 +173,7 @@ internal sealed partial class SessionWindow
             if (_closing || !HasConnection || _dualView != view || IsDisposed) return;
             using var editor = new RecordingEditor(ProfileName, view.CanRecordRemoteAudio, ffmpeg, encoderIssue, microphones, microphoneIssue,
                 saved: _manualRecordingOptions, monitors: view.MonitorLayout.Monitors);
-            if (await SettingsWindow.ShowAsync(_presentation.FindForm() ?? this, editor) != DialogResult.OK || editor.Result is not { } options ||
+            if (await SettingsWindow.ShowAsync(_presentation.FindForm() ?? this, editor, anchor) != DialogResult.OK || editor.Result is not { } options ||
                 _closing || !HasConnection || _dualView != view)
                 return;
             _manualRecordingOptions = options.ToPreference();
@@ -281,7 +281,12 @@ internal sealed partial class SessionWindow
         {
             button.SetCommand(label, recording ? ToolbarIcon.None : ToolbarIcon.Record, _hint);
             if (button.Text != clock) button.Text = clock;
-            if (button.ToggleState != recording) button.SetToggle(recording);
+            if (button.ToggleState != recording)
+            {
+                button.SetToggle(recording);
+                button.FlatAppearance.MouseOverBackColor = recording ? ControlPaint.Dark(Ui.Accent) : Color.Empty;
+                button.FlatAppearance.MouseDownBackColor = recording ? ControlPaint.DarkDark(Ui.Accent) : Color.Empty;
+            }
             int width = button.LogicalToDeviceUnits(recording ? 80 : 40);
             if (button.Width != width)
             {

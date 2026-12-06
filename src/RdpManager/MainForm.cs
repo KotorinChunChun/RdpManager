@@ -64,7 +64,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         Indent = 12, DrawMode = TreeViewDrawMode.OwnerDrawAll, AccessibleName = "グループ", AllowDrop = true
     };
     private readonly TileBoard _board;
-    private readonly TabControl _sessionTabs = new() { Dock = DockStyle.Fill, AccessibleName = "接続タブ", Visible = false };
+    private readonly TabControl _sessionTabs = new SessionTabs { Dock = DockStyle.Fill, AccessibleName = "接続タブ", Visible = false };
     private readonly SessionPanes _mainPanes;
     private readonly Panel _actionRow = new() { Height = 49, Dock = DockStyle.Fill, Margin = new Padding(10, 0, 10, 0) };
     private readonly SidebarSplitContainer _root = new() { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1,
