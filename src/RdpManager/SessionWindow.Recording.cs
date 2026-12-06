@@ -271,26 +271,24 @@ internal sealed partial class SessionWindow
 
     private void SyncRecordingCommand()
     {
-        if (_recording is { } recording)
+        bool recording = _recording is not null;
+        TimeSpan time = _recording?.Elapsed ?? TimeSpan.Zero;
+        string clock = !recording ? "" : time.TotalHours >= 1
+            ? $"{(int)time.TotalHours}:{time.Minutes:00}:{time.Seconds:00}" : $"{time.Minutes:00}:{time.Seconds:00}";
+        string label = recording ? $"{(_recording!.IsPaused ? "録画再開待ち" : "録画を停止")} {clock}" :
+            _recordingSave is null ? "録画" : "録画を保存中";
+        foreach (var button in _monitorBars.Values.Select(bar => bar.Record).Prepend(_recordButton))
         {
-            var time = recording.Elapsed;
-            string clock = time.TotalHours >= 1 ? $"{(int)time.TotalHours}:{time.Minutes:00}:{time.Seconds:00}" : $"{time.Minutes:00}:{time.Seconds:00}";
-            _recordButton.SetCommand($"{(recording.IsPaused ? "録画再開待ち" : "録画を停止")} {clock}", ToolbarIcon.None, _hint);
-            if (_recordButton.Text != clock) _recordButton.Text = clock;
-            if (_recordButton.ToggleState != true) _recordButton.SetToggle(true);
+            button.SetCommand(label, recording ? ToolbarIcon.None : ToolbarIcon.Record, _hint);
+            if (button.Text != clock) button.Text = clock;
+            if (button.ToggleState != recording) button.SetToggle(recording);
+            int width = button.LogicalToDeviceUnits(recording ? 80 : 40);
+            if (button.Width != width)
+            {
+                button.Width = width;
+                button.Parent?.PerformLayout();
+            }
+            button.Enabled = recording || HasConnection && !_openingRecording && _recordingSave is null;
         }
-        else
-        {
-            _recordButton.SetCommand(_recordingSave is null ? "録画" : "録画を保存中", ToolbarIcon.Record, _hint);
-            _recordButton.Text = "";
-            if (_recordButton.ToggleState != false) _recordButton.SetToggle(false);
-        }
-        int width = _recordButton.LogicalToDeviceUnits(_recording is null ? 40 : 80);
-        if (_recordButton.Width != width)
-        {
-            _recordButton.Width = width;
-            _toolbar.PerformLayout();
-        }
-        _recordButton.Enabled = _recording is not null || HasConnection && !_openingRecording && _recordingSave is null;
     }
 }

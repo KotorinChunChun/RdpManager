@@ -1,0 +1,23 @@
+diff --git a/crates/ironrdp-client/src/rdp.rs b/crates/ironrdp-client/src/rdp.rs
+--- a/crates/ironrdp-client/src/rdp.rs
++++ b/crates/ironrdp-client/src/rdp.rs
+@@ -2849,7 +2849,8 @@
+     // Audio output: one backend for the static RDPSND channel and the AUDIO_PLAYBACK_DVC channels.
+-    // INVARIANT: `playback` is `Some` exactly when `audio_playback` holds.
++    // A frontend may provide its own static RDPSND backend while keeping client redirection.
+     #[cfg(feature = "sound")]
+-    let playback = audio_playback.then(|| crate::audio::SharedPlayback::new(&config.channels.audio));
++    let playback = (audio_playback && config.properties.get::<bool>("rdpmanager custom static audio") != Some(true))
++        .then(|| crate::audio::SharedPlayback::new(&config.channels.audio));
+     #[cfg(feature = "sound")]
+     if let Some(playback) = &playback {
+         drdynvc = crate::audio::attach_playback(drdynvc, playback, config.audio_quality_mode.into_rdpsnd());
+@@ -2997,7 +2998,5 @@
+     #[cfg(feature = "sound")]
+-    if matches!(rdpsnd_kind, Some(RdpsndBackendKind::Playback)) {
+-        // `playback` is `Some` exactly when `audio_playback` holds, so the static channel and the dynamic channels drive the same backend.
+-        let playback = playback.expect("the shared playback backend exists when audio playback is enabled");
++    if let Some(playback) = playback {
+         connector = connector.with_static_channel(
+             ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(playback))
+                 .with_quality_mode(config.audio_quality_mode.into_rdpsnd())

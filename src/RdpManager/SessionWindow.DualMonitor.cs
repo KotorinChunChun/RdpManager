@@ -131,7 +131,7 @@ internal sealed partial class SessionWindow
                         passwordToSave = null;
                     }
                 }
-            });
+            }, request.Options);
             if (result is not null && _dualView == view && !IsDisposed)
             {
                 if (connection.FromStore && result.LogonUnconfirmed)
@@ -236,7 +236,7 @@ internal sealed partial class SessionWindow
     {
         int count = RemoteMonitorCount;
         bool embedded = UsesDualMonitor;
-        _toolbar.SetAvailable(!embedded, _resolution.Input, _audio.Microphone, _audio.Speaker, _keyButton);
+        _toolbar.SetAvailable(!embedded, _resolution.Input);
         _toolbar.SetAvailable(count > 1, _dualLayoutButton);
         if (embedded && _fullScreenOutputs is { Length: > 0 } outputs)
             _toolbar.SetRemoteResolutionScreens(outputs[0].Sources);

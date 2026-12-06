@@ -184,7 +184,7 @@ internal static class DualMonitorTest
 
     private static async Task CheckSavedDisplayConfigurationAsync(string serverExecutable)
     {
-        using var fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), "--serve-mixed")
+        using var fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), "--serve-tools")
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
         })!;
@@ -209,8 +209,10 @@ internal static class DualMonitorTest
             profile = store.Load().Single();
             var restored = EmbeddedMonitorLayout.FromSession(profile.Monitors, new Size(800, 600), null, monitors);
             var history = new List<string>();
+            var screenshots = new ScreenshotPreferences(Path.Combine(directory.FullName, "screenshot-settings.json"));
+            screenshots.Save(Path.Combine(directory.FullName, "screenshots"));
             using var session = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => true, () => { },
-                recordHistory: (operation, _) => history.Add(operation));
+                screenshots: screenshots, recordHistory: (operation, _) => history.Add(operation));
             const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Instance;
             typeof(SessionWindow).GetField("_initialStarted", hidden)!.SetValue(session, true);
             session.ShowDetached();
@@ -224,6 +226,7 @@ internal static class DualMonitorTest
             var active = (DualMonitorView)typeof(SessionWindow).GetField("_dualView", hidden)!.GetValue(session)!;
             var helper = (Process)typeof(DualMonitorView).GetField("_process", hidden)!.GetValue(active)!;
             int processId = helper.Id;
+            await VerifyReceivedShortcutsAsync(active, fixture.StandardError, deadline.Token);
             var toggle = typeof(SessionWindow).GetMethod("ToggleFullScreen", hidden)!;
             toggle.Invoke(session, null);
             Ensure(active.MonitorLayout.Monitors.SequenceEqual(remote.Monitors) && session.IsFullScreen,
@@ -242,6 +245,7 @@ internal static class DualMonitorTest
             {
                 Ensure(!session.Region!.IsVisible(session.PointToClient(Center(monitors[1].Bounds))),
                     "The real middle monitor was not left available.");
+                await VerifyCrossOutputCaptureAsync(session, monitors[0], monitors[^1], directory.FullName, deadline.Token);
                 var choices = (ContextMenuStrip)typeof(SessionWindow).GetField("_dualLayoutMenu", hidden)!.GetValue(session)!;
                 void SelectFrom(DesktopMonitor monitor, int item)
                 {
@@ -270,6 +274,139 @@ internal static class DualMonitorTest
             if (!fixture.HasExited)
                 fixture.Kill(entireProcessTree: true);
             directory.Delete(recursive: true);
+        }
+    }
+
+    internal static int RunSingleScreenKeys(string serverExecutable)
+    {
+        using var form = new Form { Text = WindowTitle.Create("接続バーのキー送信の検証") };
+        int exit = 1;
+        form.Shown += async (_, _) =>
+        {
+            try
+            {
+                await CheckSingleScreenKeysAsync(form, serverExecutable);
+                exit = 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); }
+            finally { form.Close(); }
+        };
+        Application.Run(form);
+        return exit;
+    }
+
+    private static async Task CheckSingleScreenKeysAsync(Form form, string serverExecutable)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var fixture = Process.Start(new ProcessStartInfo(Path.GetFullPath(serverExecutable), "--serve-tools-single")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        })!;
+        try
+        {
+            string[] ready = (await fixture.StandardOutput.ReadLineAsync(deadline.Token))!.Split(' ');
+            var profile = new Profile { Name = "キー入力の検証", Host = "127.0.0.1", Port = int.Parse(ready[0]),
+                UserName = "monitor-fixture", Options = new(800, 600, AudioChoice.Disabled, AudioChoice.Disabled) };
+            using var view = new DualMonitorView(EmbeddedMonitorLayout.FromGeometry([new(0, 0, 800, 600)], [true]))
+            { Dock = DockStyle.Fill };
+            form.Controls.Add(view);
+            var connected = new TaskCompletionSource();
+            var run = view.RunAsync(profile, Convert.FromHexString(ready[1]), Encoding.UTF8.GetBytes("fixture-test"),
+                () => connected.TrySetResult());
+            await Task.WhenAny(run, connected.Task).WaitAsync(deadline.Token);
+            Ensure(connected.Task.IsCompleted, "The single-screen embedded connection did not receive a frame.");
+            await VerifyReceivedShortcutsAsync(view, fixture.StandardError, deadline.Token);
+            view.Dispose();
+            await run.WaitAsync(deadline.Token);
+        }
+        finally
+        {
+            if (!fixture.HasExited) fixture.Kill(entireProcessTree: true);
+        }
+    }
+
+    private static async Task VerifyReceivedShortcutsAsync(DualMonitorView view, StreamReader received, CancellationToken token)
+    {
+        var shortcuts = new (RemoteShortcut Action, string[] Keys)[]
+        {
+            (RemoteShortcut.SecureAttention, ["1d false", "38 false", "53 true"]),
+            (RemoteShortcut.Windows, ["5b true"]),
+            (RemoteShortcut.SwitchApps, ["38 false", "0f false"]),
+            (RemoteShortcut.Run, ["5b true", "13 false"]),
+            (RemoteShortcut.TaskManager, ["1d false", "2a false", "01 false"])
+        };
+        foreach (var (action, keys) in shortcuts)
+        {
+            view.SendShortcut(action);
+            await VerifyKeyEventsAsync(keys, received, token);
+        }
+        Console.WriteLine("PASS Embedded RDP server received all five shortcut press and release sequences.");
+    }
+
+    private static async Task VerifyKeyEventsAsync(string[] keys, StreamReader received, CancellationToken token)
+    {
+        foreach (string expected in keys.Select(key => $"KEY down {key}")
+            .Concat(keys.Reverse().Select(key => $"KEY up {key}")))
+        {
+            string? actual;
+            do { actual = await received.ReadLineAsync(token); }
+            while (actual is not null && !actual.StartsWith("KEY ", StringComparison.Ordinal));
+            Ensure(actual == expected, $"The receiver expected {expected}, observed {actual}.");
+        }
+    }
+
+    private static async Task VerifyCrossOutputCaptureAsync(SessionWindow session, DesktopMonitor first,
+        DesktopMonitor second, string directory, CancellationToken token)
+    {
+        ToolbarButton Command(DesktopMonitor monitor, string name) => Descendants(session).OfType<ToolbarButton>()
+            .Single(button => button.AccessibleName == name &&
+                Screen.FromControl(button).DeviceName == monitor.DeviceName);
+        ToolbarButton firstRecord = Command(first, "録画");
+        ToolbarButton secondRecord = Command(second, "録画");
+        ToolbarButton secondCapture = Command(second, "スクリーンショット");
+
+        IDataObject? previousClipboard = Clipboard.GetDataObject();
+        try
+        {
+            secondCapture.PerformClick();
+            string screenshots = Path.Combine(directory, "screenshots");
+            await Until(() => Directory.Exists(screenshots) && Directory.EnumerateFiles(screenshots, "*.png").Any());
+            using var png = Image.FromFile(Directory.EnumerateFiles(screenshots, "*.png").Single());
+            Ensure(png.Width > 0 && png.Height > 0, "The additional monitor did not save a PNG.");
+        }
+        finally
+        {
+            if (previousClipboard is null) Clipboard.Clear();
+            else Clipboard.SetDataObject(previousClipboard, true);
+            foreach (var toast in Application.OpenForms.OfType<CaptureToast>().ToArray())
+                toast.Close();
+        }
+
+        await Record(firstRecord, secondRecord, "from-first");
+        await Record(secondRecord, firstRecord, "from-second");
+        Console.WriteLine("PASS Additional-output screenshot, and two-screen recording started and stopped in both bar directions.");
+
+        async Task Record(ToolbarButton start, ToolbarButton stop, string name)
+        {
+            start.PerformClick();
+            await Until(() => Application.OpenForms.OfType<RecordingEditor>().Any(form => form.Visible));
+            var editor = Application.OpenForms.OfType<RecordingEditor>().Single(form => form.Visible);
+            string folder = Path.Combine(directory, name);
+            Descendants(editor).OfType<TextBox>().Single(box => box.AccessibleName == "保存先").Text = folder;
+            Descendants(editor).OfType<ComboBox>().Single(box => box.AccessibleName == "形式")
+                .SelectedIndex = (int)RecordingFormat.Apng;
+            ((Button)editor.AcceptButton!).PerformClick();
+            await Until(() => firstRecord.ToggleState == true && secondRecord.ToggleState == true);
+            stop.PerformClick();
+            await Until(() => firstRecord.Enabled && secondRecord.Enabled && firstRecord.ToggleState == false &&
+                secondRecord.ToggleState == false && Directory.Exists(folder) &&
+                Directory.EnumerateFiles(folder, "*.apng", SearchOption.AllDirectories).Count() == 2);
+        }
+
+        async Task Until(Func<bool> predicate)
+        {
+            while (!predicate())
+                await Task.Delay(35, token);
         }
     }
 

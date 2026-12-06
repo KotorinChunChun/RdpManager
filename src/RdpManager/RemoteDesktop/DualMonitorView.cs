@@ -116,6 +116,17 @@ internal sealed class DualMonitorView : Control
 
     internal void SendSharedInput(char action, int x, int y, int button, bool down) => Send(action, x, y, button, down);
 
+    internal void SendShortcut(RemoteShortcut shortcut)
+    {
+        var chord = RdpView.ShortcutChord(shortcut);
+        foreach (var key in chord)
+            Send('K', RdpScanCode(key.ScanCode), down: true);
+        for (int index = chord.Length - 1; index >= 0; index--)
+            Send('K', RdpScanCode(chord[index].ScanCode), down: false);
+    }
+
+    private static int RdpScanCode(int scan) => (scan & 0x100) == 0 ? scan : (scan & 0xff) | 0xe000;
+
     internal Bitmap CopyRecordingFrame(int screen, bool pointer) =>
         CopyRecordingFrame(screen, pointer && Focused ? RecordingPointer(PointToClient(Cursor.Position)) : null);
 
@@ -152,7 +163,8 @@ internal sealed class DualMonitorView : Control
             throw new InvalidOperationException("接続先の証明書を確認できません。「公式RDPで開く」で接続先の証明書を確認してください。");
     }
 
-    internal async Task<RdpDisconnectInfo?> RunAsync(Profile profile, byte[] pin, byte[] password, Action connected)
+    internal async Task<RdpDisconnectInfo?> RunAsync(Profile profile, byte[] pin, byte[] password, Action connected,
+        SessionOptions? options = null)
     {
         CancellationToken stopped = _stop.Token;
         try
@@ -164,6 +176,8 @@ internal sealed class DualMonitorView : Control
             };
             if (NativeClipboard is { } clipboard)
                 start.Environment["RDPMANAGER_CLIPBOARD_DIRECTORY"] = clipboard.DirectoryPath;
+            start.Environment["RDPMANAGER_AUDIO_PLAYBACK"] = AudioDeviceArgument(options?.Speaker);
+            start.Environment["RDPMANAGER_AUDIO_MICROPHONE"] = AudioDeviceArgument(options?.Microphone);
             foreach (string value in new[] { profile.Address, profile.UserName, Convert.ToHexString(pin) })
                 start.ArgumentList.Add(value);
             if (_monitors.Displays is null && _monitors.Monitors is [var first, var second] && first.Size == second.Size &&
@@ -194,6 +208,14 @@ internal sealed class DualMonitorView : Control
             CryptographicOperations.ZeroMemory(password);
         }
     }
+
+    internal static string AudioDeviceArgument(AudioChoice? choice) => choice?.Id switch
+    {
+        null or "none" => "none",
+        "default" => "default",
+        "remote" => "remote",
+        _ => $"wasapi:{choice.Id}"
+    };
 
     private static void WritePassword(Stream pipe, byte[] password)
     {

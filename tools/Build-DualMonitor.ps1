@@ -41,7 +41,58 @@ if (!$DebugBuild) {
 if ($Offline) { $flags += '--offline' }
 $architecture = 'x86_64-pc-windows-msvc'
 $crt = 'target.x86_64-pc-windows-msvc.rustflags=["-Ctarget-feature=+crt-static"]'
-cargo build --manifest-path (Join-Path $vendor 'Cargo.toml') --target $architecture --config $crt -p rdpmanager-dual-monitor @flags
+$previousCMake = $env:CMAKE
+$previousCompilerFlags = $env:_CL_
+$cmake = $previousCMake
+$devShell = $null
+$ninjaDirectory = $null
+$previousEnvironment = $null
+if (!$cmake -and !(Get-Command cmake -ErrorAction SilentlyContinue)) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere) {
+        $vsRoot = & $vswhere -latest -products '*' -property installationPath | Select-Object -First 1
+        if ($vsRoot) {
+            $cmakeTools = Join-Path $vsRoot 'Common7/IDE/CommonExtensions/Microsoft/CMake'
+            $bundledCMake = Join-Path $cmakeTools 'CMake/bin/cmake.exe'
+            if (Test-Path -LiteralPath $bundledCMake) { $cmake = $bundledCMake }
+            $bundledNinja = Join-Path $cmakeTools 'Ninja/ninja.exe'
+            $candidateShell = Join-Path $vsRoot 'Common7/Tools/Launch-VsDevShell.ps1'
+            if ($cmake -and !$env:CMAKE_GENERATOR -and (Test-Path -LiteralPath $bundledNinja) -and
+                (Test-Path -LiteralPath $candidateShell)) {
+                $devShell = $candidateShell
+                $ninjaDirectory = Split-Path -Parent $bundledNinja
+            }
+        }
+    }
+}
+$audioPatch = Join-Path $source 'ironrdp-audio.patch'
+git -C $vendor apply --check $audioPatch
+git -C $vendor apply $audioPatch
+try {
+    if ($devShell) {
+        $previousEnvironment = @{}
+        Get-ChildItem Env: | ForEach-Object { $previousEnvironment[$_.Name] = $_.Value }
+        & $devShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+        $env:Path = "$ninjaDirectory;$env:Path"
+        $env:CMAKE_GENERATOR = 'Ninja'
+    }
+    if ($cmake) { $env:CMAKE = $cmake }
+    # Match the C runtime used by Rust's +crt-static, including the bundled Opus library.
+    $env:_CL_ = "$previousCompilerFlags /MT".Trim()
+    cargo build --manifest-path (Join-Path $vendor 'Cargo.toml') --target $architecture --config $crt -p rdpmanager-dual-monitor @flags
+} finally {
+    $env:CMAKE = $previousCMake
+    $env:_CL_ = $previousCompilerFlags
+    if ($previousEnvironment) {
+        Get-ChildItem Env: | ForEach-Object {
+            if (!$previousEnvironment.ContainsKey($_.Name)) { [Environment]::SetEnvironmentVariable($_.Name, $null) }
+        }
+        foreach ($setting in $previousEnvironment.GetEnumerator()) {
+            [Environment]::SetEnvironmentVariable($setting.Key, $setting.Value)
+        }
+    }
+    git -C $vendor apply --reverse $audioPatch
+}
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $vendor 'target' }
 $binary = Join-Path $target "$architecture/$profile/rdpmanager-dual-monitor.exe"
 Copy-Item -LiteralPath $binary -Destination (Join-Path $OutputDirectory 'RdpManager.DualMonitor.exe')

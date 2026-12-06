@@ -157,6 +157,7 @@ struct Fixture {
     connections: Arc<AtomicU32>,
     clicks: mpsc::UnboundedSender<(u16, u16)>,
     layout: Vec<Monitor>,
+    report_keys: bool,
 }
 
 impl ConnectionHandler for Fixture {
@@ -177,7 +178,15 @@ impl ConnectionHandler for Fixture {
 }
 
 impl RdpServerInputHandler for Fixture {
-    fn keyboard(&mut self, _event: KeyboardEvent) {}
+    fn keyboard(&mut self, event: KeyboardEvent) {
+        if self.report_keys {
+            match event {
+                KeyboardEvent::Pressed { code, extended } => eprintln!("KEY down {code:02x} {extended}"),
+                KeyboardEvent::Released { code, extended } => eprintln!("KEY up {code:02x} {extended}"),
+                _ => (),
+            }
+        }
+    }
 
     fn mouse(&mut self, event: MouseEvent) {
         if let MouseEvent::Button {
@@ -289,6 +298,8 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
             Some(
                 "--serve"
                     | "--serve-mixed"
+                    | "--serve-tools"
+                    | "--serve-tools-single"
                     | "--serve-mixed-audio"
                     | "--serve-single"
                     | "--serve-four"
@@ -310,7 +321,7 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
     let connections = Arc::new(AtomicU32::new(0));
     let mut layout = monitor_layout();
     match mode {
-        Some("--serve-mixed" | "--serve-mixed-audio") => {
+        Some("--serve-mixed" | "--serve-tools" | "--serve-mixed-audio") => {
             layout[1] = Monitor {
                 left: -640,
                 top: 0,
@@ -319,7 +330,7 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
                 flags: MonitorFlags::empty(),
             }
         }
-        Some("--serve-single" | "--serve-clipboard-single") => layout.truncate(1),
+        Some("--serve-single" | "--serve-tools-single" | "--serve-clipboard-single") => layout.truncate(1),
         Some("--serve-four") => layout.extend((2..4).map(|index| Monitor {
             left: index * i32::from(MONITOR_WIDTH),
             top: 0,
@@ -333,6 +344,7 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
         clicks: clicks.clone(),
         connections: connections.clone(),
         layout: layout.clone(),
+        report_keys: matches!(mode, Some("--serve-tools" | "--serve-tools-single")),
     };
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
     let builder = RdpServer::builder().with_addr(address);

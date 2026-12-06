@@ -7,12 +7,13 @@ publish = false
 [dependencies]
 anyhow = "1"
 bytemuck = "1"
-ironrdp-client = { path = "../ironrdp-client", features = ["rustls", "rdpdr", "clipboard"] }
+ironrdp-client = { path = "../ironrdp-client", features = ["rustls", "rdpdr", "clipboard", "sound"] }
 ironrdp-cfg = { path = "../ironrdp-cfg" }
 ironrdp-connector = { path = "../ironrdp-connector" }
 sspi = "=0.23.1"
 ironrdp-propertyset = { path = "../ironrdp-propertyset" }
 ironrdp-rdpsnd = { path = "../ironrdp-rdpsnd" }
+ironrdp-rdpsnd-native = { path = "../ironrdp-rdpsnd-native" }
 ironrdp-input = { path = "../ironrdp-input" }
 ironrdp-pdu = { path = "../ironrdp-pdu" }
 sha2 = "0.11"

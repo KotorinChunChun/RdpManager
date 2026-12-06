@@ -220,6 +220,7 @@ internal sealed partial class SessionWindow : Form
             var anchor = ((ToolbarButton)sender!).CommandAnchor;
             _keyMenu.Show(anchor, new Point(0, anchor.Height));
         }, opensMenu: true);
+        new RemoteClickMenuDismissal(_keyMenu, _surface);
         AddShortcut("Alt+Ctrl+Delete", RemoteShortcut.SecureAttention);
         AddShortcut("Windowsキー", RemoteShortcut.Windows);
         AddShortcut("Alt+Tab", RemoteShortcut.SwitchApps);
@@ -246,7 +247,7 @@ internal sealed partial class SessionWindow : Form
         _audio = new QuickAudioControls(_surface, () => CurrentOptions,
             () => _view?.ListRemoteAudioAsync() ??
                   Task.FromException<RemoteAudioSnapshot>(new InvalidOperationException("接続先が切断されています。")),
-            options => ChangeSettings(options, false));
+            options => ChangeSettings(options, false), () => _view is not null);
         _retry = new ToolbarButton("再接続", ToolbarIcon.Reconnect, _hint, (_, _) => Start(_request), primary: true);
         _rollback = new ToolbarButton("元の設定で再接続", ToolbarIcon.Undo, _hint, (_, _) =>
         {
@@ -369,13 +370,13 @@ internal sealed partial class SessionWindow : Form
             field.Input.Enabled = !busy && HasConnection;
         if (_monitorResolutionButton is not null)
             _monitorResolutionButton.Enabled = !busy && HasConnection;
-        _audio.Sync(HasConnection && !busy && !UsesDualMonitor);
+        _audio.Sync(HasConnection && !busy);
         _dualLayoutButton.Enabled = UsesDualMonitor && HasConnection && !busy;
         SyncAdditionalMonitorTools();
-        _captureButton.Enabled = HasConnection && !_takingScreenshot;
+        SyncCaptureCommand();
         SyncRecordingCommand();
         UpdateClipboardTools(busy);
-        _keyButton.Enabled = HasConnection && !busy && !UsesDualMonitor;
+        _keyButton.Enabled = HasConnection && !busy;
         if (!_keyButton.Enabled)
             _keyMenu.Close();
         bool canRetry = !HasConnection && !busy && !IsAwaitingCredentials;

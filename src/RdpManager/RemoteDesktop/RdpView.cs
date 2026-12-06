@@ -116,6 +116,8 @@ public sealed class RdpView : AxHost
 
     internal static KeyboardScan[] ShortcutChord(RemoteShortcut shortcut) => shortcut switch
     {
+        RemoteShortcut.SecureAttention => [new(Keys.LControlKey, 0x1d), new(Keys.LMenu, 0x38), new(Keys.Delete, 0x153)],
+        RemoteShortcut.SwitchApps => [new(Keys.LMenu, 0x38), new(Keys.Tab, 0x0f)],
         RemoteShortcut.Windows => [new(Keys.LWin, 0x15b)],
         RemoteShortcut.Run => [new(Keys.LWin, 0x15b), new(Keys.R, 0x13)],
         RemoteShortcut.TaskManager => [new(Keys.LControlKey, 0x1d), new(Keys.LShiftKey, 0x2a), new(Keys.Escape, 0x01)],

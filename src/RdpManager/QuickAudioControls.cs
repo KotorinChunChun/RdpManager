@@ -10,6 +10,7 @@ internal sealed class QuickAudioControls : IDisposable
     private readonly Func<SessionOptions> _current;
     private readonly Control _desktop;
     private readonly Func<Task<RemoteAudioSnapshot>> _listRemote;
+    private readonly Func<bool> _canListRemote;
     private readonly Action<SessionOptions> _apply;
     private readonly ToolTip _hint = new();
     private ContextMenuStrip? _menu;
@@ -18,11 +19,13 @@ internal sealed class QuickAudioControls : IDisposable
     internal ToolbarButton Speaker { get; }
     internal bool IsOpen => _menu?.Visible == true;
 
-    internal QuickAudioControls(Control desktop, Func<SessionOptions> current, Func<Task<RemoteAudioSnapshot>> listRemote, Action<SessionOptions> apply)
+    internal QuickAudioControls(Control desktop, Func<SessionOptions> current, Func<Task<RemoteAudioSnapshot>> listRemote,
+        Action<SessionOptions> apply, Func<bool>? canListRemote = null)
     {
         _desktop = desktop;
         _current = current;
         _listRemote = listRemote;
+        _canListRemote = canListRemote ?? (() => true);
         _apply = apply;
         Microphone = new ToolbarButton("マイク", ToolbarIcon.Microphone, _hint, opensMenu: true);
         Speaker = new ToolbarButton("スピーカー", ToolbarIcon.Speaker, _hint, opensMenu: true);
@@ -38,7 +41,7 @@ internal sealed class QuickAudioControls : IDisposable
         Microphone.Enabled = Speaker.Enabled = enabled;
         var options = _current();
         _hint.SetToolTip(Microphone, $"マイク　{(options.Microphone.Id == AudioChoice.Disabled.Id ? "録音しない" : options.Microphone.Name)}");
-        string speaker = options.RemoteSpeaker?.Name ??
+        string speaker = (_canListRemote() ? options.RemoteSpeaker?.Name : null) ??
             (options.Speaker.Id == AudioChoice.Disabled.Id ? "再生しない" : options.Speaker.Name);
         _hint.SetToolTip(Speaker, $"スピーカー　{speaker}");
     }
@@ -53,11 +56,11 @@ internal sealed class QuickAudioControls : IDisposable
         AudioChoice choice = capture ? options.Microphone : options.Speaker;
         foreach (var (device, label) in OptionsFields.AvailableDevices(capture))
         {
-            bool selected = device.Id == choice.Id && (capture || options.RemoteSpeaker is null);
+            bool selected = device.Id == choice.Id && (capture || options.RemoteSpeaker is null || !_canListRemote());
             menu.Items.Add(Choice(label, selected, value => capture ? value with { Microphone = device } :
                 value with { Speaker = device, RemoteSpeaker = null }));
         }
-        bool remote = !capture && choice.Id == AudioChoice.RemotePlayback.Id;
+        bool remote = !capture && choice.Id == AudioChoice.RemotePlayback.Id && _canListRemote();
         ToolStripMenuItem? placeholder = null;
         if (remote)
         {

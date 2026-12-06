@@ -47,14 +47,6 @@ internal sealed partial class SessionWindow
         if (!_settings.Enabled)
             return;
         var change = _request with { Options = options, SaveDefault = save, MatchWindow = false };
-        if (UsesDualMonitor)
-        {
-            if (HasConnection && CurrentOptions.Width == options.Width && CurrentOptions.Height == options.Height)
-                FinishSettings(change);
-            else
-                Reconnect(change);
-            return;
-        }
         try
         {
             RdpView.ValidateAudioDevices(options);
@@ -63,6 +55,20 @@ internal sealed partial class SessionWindow
         {
             ReportError(ex.Message);
             _audio.Sync(HasConnection);
+            return;
+        }
+
+        if (UsesDualMonitor)
+        {
+            var current = CurrentOptions;
+            if (HasConnection && current.Width == options.Width && current.Height == options.Height &&
+                current.Microphone.Id == options.Microphone.Id && current.Speaker.Id == options.Speaker.Id)
+                FinishSettings(change);
+            else
+            {
+                _backup = current;
+                Reconnect(change);
+            }
             return;
         }
 

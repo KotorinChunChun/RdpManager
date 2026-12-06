@@ -22,6 +22,10 @@ use ironrdp_rdpsnd::{
     client::{Rdpsnd, RdpsndClientHandler},
     pdu::{AudioFormat, AudioFormatFlags, PitchPdu, VolumePdu, WaveFormat},
 };
+use ironrdp_rdpsnd_native::{
+    DeviceSelector,
+    cpal::{PlaybackConfig, RdpsndBackend},
+};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
@@ -38,6 +42,7 @@ enum AudioEvent {
 struct RecordingAudio {
     active: Arc<AtomicBool>,
     events: mpsc::Sender<AudioEvent>,
+    playback: Option<RdpsndBackend>,
 }
 
 const RECORDING_PCM: AudioFormat = AudioFormat {
@@ -52,7 +57,7 @@ const RECORDING_PCM: AudioFormat = AudioFormat {
 
 impl RdpsndClientHandler for RecordingAudio {
     fn get_flags(&self) -> AudioFormatFlags {
-        AudioFormatFlags::ALIVE
+        AudioFormatFlags::ALIVE | self.playback.as_ref().map_or(AudioFormatFlags::empty(), |device| device.get_flags())
     }
     fn get_formats(&self) -> &[AudioFormat] {
         std::slice::from_ref(&RECORDING_PCM)
@@ -66,19 +71,40 @@ impl RdpsndClientHandler for RecordingAudio {
         if supported {
             self.get_formats().to_vec()
         } else {
-            Vec::new()
+            self.playback.as_ref().map_or_else(Vec::new, |device| device.choose_formats(offered))
         }
     }
 
-    fn wave(&mut self, _format: &AudioFormat, _ts: u32, data: Cow<'_, [u8]>) {
-        if self.active.load(Ordering::Relaxed) && data.len() <= 262_144 && data.len() % 4 == 0 {
-            let _ = self.events.try_send(AudioEvent::Wave(data.into_owned()));
+    fn wave(&mut self, format: &AudioFormat, ts: u32, data: Cow<'_, [u8]>) {
+        if self.active.load(Ordering::Relaxed)
+            && RECORDING_PCM.matches_for_negotiation(format)
+            && data.len() <= 262_144
+            && data.len() % 4 == 0
+        {
+            let _ = self.events.try_send(AudioEvent::Wave(data.to_vec()));
+        }
+        if let Some(device) = &mut self.playback {
+            device.wave(format, ts, data);
         }
     }
 
-    fn set_volume(&mut self, _volume: VolumePdu) {}
-    fn set_pitch(&mut self, _pitch: PitchPdu) {}
+    fn set_volume(&mut self, volume: VolumePdu) {
+        if let Some(device) = &mut self.playback {
+            device.set_volume(volume);
+        }
+    }
+    fn set_pitch(&mut self, pitch: PitchPdu) {
+        if let Some(device) = &mut self.playback {
+            device.set_pitch(pitch);
+        }
+    }
+    fn playback_latency(&self) -> std::time::Duration {
+        self.playback.as_ref().map_or(std::time::Duration::ZERO, |device| device.playback_latency())
+    }
     fn close(&mut self) {
+        if let Some(device) = &mut self.playback {
+            device.close();
+        }
         let _ = self.events.try_send(AudioEvent::Ready(false));
     }
 }
@@ -120,8 +146,18 @@ async fn connect() -> anyhow::Result<()> {
     let audio_active = Arc::new(AtomicBool::new(false));
     let channel_active = audio_active.clone();
     let (audio_sender, mut audio_events) = mpsc::channel(32);
+    let speaker = std::env::var("RDPMANAGER_AUDIO_PLAYBACK").unwrap_or_else(|_| "none".to_owned());
+    let microphone = std::env::var("RDPMANAGER_AUDIO_MICROPHONE").unwrap_or_else(|_| "none".to_owned());
+    let play_on_server = speaker == "remote";
+    let local_playback = (!play_on_server && speaker != "none").then(|| DeviceSelector::parse(&speaker));
     let mut properties = ironrdp_propertyset::PropertySet::new();
-    properties.set_audio_mode(ironrdp_cfg::AudioMode::RedirectToClient);
+    properties.set_audio_mode(if play_on_server {
+        ironrdp_cfg::AudioMode::PlayOnServer
+    } else {
+        ironrdp_cfg::AudioMode::RedirectToClient
+    });
+    // Use one stream for local playback and recording. The helper still redirects silent playback for recording.
+    properties.insert("rdpmanager custom static audio", true);
     let mut config = ConfigBuilder::new()
         .with_property_set(&properties)?
         .with_destination(Destination::new(address)?)
@@ -137,11 +173,20 @@ async fn connect() -> anyhow::Result<()> {
         .with_desktop_height(height)
         .with_pointer_software_rendering(false)
         .with_rdpdr(true)
+        .with_audio_capture(microphone != "none")
+        .with_audio_input_device((microphone != "none" && microphone != "default").then_some(microphone))
         .with_static_channel(move |_| {
-            Some(Rdpsnd::new(Box::new(RecordingAudio {
-                active: channel_active.clone(),
-                events: audio_sender.clone(),
-            })))
+            (!play_on_server).then(|| {
+                let playback = local_playback.clone().map(|device| RdpsndBackend::with_config(PlaybackConfig {
+                    device,
+                    ..PlaybackConfig::default()
+                }));
+                Rdpsnd::new(Box::new(RecordingAudio {
+                    active: channel_active.clone(),
+                    events: audio_sender.clone(),
+                    playback,
+                }))
+            })
         })
         .with_certificate_validation_callback(Arc::new(move |der, _, _| {
             let accepted = pin.as_slice() == &Sha256::digest(der)[..];
@@ -173,6 +218,10 @@ async fn connect() -> anyhow::Result<()> {
     std::thread::spawn(move || pump_input(&input, width, height, &audio_active, clipboard.as_ref()));
     let task = tokio::task::spawn_local(client.run());
     let mut pipe = BufWriter::new(io::stdout().lock());
+    if play_on_server {
+        pipe.write_all(&[b'C', 0])?;
+        pipe.flush()?;
+    }
     let mut layout_confirmed = !multiple_monitors;
     loop {
         let event = tokio::select! {

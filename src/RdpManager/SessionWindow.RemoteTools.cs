@@ -237,7 +237,15 @@ internal sealed partial class SessionWindow
         }
     }
 
-    private async Task SaveScreenshotAsync()
+    private void SyncCaptureCommand()
+    {
+        bool enabled = HasConnection && !_takingScreenshot;
+        _captureButton.Enabled = enabled;
+        foreach (var bar in _monitorBars.Values)
+            bar.Capture.Enabled = enabled;
+    }
+
+    private async Task SaveScreenshotAsync(Control? origin = null)
     {
         RdpView? view = _view;
         DualMonitorView? dual = _dualView;
@@ -245,16 +253,16 @@ internal sealed partial class SessionWindow
             return;
         try
         {
+            Rectangle area = origin is null ? CaptureWorkingArea() : Screen.FromControl(origin).WorkingArea;
             _takingScreenshot = true;
-            _hint.Hide(_captureButton);
-            _captureButton.Enabled = false;
+            _hint.Hide(origin ?? _captureButton);
+            SyncCaptureCommand();
             if (_fullScreen)
                 SetMonitorBarsCapturing(true);
             LayoutDesktop();
             await Task.Delay(180);
             if (view == _view && dual == _dualView && HasConnection)
             {
-                Rectangle area = CaptureWorkingArea();
                 using Bitmap image = dual?.CopyDisplayedFrame() ?? CaptureToast.WithoutToasts(() =>
                 {
                     var capture = SessionCapture.Capture(view!, out var viewport);
@@ -299,7 +307,7 @@ internal sealed partial class SessionWindow
             {
                 LayoutDesktop();
                 SetMonitorBarsCapturing(false);
-                _captureButton.Enabled = HasConnection;
+                SyncCaptureCommand();
             }
         }
     }
@@ -308,17 +316,28 @@ internal sealed partial class SessionWindow
     {
         _keyMenu.Items.Add($"{name}を送信", null, (_, _) =>
         {
-            if (!HasConnection || !_keyButton.Enabled || _view is not RdpView view || _presentation.FindForm() is not Form host)
+            if (!HasConnection || !_keyButton.Enabled || _presentation.FindForm() is not Form host)
                 return;
+            RdpView? view = _view;
+            DualMonitorView? embedded = _dualView;
             // ToolStrip restores focus when its popup closes. Give the RDP control focus afterwards.
             host.BeginInvoke(() =>
             {
-                if (view != _view || !HasConnection || !_keyButton.Enabled || NativeInput.GetForegroundWindow() != host.Handle)
+                if (view != _view || embedded != _dualView || !HasConnection || !_keyButton.Enabled ||
+                    NativeInput.GetForegroundWindow() != host.Handle)
                     return;
                 try
                 {
-                    view.Focus();
-                    view.SendShortcut(shortcut, host.Handle);
+                    if (embedded is not null)
+                    {
+                        embedded.Focus();
+                        embedded.SendShortcut(shortcut);
+                    }
+                    else if (view is not null)
+                    {
+                        view.Focus();
+                        view.SendShortcut(shortcut, host.Handle);
+                    }
                     ReportError("");
                 }
                 catch (Exception ex) when (Expected(ex))

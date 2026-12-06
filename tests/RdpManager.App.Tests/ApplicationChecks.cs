@@ -9,6 +9,8 @@ internal static partial class Program
     {
         if (args is ["--reboot-credential-check", var fixture])
             return DualMonitorTest.RunCredentialRecovery(fixture);
+        if (args is ["--toolbar-key-check", var keyFixture])
+            return DualMonitorTest.RunSingleScreenKeys(keyFixture);
         if (args is ["--dual-clipboard-check", var clipboardFixture])
             return DualClipboardTests.Run(clipboardFixture);
 

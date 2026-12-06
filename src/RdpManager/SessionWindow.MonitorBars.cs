@@ -6,7 +6,7 @@ namespace RdpManager;
 internal sealed partial class SessionWindow
 {
     private sealed record MonitorBar(FullScreenBar Bar, ToolbarButton Switch, ToolbarButton Configuration,
-        ToolbarButton Resolutions, QuickResolutionField[] Fields, int[] Screens);
+        ToolbarButton Resolutions, ToolbarButton Capture, ToolbarButton Record, QuickResolutionField[] Fields, int[] Screens);
 
     private readonly Dictionary<Rectangle, MonitorBar> _monitorBars = [];
     private bool _updatingMonitorBars;
@@ -62,6 +62,8 @@ internal sealed partial class SessionWindow
                 bar.Bar.SetViewport(_presentation.RectangleToClient(output.Bounds));
         }
         SyncAdditionalMonitorTools();
+        SyncCaptureCommand();
+        SyncRecordingCommand();
     }
 
     private MonitorBar CreateMonitorBar(FullScreenOutput output)
@@ -82,19 +84,22 @@ internal sealed partial class SessionWindow
             "リモート画面の枚数・解像度と、手元のモニターへの割り当てを選びます。");
         var picker = new ToolbarButton("解像度", ToolbarIcon.ScreenResolution, _hint,
             (sender, _) => ShowMonitorResolutionMenu(((ToolbarButton)sender!).CommandAnchor, fields), opensMenu: true);
+        var capture = new ToolbarButton("スクリーンショット", ToolbarIcon.Camera, _hint,
+            async (sender, _) => await SaveScreenshotAsync(((ToolbarButton)sender!).CommandAnchor));
+        var record = new ToolbarButton("録画", ToolbarIcon.Record, _hint, async (_, _) => await ToggleRecordingAsync());
         var exit = new ToolbarButton("全画面解除", ToolbarIcon.Restore, _hint, (_, _) => ToggleFullScreen());
         Control[] inputs = fields.Select(field => (Control)field.Input).ToArray();
-        var toolbar = new SessionToolRow(fields, [], [switchScreen, configuration, .. inputs, picker, exit],
-            [exit], [switchScreen, configuration, .. inputs, picker], _surface, _hint, ScheduleAutomaticResize);
+        var toolbar = new SessionToolRow(fields, [capture, record], [switchScreen, configuration, .. inputs, picker, exit],
+            [exit], [switchScreen, configuration, .. inputs, picker, capture, record], _surface, _hint, ScheduleAutomaticResize);
         toolbar.ConfigureResolutionGroup(configuration, picker, inputs, switchScreen);
         toolbar.SetRemoteResolutionCount(fields.Length);
         var bar = new FullScreenBar(_presentation, toolbar, _profile.Name, ToggleFullScreen,
-            () => _takingScreenshot || toolbar.IsMenuOpen || _dualLayoutMenu.Visible || _monitorResolutionMenu.Visible ||
+            () => _takingScreenshot || _openingRecording || toolbar.IsMenuOpen || _dualLayoutMenu.Visible || _monitorResolutionMenu.Visible ||
                 fields.Any(field => field.Input.DroppedDown), DragOutOfFullScreen, exitInToolbar: true,
             sourceName: () => _preferences().FullScreenSourceName ?? Environment.MachineName,
             pinRgb: _fullScreenPinColor, savePinColor: UpdatePinColor);
         bar.ReservedHeightChanged += _ => UpdateOutputReservations();
-        return new MonitorBar(bar, switchScreen, configuration, picker, fields, output.Sources);
+        return new MonitorBar(bar, switchScreen, configuration, picker, capture, record, fields, output.Sources);
     }
 
     private void SyncAdditionalMonitorTools()
