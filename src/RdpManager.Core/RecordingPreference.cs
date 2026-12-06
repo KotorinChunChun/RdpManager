@@ -11,7 +11,7 @@ public sealed record RecordingPreference(string Directory, RecordingFormat Forma
     {
         if (string.IsNullOrWhiteSpace(Directory) || !Path.IsPathFullyQualified(Directory))
             throw new InvalidDataException("録画の保存先を絶対パスで指定してください。");
-        if (ScreenMask is < 0 or > 15)
+        if (ScreenMask < 0 || ScreenMask >= 1 << VirtualMonitorLimits.MaximumCount)
             throw new InvalidDataException("録画する画面を確認してください。");
         if (!Enum.IsDefined(Format) || (Format == RecordingFormat.Mp4 ? Fps != 30 : Fps is not (1 or 2 or 5 or 10)) ||
             Format != RecordingFormat.Mp4 && (Microphone is not null || RemoteAudio))

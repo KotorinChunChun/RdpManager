@@ -265,7 +265,8 @@ internal sealed partial class SessionWindow
         bool embedded = recordingConnection ?? (layout.Monitors.Length > 1 || UsesDualMonitor && previous.Monitors.Length == 1);
         bool sameClient = embedded == UsesDualMonitor;
         bool resolutionOnly = sameClient && !destinationsChanged && IsResolutionOnlyLayout(previous, layout);
-        if (sameClient && previous.Monitors.SequenceEqual(layout.Monitors))
+        if (sameClient && previous.PrimaryIndex == layout.PrimaryIndex && previous.ScreenIds.SequenceEqual(layout.ScreenIds) &&
+            previous.Monitors.SequenceEqual(layout.Monitors))
         {
             if (UsesDualMonitor && !previous.RatioLocks.SequenceEqual(layout.RatioLocks))
                 _request = _request with { MonitorLayout = layout, UseEmbeddedMonitor = true };
@@ -303,7 +304,8 @@ internal sealed partial class SessionWindow
 
     private static bool IsResolutionOnlyLayout(EmbeddedMonitorLayout previous, EmbeddedMonitorLayout next)
     {
-        if (previous.Monitors.Length != next.Monitors.Length || previous.Resolutions.SequenceEqual(next.Resolutions))
+        if (previous.PrimaryIndex != next.PrimaryIndex || !previous.ScreenIds.SequenceEqual(next.ScreenIds) ||
+            previous.Resolutions.SequenceEqual(next.Resolutions))
             return false;
         if (previous.Monitors.Select(monitor => monitor.Location).SequenceEqual(next.Monitors.Select(monitor => monitor.Location)))
             return true;
@@ -315,6 +317,8 @@ internal sealed partial class SessionWindow
     {
         ResolutionPreset[] previous = from.Resolutions, next = to.Resolutions;
         var changes = new List<string>();
+        if (from.ScreenIds[from.PrimaryIndex] != to.ScreenIds[to.PrimaryIndex])
+            changes.Add($"主画面　画面 {from.PrimaryIndex + 1} → 画面 {to.PrimaryIndex + 1}");
         if (previous.Length != next.Length)
             changes.Add($"リモート画面の枚数　{previous.Length}枚 → {next.Length}枚");
         for (int index = 0; index < next.Length; index++)

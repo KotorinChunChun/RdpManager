@@ -9,28 +9,43 @@ internal sealed class EmbeddedMonitorLayout
     internal Rectangle Frame { get; }
     internal MonitorDisplay[]? Displays { get; }
     internal bool[] RatioLocks { get; }
+    internal Guid[] ScreenIds { get; }
+    internal int PrimaryIndex { get; }
     private readonly bool _customGeometry;
 
-    private EmbeddedMonitorLayout(Rectangle[] monitors, MonitorDisplay[]? displays, bool[]? ratioLocks = null, bool customGeometry = false)
+    private EmbeddedMonitorLayout(Rectangle[] monitors, MonitorDisplay[]? displays, bool[]? ratioLocks = null,
+        bool customGeometry = false, int primaryIndex = 0, Guid[]? screenIds = null)
     {
         Monitors = monitors;
         Displays = displays;
         RatioLocks = ratioLocks ?? displays?.Select(display => display.LockAspectRatio).ToArray() ??
             Enumerable.Repeat(true, monitors.Length).ToArray();
         _customGeometry = customGeometry;
+        PrimaryIndex = primaryIndex;
+        ScreenIds = Enumerable.Range(0, monitors.Length)
+            .Select(index => screenIds is not null && screenIds[index] != Guid.Empty ? screenIds[index] : LegacyScreenId(index))
+            .ToArray();
         Frame = DesktopMonitorMap.BoundsOf(monitors);
-        if (monitors.Any(rectangle => rectangle.Width is < 200 or > 8192 || rectangle.Height is < 200 or > 8192) ||
-            Frame.Width > 32766 || Frame.Height > 32766 || (long)Frame.Width * Frame.Height > 32L * 1024 * 1024)
-            throw new InvalidDataException("このモニター構成は画面の上限を超えています。枚数または解像度を減らしてください。合計の表示領域は約3,355万画素までです。");
+        if (monitors.Any(rectangle => rectangle.Width is < 200 or > VirtualMonitorLimits.MaximumSide ||
+            rectangle.Height is < 200 or > VirtualMonitorLimits.MaximumSide) ||
+            Frame.Width > VirtualMonitorLimits.MaximumFrameSide || Frame.Height > VirtualMonitorLimits.MaximumFrameSide ||
+            (long)Frame.Width * Frame.Height > VirtualMonitorLimits.MaximumFramePixels)
+            throw new InvalidDataException($"外接範囲 {Frame.Width} × {Frame.Height} はアプリ内接続の上限を超えます。" +
+                "外接面積は32 Mi画素（33,554,432画素）、各辺は32,766以下です。画面の配置や解像度を変更してください。");
     }
 
-    internal static EmbeddedMonitorLayout FromGeometry(Rectangle[] rectangles, bool[] ratioLocks, MonitorDisplay[]? displays = null)
+    internal static Guid LegacyScreenId(int index) => new(index + 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    internal static EmbeddedMonitorLayout FromGeometry(Rectangle[] rectangles, bool[] ratioLocks, MonitorDisplay[]? displays = null,
+        int primaryIndex = 0, Guid[]? screenIds = null)
     {
-        if (rectangles.Length is < 1 or > 4 || ratioLocks.Length != rectangles.Length || !MonitorGeometry.IsValid(rectangles))
-            throw new InvalidDataException("画面は1～4枚で、重ねずに辺を接して配置してください。");
+        if (rectangles.Length is < 1 or > VirtualMonitorLimits.MaximumCount || ratioLocks.Length != rectangles.Length ||
+            (uint)primaryIndex >= rectangles.Length || (screenIds is not null && screenIds.Length != rectangles.Length) ||
+            !MonitorGeometry.IsValid(rectangles))
+            throw new InvalidDataException("画面は1～8枚で、重ねずに辺を接して配置してください。");
         var origin = rectangles[0].Location;
         return new(rectangles.Select(rectangle => new Rectangle(rectangle.X - origin.X, rectangle.Y - origin.Y,
-            rectangle.Width, rectangle.Height)).ToArray(), displays, ratioLocks, customGeometry: true);
+            rectangle.Width, rectangle.Height)).ToArray(), displays, ratioLocks, customGeometry: true, primaryIndex, screenIds);
     }
 
     internal static EmbeddedMonitorLayout Legacy(Size size) => new(
@@ -44,7 +59,8 @@ internal sealed class EmbeddedMonitorLayout
         {
             var currentLayout = FromGeometry(saved.Screens.Select(screen =>
                 new Rectangle(screen.X, screen.Y, screen.Resolution.Width, screen.Resolution.Height)).ToArray(),
-                saved.Screens.Select(screen => screen.LockAspectRatio).ToArray());
+                saved.Screens.Select(screen => screen.LockAspectRatio).ToArray(),
+                primaryIndex: saved.PrimaryIndex, screenIds: saved.Screens.Select(screen => screen.Id).ToArray());
             return overrides is null ? currentLayout : currentLayout.WithResolutions(currentLayout.Resolutions
                 .Select((size, index) => Override(index) ?? size).ToArray());
         }
@@ -66,6 +82,8 @@ internal sealed class EmbeddedMonitorLayout
     internal static EmbeddedMonitorLayout FromSelection(MonitorDisplay[] displays, IReadOnlyList<DesktopMonitor> current,
         MonitorPosition[]? positions = null)
     {
+        if (displays.Length is < 1 or > VirtualMonitorLimits.MaximumCount)
+            throw new InvalidDataException("アプリ内の画面は1～8枚で指定してください。");
         DesktopMonitor[] outputs = DesktopMonitorMap.Resolve(displays.Select(display => display.DeviceName).ToArray(),
             current, positions);
         var rectangles = outputs.Select((monitor, index) => new Rectangle(monitor.Bounds.Location,
@@ -94,7 +112,21 @@ internal sealed class EmbeddedMonitorLayout
     internal MonitorSelection WithDestinations(string[] destinations, bool keepEmbeddedSingle = false) => new(
         Monitors.Length == 1 && !keepEmbeddedSingle ? MonitorMode.Single : MonitorMode.EmbeddedDual,
         Layout: new MonitorLayoutPreference(Monitors.Select((screen, index) =>
-            new RemoteMonitor(screen.X, screen.Y, new ResolutionPreset(screen.Width, screen.Height), RatioLocks[index])).ToArray(), destinations));
+            new RemoteMonitor(screen.X, screen.Y, new ResolutionPreset(screen.Width, screen.Height), RatioLocks[index], ScreenIds[index])).ToArray(),
+            destinations, PrimaryIndex));
+
+    internal IEnumerable<Rectangle> TransportMonitors()
+    {
+        Point origin = Monitors[PrimaryIndex].Location;
+        yield return new Rectangle(Point.Empty, Monitors[PrimaryIndex].Size);
+        for (int index = 0; index < Monitors.Length; index++)
+        {
+            if (index == PrimaryIndex) continue;
+            Rectangle monitor = Monitors[index];
+            monitor.Offset(-origin.X, -origin.Y);
+            yield return monitor;
+        }
+    }
 
     internal Rectangle Source(int index)
     {
@@ -112,9 +144,11 @@ internal sealed class EmbeddedMonitorLayout
         if (sizes.SequenceEqual(Resolutions))
             return this;
         if (_customGeometry && sizes.Count == Monitors.Length)
-            return FromGeometry(MonitorGeometry.Resize(Monitors, sizes.Select(size => new Size(size.Width, size.Height)).ToArray()), RatioLocks, Displays);
+            return FromGeometry(MonitorGeometry.Resize(Monitors, sizes.Select(size => new Size(size.Width, size.Height)).ToArray()),
+                RatioLocks, Displays, PrimaryIndex, ScreenIds);
         return new(Arrange(sizes), Displays, Enumerable.Range(0, sizes.Count).Select(index =>
-            index >= RatioLocks.Length || RatioLocks[index]).ToArray());
+            index >= RatioLocks.Length || RatioLocks[index]).ToArray(), primaryIndex: PrimaryIndex < sizes.Count ? PrimaryIndex : 0,
+            screenIds: Enumerable.Range(0, sizes.Count).Select(index => index < ScreenIds.Length ? ScreenIds[index] : Guid.NewGuid()).ToArray());
     }
 
     internal Rectangle[] Arrange(IReadOnlyList<ResolutionPreset> sizes)

@@ -10,6 +10,7 @@ namespace RdpManager;
 internal sealed partial class SessionWindow
 {
     private int[]? _selectedRemoteScreens;
+    private Guid[]? _selectedRemoteScreenIds;
     private int _selectedRemoteMonitor => _selectedRemoteScreens is [int screen] ? screen : -1;
     private ResolutionPreset[] _layoutMenuResolutions = [];
     private bool _promptForPassword;
@@ -93,7 +94,17 @@ internal sealed partial class SessionWindow
                     if (_dualView == view && !_closing)
                         UpdateClipboardTools(busy: !HasConnection);
                 };
-            if (_selectedRemoteScreens?.Any(index => index >= connection.Layout.Monitors.Length) == true)
+            if (_selectedRemoteScreenIds is { } selectedIds)
+            {
+                _selectedRemoteScreens = selectedIds.Select(id => Array.IndexOf(connection.Layout.ScreenIds, id))
+                    .Where(index => index >= 0).ToArray();
+                if (_selectedRemoteScreens.Length == 0)
+                {
+                    _selectedRemoteScreens = null;
+                    _selectedRemoteScreenIds = null;
+                }
+            }
+            else if (_selectedRemoteScreens?.Any(index => index >= connection.Layout.Monitors.Length) == true)
                 _selectedRemoteScreens = null;
             if (request.FullScreenDestinations is { } destinations)
                 RememberFullScreenDestinations(destinations);
@@ -172,7 +183,17 @@ internal sealed partial class SessionWindow
                 MonitorLayout = view.MonitorLayout.WithResolutions(sizes), ResolutionOnly = true },
                 change: $"画面 {index + 1} の解像度　{previous} → {size}");
         }
-        catch (InvalidDataException ex) { ReportError(ex.Message); }
+        catch (InvalidDataException ex)
+        {
+            string? available = null;
+            foreach (ResolutionPreset candidate in ResolutionPresetStore.DefaultSizes.OrderByDescending(item => (long)item.Width * item.Height))
+            {
+                sizes[index] = candidate;
+                try { _ = view.MonitorLayout.WithResolutions(sizes); available = candidate.ToString(); break; }
+                catch (InvalidDataException) { }
+            }
+            ReportError(available is null ? ex.Message : $"{ex.Message}\n現在の配置での最大候補　{available}");
+        }
     }
 
     private void ShowMonitorResolutionMenu(Control anchor, IReadOnlyList<QuickResolutionField>? fields = null)
@@ -200,6 +221,8 @@ internal sealed partial class SessionWindow
             else
                 _singleOutputMonitor = null;
             _selectedRemoteScreens = screens;
+            _selectedRemoteScreenIds = screens is null || _dualView is not { } activeView ? null :
+                screens.Select(index => activeView.MonitorLayout.ScreenIds[index]).ToArray();
             _dualLayoutMenu.Close();
             _dualView?.SelectMonitors(screens);
             foreach (ToolStripMenuItem choice in _dualLayoutMenu.Items)

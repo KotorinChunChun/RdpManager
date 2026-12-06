@@ -1,0 +1,56 @@
+using RdpManager;
+using RdpManager.Core;
+using RdpManager.RemoteDesktop;
+using RdpManager.Windows;
+
+internal static partial class Program
+{
+    private static void VerifyVirtualMonitors0152()
+    {
+        var dimensions = Enumerable.Range(0, 8).Select(index =>
+            new Rectangle(0, 0, index % 2 == 0 ? 1024 : 720, index % 3 == 0 ? 900 : 600)).ToArray();
+        for (int count = 1; count <= 8; count++)
+        {
+            Rectangle[] grid = MonitorGeometry.ArrangeGrid(dimensions[..count]);
+            Require(MonitorGeometry.IsValid(grid), $"Grid with {count} mixed-size screens was invalid.");
+            for (int primary = 0; primary < count; primary++)
+            {
+                var layout = EmbeddedMonitorLayout.FromGeometry(grid, Enumerable.Repeat(true, count).ToArray(), primaryIndex: primary);
+                var transport = layout.TransportMonitors().ToArray();
+                Require(transport[0] == new Rectangle(Point.Empty, dimensions[primary].Size) &&
+                    layout.Resolutions.Select(size => new Size(size.Width, size.Height)).SequenceEqual(dimensions[..count].Select(screen => screen.Size)),
+                    "Primary selection changed the logical dimensions or failed to reorder the transport.");
+                var saved = layout.WithDestinations(Enumerable.Repeat("fixture", count).ToArray());
+                Profile profile = new() { Name = "Fixture", Host = "fixture.invalid", Monitors = saved };
+                profile.Validate();
+                var reloaded = EmbeddedMonitorLayout.FromSession(saved, new Size(800, 600), null, []);
+                Require(reloaded.PrimaryIndex == primary && reloaded.ScreenIds.SequenceEqual(layout.ScreenIds) &&
+                    reloaded.Monitors.SequenceEqual(layout.Monitors), "Saved screen identity or primary did not survive.");
+            }
+        }
+        try
+        {
+            var ninth = dimensions.Append(new Rectangle(0, 0, 800, 600)).ToArray();
+            _ = EmbeddedMonitorLayout.FromGeometry(MonitorGeometry.ArrangeLine(ninth), new bool[9]);
+            throw new InvalidOperationException("A ninth embedded screen was accepted.");
+        }
+        catch (InvalidDataException) { }
+
+        Rectangle[] adjacent = [new(0, 0, 800, 600), new(800, 0, 1024, 768)];
+        Require(MonitorGeometry.Snap(adjacent, 1, new Point(804, 4), 10) == new Point(800, 0) &&
+            MonitorGeometry.Snap(adjacent, 1, new Point(1020, 60), 10) == new Point(1020, 60),
+            "Snapping did not align nearby edges or moved a distant screen.");
+        Require(ResolutionPresetStore.DefaultLabels[new ResolutionPreset(8192, 8192)] == "RDP規格上限" &&
+            ResolutionPresetStore.DefaultSizes.Contains(new ResolutionPreset(8192, 4096)),
+            "The specification limit and usable fallback are not represented as presets.");
+        var local = new DesktopMonitor("fixture", new Rectangle(0, 0, 1280, 800), true, 1);
+        using var editor = new FullScreenDestinationEditor([local], [local], 0, null, new(800, 600), new ResolutionPresetStore());
+        _ = editor.Handle;
+        editor.PerformLayout();
+        var countField = ControlOf<NumericUpDown>(editor, field => field.AccessibleName == "リモート画面の枚数");
+        countField.Value = 8;
+        ButtonNamed(editor, "格子状に整列").PerformClick();
+        Require(countField.Maximum == 8 && editor.FormBorderStyle == FormBorderStyle.Sizable,
+            "The display configuration editor did not offer eight screens in a resizable window.");
+    }
+}

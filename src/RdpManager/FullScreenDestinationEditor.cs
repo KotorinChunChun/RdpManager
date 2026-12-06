@@ -26,6 +26,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         AccessibleName = "選択中の画面と表示先" };
     private readonly Label _configurationNotice = Ui.Label("");
     private readonly Control _countRow;
+    private readonly Control _arrangeTools;
     private readonly Control _resolutionRow;
     private readonly Control _dimensionsRow;
     private readonly NumericUpDown _count = new() { Minimum = 1 };
@@ -33,20 +34,31 @@ internal sealed class FullScreenDestinationEditor : EditorForm
     private readonly Panel _localMap = new() { Height = 178, BackColor = Ui.Sidebar };
     private readonly ResolutionComboBox _resolution = new()
     {
-        DropDownStyle = ComboBoxStyle.DropDownList, DropDownWidth = 240, MaxDropDownItems = 16
+        DropDownStyle = ComboBoxStyle.DropDownList, Width = 245, DropDownWidth = 370, MaxDropDownItems = 16
     };
     private readonly List<ResolutionPreset> _sizes;
     private readonly List<DesktopMonitor> _placement;
     private readonly List<Rectangle> _geometry;
     private readonly List<bool> _ratioLocks;
+    private readonly List<Guid> _screenIds;
+    private Guid _primaryScreenId;
+    private readonly Button _primary;
+    private readonly ContextMenuStrip _remoteMenu = new();
+    private readonly ContextMenuStrip _localMenu = new();
+    private int _contextScreen = -1;
+    private DesktopMonitor? _contextMonitor;
+    private Point _contextPoint;
     private readonly AspectResolutionFields _dimensions;
     private readonly Button _remove;
     private Point _dragStart;
     private Rectangle _dragBounds;
     private bool _dragging;
+    private Point _dragTarget;
+    private (int Screen, bool Insert, bool Vertical, bool Before)? _drop;
     private readonly List<Button> _remoteTiles = [];
     private readonly Button[] _localTiles;
     private readonly ToolTip _hints = new();
+    private readonly Dictionary<float, Font> _diagramFonts = [];
     private readonly IReadOnlyList<ResolutionPreset> _presets;
     private readonly IReadOnlyList<string>? _groupOrder;
     private readonly IReadOnlyDictionary<ResolutionPreset, string>? _labels;
@@ -88,8 +100,32 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         _placement = [.. placement];
         _geometry = layout is null ? [new Rectangle(0, 0, singleSize.Width, singleSize.Height)] : [.. layout.Monitors];
         _ratioLocks = layout is null ? [singleRatioLock] : [.. layout.RatioLocks];
+        _screenIds = layout is null ? [EmbeddedMonitorLayout.LegacyScreenId(0)] : [.. layout.ScreenIds];
+        _primaryScreenId = _screenIds[layout?.PrimaryIndex ?? 0];
         _dimensions = new AspectResolutionFields(_sizes[0], _ratioLocks[0]);
         _remove = Ui.Button("選択画面を外す", (_, _) => RemoveSelected());
+        _primary = Ui.Button("主画面にする", (_, _) => SetPrimary(_selected));
+        _remoteMenu.Items.Add("ここに画面を追加", null, (_, _) => AddScreen(_contextPoint));
+        _remoteMenu.Items.Add("主画面にする", null, (_, _) => { if (_contextScreen >= 0) SetPrimary(_contextScreen); });
+        _remoteMenu.Items.Add("選択画面を外す", null, (_, _) => { if (_contextScreen >= 0) RemoveSelected(); });
+        _remoteMenu.Opening += (_, _) =>
+        {
+            _remoteMenu.Items[0].Enabled = _sizes.Count < VirtualMonitorLimits.MaximumCount;
+            _remoteMenu.Items[1].Enabled = _contextScreen >= 0 && _screenIds[_contextScreen] != _primaryScreenId;
+            _remoteMenu.Items[2].Enabled = _contextScreen >= 0 && _sizes.Count > 1;
+        };
+        _remoteMap.MouseUp += (_, args) =>
+        {
+            if (args.Button != MouseButtons.Right) return;
+            OpenRemoteMenu(-1, args.Location);
+        };
+        _localMenu.Items.Add("接続先の主画面にする", null, (_, _) =>
+        {
+            if (_contextMonitor is not { } monitor) return;
+            _standardSelection.Add(monitor.DeviceName);
+            _standardPrimary = monitor.DeviceName;
+            RefreshMaps();
+        });
         _localTiles = new Button[monitors.Length];
         try { (_presets, _groupOrder, _labels) = presets.GetSelection(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -114,12 +150,19 @@ internal sealed class FullScreenDestinationEditor : EditorForm
                     _placement[_selected] = monitor;
                 RefreshMaps();
             };
+            tile.MouseUp += (_, args) =>
+            {
+                if (args.Button != MouseButtons.Right || !UsesStandard || _standardScope.SelectedIndex == 0) return;
+                _contextMonitor = monitor;
+                _localMenu.Show(tile, args.Location);
+            };
             _hints.SetToolTip(tile, $"{caption}　{monitor.Bounds.Width} × {monitor.Bounds.Height}");
             _localTiles[index] = tile;
             _localMap.Controls.Add(tile);
         }
 
-        _count.Maximum = Math.Max(4, _sizes.Count);
+        _count.Maximum = VirtualMonitorLimits.MaximumCount;
+        _count.Width = 130;
         _count.Value = _sizes.Count;
         _count.ValueChanged += (_, _) => ChangeCount((int)_count.Value);
         _remoteMap.ClientSizeChanged += (_, _) => PositionTiles();
@@ -131,7 +174,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         };
         _dimensions.Changed += () => SetResolution(_dimensions.Size);
         _dimensions.Lock.CheckedChanged += (_, _) => _ratioLocks[_selected] = _dimensions.Lock.Checked;
-        _countRow = Ui.Row(_count, _remove);
+        _countRow = Ui.Row(_count, Ui.Button("画面を追加", (_, _) => AddScreen()), _remove, _primary);
         _resolutionRow = Ui.Row(_resolution, _custom);
         _dimensionsRow = Ui.Row(_dimensions.Width, Ui.Label("×"), _dimensions.Height, _dimensions.Lock);
         _count.AccessibleName = "リモート画面の枚数";
@@ -142,6 +185,11 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         AddField("リモート画面の枚数", _countRow);
         AddField("", _recordingConnection);
         AddField("リモート画面の配置", _remoteMap);
+        var arrangeTools = Ui.Row(Ui.Button("横一列", (_, _) => Arrange(MonitorGeometry.ArrangeLine(_geometry))),
+            Ui.Button("上端をY=0に揃える", (_, _) => Arrange(_geometry.Select(rectangle => new Rectangle(rectangle.X, 0, rectangle.Width, rectangle.Height)).ToArray())),
+            Ui.Button("格子状に整列", (_, _) => Arrange(MonitorGeometry.ArrangeGrid(_geometry))));
+        _arrangeTools = arrangeTools;
+        AddField("配置操作", arrangeTools);
         AddField("選択中の画面", _selectedDetails);
         AddField("選択画面の解像度", _resolutionRow);
         AddField("幅 × 高さ", _dimensionsRow);
@@ -156,11 +204,18 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             if (!_expandingOptions)
                 SetFieldVisible(_dimensionsRow, !UsesStandard && _custom.Checked);
         };
+        UseResizableFields(new Size(900, 760), new Size(680, 580), _remoteMap, _localMap);
         CreateRemoteTiles();
         SelectScreen(Math.Clamp(currentSource, 0, _sizes.Count - 1));
         RefreshMode();
         if (startupNotice is not null) ShowError(startupNotice);
-        Disposed += (_, _) => _hints.Dispose();
+        Disposed += (_, _) =>
+        {
+            _hints.Dispose();
+            _remoteMenu.Dispose();
+            _localMenu.Dispose();
+            foreach (Font font in _diagramFonts.Values) font.Dispose();
+        };
     }
 
 
@@ -171,6 +226,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         SetFieldVisible(_countRow, !UsesStandard);
         SetFieldVisible(_recordingConnection, !UsesStandard && _sizes.Count == 1);
         SetFieldVisible(_remoteMap, !UsesStandard);
+        SetFieldVisible(_arrangeTools, !UsesStandard);
         SetFieldVisible(_selectedDetails, !UsesStandard);
         SetFieldVisible(_resolutionRow, !UsesStandard);
         SetFieldVisible(_dimensionsRow, !UsesStandard && _custom.Checked);
@@ -281,7 +337,8 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             _placement.RemoveRange(count, _placement.Count - count);
             _geometry.RemoveRange(count, _geometry.Count - count);
             _ratioLocks.RemoveRange(count, _ratioLocks.Count - count);
-            RepairGeometry();
+            _screenIds.RemoveRange(count, _screenIds.Count - count);
+            EnsurePrimary();
         }
         while (_sizes.Count < count)
         {
@@ -291,6 +348,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             var edge = _geometry.MaxBy(screen => screen.Right);
             _geometry.Add(new Rectangle(edge.Right, edge.Top, size.Width, size.Height));
             _ratioLocks.Add(_ratioLocks[0]);
+            _screenIds.Add(Guid.NewGuid());
         }
         CreateRemoteTiles();
         SelectScreen(Math.Min(_selected, count - 1));
@@ -305,15 +363,64 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         _geometry.RemoveAt(_selected);
         _placement.RemoveAt(_selected);
         _ratioLocks.RemoveAt(_selected);
-        RepairGeometry();
+        _screenIds.RemoveAt(_selected);
+        EnsurePrimary();
         _count.Value = _sizes.Count;
     }
 
-    private void RepairGeometry()
+    private void EnsurePrimary()
     {
-        Rectangle[] next = [.. _geometry];
-        MonitorGeometry.Repair(next);
+        if (!_screenIds.Contains(_primaryScreenId))
+            _primaryScreenId = _screenIds[Math.Min(_selected, _screenIds.Count - 1)];
+    }
+
+    private void SetPrimary(int index)
+    {
+        _primaryScreenId = _screenIds[index];
+        SelectScreen(index);
+    }
+
+    private void AddScreen(Point? location = null)
+    {
+        if (_sizes.Count == VirtualMonitorLimits.MaximumCount) return;
+        _count.Value++;
+        if (location is Point point)
+        {
+            var closest = _geometry.Take(_geometry.Count - 1)
+                .MinBy(screen => Math.Abs(screen.X + screen.Width / 2 - point.X) + Math.Abs(screen.Y + screen.Height / 2 - point.Y));
+            Rectangle added = _geometry[^1];
+            bool after = point.X >= closest.X + closest.Width / 2;
+            _geometry[^1] = new Rectangle(after ? closest.Right : closest.Left - added.Width, closest.Top, added.Width, added.Height);
+        }
+        SelectScreen(_sizes.Count - 1);
+    }
+
+    private void OpenRemoteMenu(int index, Point client)
+    {
+        if (index >= 0) SelectScreen(index);
+        _contextScreen = index;
+        Rectangle[] tiles = DesktopMonitorMap.DiagramBounds(_geometry, _remoteMap.ClientSize);
+        double factor = (double)_geometry[0].Width / Math.Max(1, tiles[0].Width);
+        _contextPoint = new Point(_geometry[0].X + (int)Math.Round((client.X - tiles[0].X) * factor),
+            _geometry[0].Y + (int)Math.Round((client.Y - tiles[0].Y) * factor));
+        _remoteMenu.Show(_remoteMap, client);
+    }
+
+    private void Arrange(Rectangle[] next)
+    {
         ReplaceGeometry(next);
+        ShowError("");
+        RefreshMaps();
+    }
+
+    protected override bool ProcessCmdKey(ref Message message, Keys keyData)
+    {
+        if (!UsesStandard && keyData == Keys.Delete && _remoteMap.ContainsFocus && _sizes.Count > 1)
+        {
+            RemoveSelected();
+            return true;
+        }
+        return base.ProcessCmdKey(ref message, keyData);
     }
 
     private void ReplaceGeometry(Rectangle[] next)
@@ -330,19 +437,40 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         var sizes = _sizes.Select((item, index) => index == _selected ? size : item).ToArray();
         try
         {
-            ReplaceGeometry(MonitorGeometry.Resize(_geometry, sizes.Select(item => new Size(item.Width, item.Height)).ToArray()));
+            var next = ResizeGeometry(sizes);
+            _ = EmbeddedMonitorLayout.FromGeometry(next, [.. _ratioLocks]);
+            ReplaceGeometry(next);
             _sizes[_selected] = size;
             ShowError("");
         }
         catch (InvalidDataException ex)
         {
             _dimensions.SetPreset(_sizes[_selected]);
-            ShowError(ex.Message);
+            ShowError(ex.Message + LargestAvailable());
         }
         _resolution.SetChoices(_presets.Contains(_sizes[_selected]) ? _presets : [.. _presets, _sizes[_selected]],
             groupOrder: _groupOrder, labels: _labels);
         _resolution.SelectedItem = _sizes[_selected];
         RefreshMaps();
+    }
+
+    private Rectangle[] ResizeGeometry(IReadOnlyList<ResolutionPreset> sizes) =>
+        MonitorGeometry.Resize(_geometry, sizes.Select(size => new Size(size.Width, size.Height)).ToArray());
+
+    private string LargestAvailable()
+    {
+        foreach (var size in _presets.Concat(ResolutionPresetStore.DefaultSizes).Distinct()
+            .OrderByDescending(size => (long)size.Width * size.Height))
+        {
+            try
+            {
+                _ = EmbeddedMonitorLayout.FromGeometry(ResizeGeometry(_sizes.Select((current, index) =>
+                    index == _selected ? size : current).ToArray()), [.. _ratioLocks]);
+                return $"\n現在の配置での最大候補　{size}";
+            }
+            catch (InvalidDataException) { }
+        }
+        return "";
     }
 
     private void CreateRemoteTiles()
@@ -370,20 +498,23 @@ internal sealed class FullScreenDestinationEditor : EditorForm
                 if (!_dragging && Math.Abs(delta.X) + Math.Abs(delta.Y) < LogicalToDeviceUnits(6)) return;
                 _dragging = true;
                 tile.BringToFront();
-                tile.Location = new Point(_dragBounds.X + delta.X, _dragBounds.Y + delta.Y);
+                PreviewMove(index, tile, delta);
             };
             tile.MouseUp += (_, args) =>
             {
+                if (args.Button == MouseButtons.Right)
+                {
+                    OpenRemoteMenu(index, _remoteMap.PointToClient(tile.PointToScreen(args.Location)));
+                    return;
+                }
                 if (args.Button != MouseButtons.Left || _dragBounds.IsEmpty) return;
                 if (_dragging)
                 {
-                    Rectangle screen = _geometry[index];
-                    double scale = (double)screen.Width / Math.Max(1, _dragBounds.Width);
-                    var target = new Point(screen.X + (int)Math.Round((Cursor.Position.X - _dragStart.X) * scale),
-                        screen.Y + (int)Math.Round((Cursor.Position.Y - _dragStart.Y) * scale));
-                    MoveRemoteScreen(index, target);
+                    PreviewMove(index, tile, new Point(Cursor.Position.X - _dragStart.X, Cursor.Position.Y - _dragStart.Y));
+                    ApplyMove(index);
                 }
                 _dragging = false;
+                _drop = null;
                 _dragBounds = Rectangle.Empty;
                 SelectScreen(index);
             };
@@ -391,6 +522,70 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             _remoteMap.Controls.Add(tile);
         }
         _remoteMap.ResumeLayout();
+    }
+
+    private void PreviewMove(int index, Button tile, Point delta)
+    {
+        Rectangle screen = _geometry[index];
+        double scale = (double)screen.Width / Math.Max(1, _dragBounds.Width);
+        Point requested = new(screen.X + (int)Math.Round(delta.X * scale), screen.Y + (int)Math.Round(delta.Y * scale));
+        bool free = (ModifierKeys & Keys.Alt) != 0;
+        _dragTarget = free ? requested : MonitorGeometry.Snap(_geometry, index, requested,
+            Math.Max(1, (int)Math.Ceiling(LogicalToDeviceUnits(8) * scale)));
+        _drop = free ? null : DropAt(index, _remoteMap.PointToClient(Cursor.Position));
+        tile.Location = new Point(_dragBounds.X + (int)Math.Round((_dragTarget.X - screen.X) / scale),
+            _dragBounds.Y + (int)Math.Round((_dragTarget.Y - screen.Y) / scale));
+        for (int candidate = 0; candidate < _remoteTiles.Count; candidate++)
+            _remoteTiles[candidate].FlatAppearance.BorderColor = _drop is { } drop && drop.Screen == candidate
+                ? drop.Insert ? Color.Gold : Color.LightSkyBlue : Color.White;
+        _selectedDetails.Text = _drop is { } displayed ?
+            displayed.Insert ? $"画面 {displayed.Screen + 1} の境界に挿入" : $"画面 {displayed.Screen + 1} と入れ替え" :
+            $"画面 {index + 1}　({_dragTarget.X}, {_dragTarget.Y})";
+    }
+
+    private (int Screen, bool Insert, bool Vertical, bool Before)? DropAt(int source, Point pointer)
+    {
+        for (int index = 0; index < _remoteTiles.Count; index++)
+        {
+            if (index == source) continue;
+            Rectangle bounds = _remoteTiles[index].Bounds;
+            if (!bounds.Contains(pointer)) continue;
+            int left = pointer.X - bounds.Left, right = bounds.Right - pointer.X;
+            int top = pointer.Y - bounds.Top, bottom = bounds.Bottom - pointer.Y;
+            int side = Math.Min(left, right), horizontal = Math.Min(top, bottom);
+            int tolerance = Math.Min(LogicalToDeviceUnits(12), Math.Min(bounds.Width, bounds.Height) / 4);
+            bool vertical = horizontal < side;
+            return (index, Math.Min(side, horizontal) <= tolerance, vertical, vertical ? top <= bottom : left <= right);
+        }
+        return null;
+    }
+
+    private void ApplyMove(int source)
+    {
+        if (_drop is not { } drop)
+        {
+            _geometry[source] = new Rectangle(_dragTarget, _geometry[source].Size);
+            return;
+        }
+        int target = drop.Screen;
+        if (drop.Insert)
+        {
+            var order = Enumerable.Range(0, _geometry.Count).Where(index => index != source)
+                .OrderBy(index => drop.Vertical ? _geometry[index].Y : _geometry[index].X).ToList();
+            order.Insert(order.IndexOf(target) + (drop.Before ? 0 : 1), source);
+            Arrange(MonitorGeometry.ArrangeLine(_geometry, order, drop.Vertical));
+            return;
+        }
+
+        try
+        {
+            Size[] sizes = _geometry.Select(screen => screen.Size).ToArray();
+            (sizes[source], sizes[target]) = (sizes[target], sizes[source]);
+            Rectangle[] slots = MonitorGeometry.Resize(_geometry, sizes);
+            (slots[source], slots[target]) = (slots[target], slots[source]);
+            Arrange(slots);
+        }
+        catch (InvalidDataException ex) { ShowError(ex.Message); }
     }
 
     internal bool MoveRemoteScreen(int index, Point target)
@@ -409,6 +604,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         _dimensions.SetPreset(size);
         _dimensions.Lock.Checked = _ratioLocks[index];
         _remove.Enabled = _sizes.Count > 1;
+        _primary.Enabled = _screenIds[index] != _primaryScreenId;
         _resolution.SetChoices(_presets.Contains(size) ? _presets : [.. _presets, size], groupOrder: _groupOrder, labels: _labels);
         _resolution.SelectedItem = size;
         _resolution.AccessibleDescription = $"画面 {index + 1} の解像度";
@@ -426,16 +622,42 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         {
             var tile = _remoteTiles[index];
             tile.Bounds = sourceRectangles[index];
-            string full = $"画面 {index + 1}\n{_sizes[index]}";
-            Size needed = TextRenderer.MeasureText(full, tile.Font);
-            int padding = LogicalToDeviceUnits(5);
-            tile.Text = tile.Width >= needed.Width + padding && tile.Height >= needed.Height + padding
-                ? full : (index + 1).ToString();
+            string name = $"画面 {index + 1}";
+            string primary = _screenIds[index] == _primaryScreenId ? "（主）" : "";
+            FitLabel(tile, $"{name}{primary}\n{_sizes[index]}", $"{index + 1}{primary}");
+            tile.FlatAppearance.BorderColor = Color.White;
+            _hints.SetToolTip(tile, $"{name}{primary}　{_sizes[index]}　→ {_placement[index].Caption}");
         }
 
         Rectangle[] monitorRectangles = DesktopMonitorMap.DiagramBounds(_monitors, _localMap.ClientSize);
         for (int index = 0; index < monitorRectangles.Length; index++)
-            _localTiles[index].Bounds = monitorRectangles[index];
+        {
+            var tile = _localTiles[index];
+            tile.Bounds = monitorRectangles[index];
+            FitLabel(tile, $"{tile.AccessibleName}\n{tile.AccessibleDescription}", $"{index + 1}");
+        }
+    }
+
+    private void FitLabel(Button tile, string full, string compact)
+    {
+        var available = new Size(Math.Max(1, tile.Width - LogicalToDeviceUnits(6)),
+            Math.Max(1, tile.Height - LogicalToDeviceUnits(5)));
+        const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
+        foreach (string label in new[] { full, compact })
+            for (float points = Font.SizeInPoints; points >= 5; points -= 1)
+            {
+                if (!_diagramFonts.TryGetValue(points, out Font? font))
+                {
+                    font = new Font(Font.FontFamily, points);
+                    _diagramFonts.Add(points, font);
+                }
+                Size measured = TextRenderer.MeasureText(label, font, available, flags);
+                if (measured.Width > available.Width || measured.Height > available.Height) continue;
+                tile.Font = font;
+                tile.Text = label;
+                return;
+            }
+        tile.Text = "";
     }
 
     private void RefreshMaps()
@@ -463,13 +685,20 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             bool highlighted = UsesStandard ? description == "使用" : _placement[_selected] == monitor;
             tile.BackColor = highlighted ? Ui.Accent : Ui.Sidebar;
         }
-        _selectedDetails.Text = $"画面 {_selected + 1}　{_sizes[_selected]}　→ {_placement[_selected].Caption}";
+        _selectedDetails.Text = $"画面 {_selected + 1}{(_screenIds[_selected] == _primaryScreenId ? "（主）" : "")}　{_sizes[_selected]}　→ {_placement[_selected].Caption}";
         int used = UsesStandard ? (standardAll ? _monitors.Length : StandardSelection().Length) : _placement.Distinct().Count();
         _localCount.Text = $"{used} 枚";
-        _configurationNotice.Text = UsesStandard && !standardAll ? StandardSelectionError() ?? "" : "";
+        _configurationNotice.Text = UsesStandard ? (standardAll ? "" : StandardSelectionError() ?? "") : LayoutIssue();
         if (AcceptButton is Button apply)
             apply.Enabled = _configurationNotice.Text.Length == 0;
         PositionTiles();
+    }
+
+    private string LayoutIssue()
+    {
+        try { _ = EmbeddedMonitorLayout.FromGeometry([.. _geometry], [.. _ratioLocks]); }
+        catch (InvalidDataException ex) { return ex.Message; }
+        return "";
     }
 
     private DesktopMonitor[] StandardSelection() => _monitors.Where(monitor => _standardSelection.Contains(monitor.DeviceName))
@@ -504,8 +733,10 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             return;
         }
 
-        LayoutResult = _layout is not null && _layout.Monitors.SequenceEqual(_geometry) && _layout.RatioLocks.SequenceEqual(_ratioLocks)
-            ? _layout : EmbeddedMonitorLayout.FromGeometry([.. _geometry], [.. _ratioLocks]);
+        int primary = _screenIds.IndexOf(_primaryScreenId);
+        LayoutResult = _layout is not null && _layout.Monitors.SequenceEqual(_geometry) && _layout.RatioLocks.SequenceEqual(_ratioLocks) &&
+            _layout.PrimaryIndex == primary && _layout.ScreenIds.SequenceEqual(_screenIds)
+            ? _layout : EmbeddedMonitorLayout.FromGeometry([.. _geometry], [.. _ratioLocks], primaryIndex: primary, screenIds: [.. _screenIds]);
         Result = _placement.Select(monitor => monitor.DeviceName).ToArray();
         bool sameLayout = _layout is not null ? ReferenceEquals(LayoutResult, _layout) :
             _sizes.Count == 1 && _sizes[0] == _initialSize && _ratioLocks[0] == _initialRatio;
@@ -517,8 +748,6 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             SelectionResult = saved;
         else
         {
-            if (Result.Length > 4)
-                throw new InvalidDataException("新しい画面構成は4画面まで指定できます。");
             SelectionResult = LayoutResult.WithDestinations(Result, _recordingConnection.Checked) with
             {
                 Positions = _placement.Select(monitor => monitor.Position).ToArray()

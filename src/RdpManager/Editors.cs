@@ -72,11 +72,27 @@ internal abstract class EditorForm : Form
         _layout.AutoSize = false;
         _layout.Dock = DockStyle.Fill;
         _layout.RowStyles[0] = new RowStyle(SizeType.Percent, 100);
-        _fields.Dispose();
-        _layout.Controls.Add(content, 0, 0);
+        if (!ReferenceEquals(content, _fields))
+        {
+            _fields.Dispose();
+            _layout.Controls.Add(content, 0, 0);
+        }
 
         _hasCustomPlacement = true;
         Load += (_, _) => DialogPlacement.Move(this, Owner, PlacementAnchor);
+    }
+
+    protected void UseResizableFields(Size preferred, Size minimum, params Control[] growingFields)
+    {
+        UseResizableContent(_fields, preferred, minimum);
+        _fields.AutoSize = false;
+        _fields.ColumnStyles[1] = new ColumnStyle(SizeType.Percent, 100);
+        foreach (Control field in growingFields)
+        {
+            field.Dock = DockStyle.Fill;
+            _fields.RowStyles[_fields.GetRow(field)] = new RowStyle(SizeType.Percent, 100f / growingFields.Length);
+        }
+        _layout.GetControlFromPosition(0, 2)!.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
     }
 
     protected void UseScrollableFields(Rectangle? testArea = null)

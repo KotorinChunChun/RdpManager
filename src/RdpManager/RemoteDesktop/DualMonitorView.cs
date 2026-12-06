@@ -180,14 +180,14 @@ internal sealed class DualMonitorView : Control
             start.Environment["RDPMANAGER_AUDIO_MICROPHONE"] = AudioDeviceArgument(options?.Microphone);
             foreach (string value in new[] { profile.Address, profile.UserName, Convert.ToHexString(pin) })
                 start.ArgumentList.Add(value);
-            if (_monitors.Displays is null && _monitors.Monitors is [var first, var second] && first.Size == second.Size &&
+            if (_monitors.PrimaryIndex == 0 && _monitors.Displays is null && _monitors.Monitors is [var first, var second] && first.Size == second.Size &&
                 second.Location == new Point(first.Width, 0))
             {
                 start.ArgumentList.Add(FormattableString.Invariant($"{_monitors.Monitors[0].Width}"));
                 start.ArgumentList.Add(FormattableString.Invariant($"{_monitors.Monitors[0].Height}"));
             }
             else
-                foreach (Rectangle monitor in _monitors.Monitors)
+                foreach (Rectangle monitor in _monitors.TransportMonitors())
                     start.ArgumentList.Add(FormattableString.Invariant($"{monitor.X},{monitor.Y},{monitor.Width},{monitor.Height}"));
             _process = Process.Start(start) ?? throw new InvalidOperationException("複数画面の接続を起動できません。");
             _process.ErrorDataReceived += (_, _) => { };

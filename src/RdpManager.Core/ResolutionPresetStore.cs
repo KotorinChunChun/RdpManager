@@ -86,7 +86,10 @@ public sealed class ResolutionPresetStore(string? path = null)
         new(3440, 1440),
         new(3456, 1944),
         new(3840, 2160),
-        new(5120, 2160)
+        new(5120, 2160),
+        new(7680, 4320),
+        new(8192, 4096),
+        new(8192, 8192)
     ]);
 
     public static IReadOnlyList<string> DefaultGroupOrder { get; } = Array.AsReadOnly(["4:3", "16:9", "16:10", "21:9", "9:16", "その他"]);
@@ -115,6 +118,8 @@ public sealed class ResolutionPresetStore(string? path = null)
             [new(2560, 1080)] = "WFHD",
             [new(3440, 1440)] = "UWQHD",
             [new(5120, 2160)] = "5K2K",
+            [new(7680, 4320)] = "8K UHD",
+            [new(8192, 8192)] = "RDP規格上限",
             [new(750, 1334)] = "iPhone SE3",
             [new(1080, 1920)] = "FHD",
             [new(2532, 1170)] = "iPhone 16e",

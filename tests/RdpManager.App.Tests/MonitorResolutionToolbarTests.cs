@@ -18,7 +18,8 @@ internal static partial class Program
         var profile = new Profile { Name = "解像度検証", Host = "127.0.0.1", Monitors = selection };
         var store = new ResolutionPresetStore();
         store.SaveChoices(store.List(), [chosen], favoritesOnly: true);
-        using var window = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => false, () => { }, store)
+        using var window = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => false, () => { }, store,
+            preferences: () => new GlobalPreferences { ConfirmResolutionReconnect = true })
         {
             MinimumSize = Size.Empty, ClientSize = new Size(1800, 500)
         };
@@ -188,9 +189,9 @@ internal static partial class Program
             var sizes = ControlOf<ResolutionComboBox>(form);
             var remoteBounds = remote.RectangleToScreen(remote.ClientRectangle);
             var localBounds = local.RectangleToScreen(local.ClientRectangle);
-            Require(count.Value == 2 && count.Maximum == 4 && remote.Width >= 480 && local.Width >= 480 &&
+            Require(count.Value == 2 && count.Maximum == VirtualMonitorLimits.MaximumCount && remote.Width >= 480 && local.Width >= 480 &&
                 remote.Height >= 130 && local.Height >= 160 && remoteBounds.Bottom < localBounds.Top,
-                "The two monitor diagrams are missing, too small or overlap.");
+                $"The two monitor diagrams are missing, too small or overlap: remote={remoteBounds}, local={localBounds}.");
             var left = ButtonNamed(remote, "画面 1");
             var right = ButtonNamed(remote, "画面 2");
             Require(left.Right <= right.Left && left.Width >= 90 && right.Width >= 90 &&
@@ -223,7 +224,7 @@ internal static partial class Program
         UseModal<FullScreenDestinationEditor>(() => regular.ShowDialog(owner), form =>
         {
             var count = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "リモート画面の枚数");
-            Require(count.Enabled && count.Value == 1 && count.Maximum == 4, "An ActiveX session cannot add monitors.");
+            Require(count.Enabled && count.Value == 1 && count.Maximum == VirtualMonitorLimits.MaximumCount, "An ActiveX session cannot add monitors.");
             count.Value = 2;
             Require(form.MoveRemoteScreen(1, new Point(214, -768)), "Dragging one monitor above the primary was refused.");
             ButtonNamed(form, "画面 2").PerformClick();

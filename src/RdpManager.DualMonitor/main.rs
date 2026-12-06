@@ -346,7 +346,7 @@ fn parse_layout(args: &[String]) -> anyhow::Result<(Vec<Monitor>, u16, u16)> {
             .collect::<anyhow::Result<Vec<_>>>()?,
     };
     ensure!(
-        (1..=16).contains(&rectangles.len()) && rectangles[0][..2] == [0, 0],
+        (1..=8).contains(&rectangles.len()) && rectangles[0][..2] == [0, 0],
         "Invalid primary monitor or monitor count"
     );
     let mut monitors = Vec::with_capacity(rectangles.len());

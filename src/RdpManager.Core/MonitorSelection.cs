@@ -5,21 +5,35 @@ namespace RdpManager.Core;
 
 public enum MonitorMode { Single, All, Selected, EmbeddedDual }
 
+public static class VirtualMonitorLimits
+{
+    public const int MaximumCount = 8;
+    public const int MaximumSide = 8192;
+    public const int MaximumFrameSide = 32766;
+    public const long MaximumFramePixels = 32L * 1024 * 1024;
+}
+
 [method: JsonConstructor]
 public readonly record struct MonitorDisplay(string DeviceName, ResolutionPreset? Resolution = null, bool LockAspectRatio = true);
 
-public readonly record struct RemoteMonitor(int X, int Y, ResolutionPreset Resolution, bool LockAspectRatio = true);
+public readonly record struct RemoteMonitor(int X, int Y, ResolutionPreset Resolution, bool LockAspectRatio = true,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid Id = default);
 
 public readonly record struct MonitorPosition(int X, int Y);
 
-public sealed record MonitorLayoutPreference(RemoteMonitor[] Screens, string[] Destinations)
+public sealed record MonitorLayoutPreference(RemoteMonitor[] Screens, string[] Destinations,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int PrimaryIndex = 0)
 {
     public bool Matches(MonitorLayoutPreference? other) => other is not null &&
-        Screens.SequenceEqual(other.Screens) && Destinations.SequenceEqual(other.Destinations, StringComparer.OrdinalIgnoreCase);
+        PrimaryIndex == other.PrimaryIndex && Screens.SequenceEqual(other.Screens) &&
+        Destinations.SequenceEqual(other.Destinations, StringComparer.OrdinalIgnoreCase);
 
     internal void Validate(MonitorMode mode)
     {
-        if (Screens is not { Length: >= 1 and <= 4 } || Destinations is null || Destinations.Length != Screens.Length ||
+        if (Screens is not { Length: >= 1 and <= VirtualMonitorLimits.MaximumCount } ||
+            (uint)PrimaryIndex >= Screens.Length || Destinations is null || Destinations.Length != Screens.Length ||
+            Screens.Where(screen => screen.Id != Guid.Empty).Select(screen => screen.Id).Distinct().Count() !=
+                Screens.Count(screen => screen.Id != Guid.Empty) ||
             (mode is not (MonitorMode.Single or MonitorMode.EmbeddedDual) || mode == MonitorMode.Single && Screens.Length != 1) ||
             Screens[0].X != 0 || Screens[0].Y != 0 ||
             Screens.Any(screen => !screen.Resolution.IsValid || screen.X is < -32766 or > 32766 || screen.Y is < -32766 or > 32766) ||
@@ -68,7 +82,7 @@ public readonly record struct MonitorSelection(MonitorMode Mode, string? Ids = n
         bool standard = Mode == MonitorMode.Selected;
         if (Displays is { } displays &&
             (Mode is not (MonitorMode.Selected or MonitorMode.EmbeddedDual) ||
-             displays.Length is < 1 or > 16 ||
+             displays.Length < 1 || displays.Length > (standard ? 16 : VirtualMonitorLimits.MaximumCount) ||
              displays.Select(item => item.DeviceName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != displays.Length ||
              displays.Any(item => string.IsNullOrWhiteSpace(item.DeviceName) || item.DeviceName.Any(char.IsControl) ||
                  item.Resolution is { IsValid: false } || standard && item.Resolution is not null)))
