@@ -1,3 +1,5 @@
+#include "RdpManagerSetupRestart.iss"
+
 var
   PreviousRunMode, PreviousRunDirectory: String;
 
@@ -51,7 +53,7 @@ begin
   if CurStep <> ssDone then Exit;
   Directory := ExpandConstant('{app}');
   if (PreviousRunMode = '') or (CompareText(PreviousRunDirectory, Directory) <> 0) or
-     (ExpandConstant('{param:KOTORINTOYS_MANAGED_UPDATE|}') = '1') then Exit;
+     HasNoRestartApplicationsSwitch or (ExpandConstant('{param:KOTORINTOYS_MANAGED_UPDATE|}') = '1') then Exit;
   if not InvokeRdpManagerLifecycle('restart', Directory, ' "{#ProductVersion}" ' + PreviousRunMode, MessageText) then
   begin
     Log(MessageText);

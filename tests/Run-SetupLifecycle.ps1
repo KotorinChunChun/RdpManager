@@ -19,6 +19,7 @@ $appId = "KotorinToys.$product"
 $id = $product.ToLowerInvariant()
 $exe = Join-Path $target "$product.exe"
 $uninstallKey = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/$($appId)_is1"
+$fixtureShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) "$product.lnk"
 New-Item -ItemType Directory -Path $run | Out-Null
 "ログ保存先 $run"
 
@@ -56,10 +57,10 @@ function Build-Setup([string]$script, [string]$payload, [string]$number, [string
     return Join-Path $output "$product-$number-setup.exe"
 }
 
-function Invoke-Setup([string]$file, [string]$case, [string]$directory = $target, [switch]$Managed) {
+function Invoke-Setup([string]$file, [string]$case, [string]$directory = $target, [string[]]$ExtraSwitches = @()) {
     $log = Join-Path $run "$case.log"
     $arguments = '/VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /NOICONS /DIR="' + $directory + '" /LOG="' + $log + '"'
-    if ($Managed) { $arguments += ' /KOTORINTOYS_MANAGED_UPDATE=1' }
+    if ($ExtraSwitches.Count) { $arguments += ' ' + ($ExtraSwitches -join ' ') }
     $process = Start-Process -FilePath $file -ArgumentList $arguments -WindowStyle Hidden -PassThru
     try {
         Require ($process.WaitForExit(45000)) "$case のセットアップが完了しませんでした"
@@ -134,7 +135,7 @@ function Check-Data {
 }
 
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-Require (!(Test-Path -LiteralPath $uninstallKey)) '試験用の製品IDが既に使われています'
+Require (!(Test-Path -LiteralPath $uninstallKey) -and !(Test-Path -LiteralPath $fixtureShortcut)) '試験用の製品IDが既に使われています'
 $legacy = Join-Path $run 'LegacyManagementEndpoint.cs'
 git -C $root show refs/tags/v0.1.5:src/RdpManager/Integration/ManagementEndpoint.cs | Set-Content -LiteralPath $legacy -Encoding utf8
 Publish "$hostRoot/src/KotorinToys.Maintenance/KotorinToys.Maintenance.csproj" 'maintenance-obj' "$run/maintenance"
@@ -145,6 +146,16 @@ Publish-Fixture $oldVersion $first
 Publish-Fixture $version $second
 $initial = Build-Setup "$hostRoot/installers/product.iss" $first $oldVersion 'initial'
 $updated = Build-Setup "$root/tools/RdpManagerSetup.iss" $second $version 'updated'
+# .NETの導入経路は使わない。万一既存ランタイムが見つからなくても、ハッシュ照合で停止する。
+$runtimeFixture = Join-Path $run 'runtime-fixture.bin'
+'fixture' | Set-Content -LiteralPath $runtimeFixture -Encoding ascii
+$standardHash = (Get-FileHash -LiteralPath $updated).Hash
+$fullOutput = Join-Path $run 'full'
+$fullArguments = @('--quiet-progress',"--define=ProductVersion=$version","--define=OutputDirectory=$fullOutput",
+    "--define=RuntimeInstaller=$runtimeFixture",('--define=RuntimeSha256=' + ('0' * 64)),
+    "--define=StandardInstaller=$updated","--define=StandardSha256=$standardHash","$root/tools/RdpManagerFullSetup.iss")
+& $compiler @fullArguments *> (Join-Path $run 'build-full.log')
+$full = Join-Path $fullOutput "RdpManager-$version-setup-full.exe"
 $failureScript = Join-Path $run 'InstallFailure.iss'
 @"
 #include "$root/tools/RdpManagerSetup.iss"
@@ -175,7 +186,8 @@ try {
         Reset-Fixture $case
         Set-Content -LiteralPath "$target/mode.txt" -Value delay
         $previous = Start-Fixture $visible
-        Require ((Invoke-Setup $updated $case) -eq 0 -and $previous.HasExited) "正常終了を確認できません [$case]"
+        $unrelated = if ($visible) { @('/LIFECYCLETEST=/NORESTARTAPPLICATIONS', '/NORESTARTAPPLICATIONS=0') } else { @() }
+        Require ((Invoke-Setup $updated $case -ExtraSwitches $unrelated) -eq 0 -and $previous.HasExited) "正常終了を確認できません [$case]"
         $new = Wait-Fixture $version $visible
         Require ($new.Id -ne $previous.Id -and (Count-Launches) -eq 2) "更新後に1回だけ再起動できません [$case]"
         Check-Data
@@ -205,12 +217,21 @@ try {
     Check-Data
     'PASS wrong installation directory / original process preserved'
 
-    Reset-Fixture 'managed'
-    $previous = Start-Fixture $false
-    Require ((Invoke-Setup $updated 'managed' -Managed) -eq 0 -and $previous.HasExited) '管理経由の更新に失敗しました'
-    Require (@(Get-FixtureProcess).Count -eq 0 -and (Count-Launches) -eq 1) '管理経由でセットアップが再起動しました'
-    Check-Data
-    'PASS managed / restart belongs to caller'
+    $hostSwitches = @('/RESTARTEXITCODE=3010','/NOCLOSEAPPLICATIONS','/NOFORCECLOSEAPPLICATIONS','/NORESTARTAPPLICATIONS')
+    foreach ($testCase in @(
+        @{ Name = 'managed-native'; Setup = $updated; Switches = $hostSwitches },
+        @{ Name = 'managed-existing'; Setup = $updated; Switches = @('/KOTORINTOYS_MANAGED_UPDATE=1') },
+        @{ Name = 'managed-full'; Setup = $full; Switches = $hostSwitches }
+    )) {
+        $case = $testCase.Name
+        Reset-Fixture $case
+        $previous = Start-Fixture $false
+        Require ((Invoke-Setup $testCase.Setup $case -ExtraSwitches $testCase.Switches) -eq 0 -and $previous.HasExited) "管理経由の更新に失敗しました [$case]"
+        Require ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion) -ceq $version) "更新後の版が一致しません [$case]"
+        Require (@(Get-FixtureProcess).Count -eq 0 -and (Count-Launches) -eq 1) "管理経由でセットアップが再起動しました [$case]"
+        Check-Data
+        "PASS $case / restart belongs to caller"
+    }
 
     Reset-Fixture 'failed'
     $previous = Start-Fixture $false
@@ -220,6 +241,7 @@ try {
     'PASS failure after stop / no restart'
 } finally {
     Stop-Fixture
+    if (Test-Path -LiteralPath $fixtureShortcut) { Remove-Item -LiteralPath $fixtureShortcut }
     if (Test-Path -LiteralPath $uninstallKey) {
         $registered = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name InstallLocation
         if ([IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($registered)) -ieq [IO.Path]::GetFullPath($target)) {

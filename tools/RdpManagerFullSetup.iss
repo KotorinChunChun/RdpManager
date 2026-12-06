@@ -30,6 +30,7 @@ Source: "{#StandardInstaller}"; DestName: "rdpmanager-setup.exe"; Flags: dontcop
 [Code]
 #include "DesktopRuntime.iss"
 #include "LegacyMsi.iss"
+#include "RdpManagerSetupRestart.iss"
 
 function InstallDesktopRuntime: String;
 var RuntimeFile: String; Code: Integer;
@@ -80,6 +81,7 @@ begin
   end;
   Args := '/SP- /NORESTART /RESTARTEXITCODE=3010';
   if WizardSilent then Args := Args + ' /VERYSILENT /SUPPRESSMSGBOXES';
+  if HasNoRestartApplicationsSwitch then Args := Args + ' /NORESTARTAPPLICATIONS';
   if ExpandConstant('{param:KOTORINTOYS_MANAGED_UPDATE|}') = '1' then
     Args := Args + ' /KOTORINTOYS_MANAGED_UPDATE=1';
   Dir := ExpandConstant('{param:DIR|}');
