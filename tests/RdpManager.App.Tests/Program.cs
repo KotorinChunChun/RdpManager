@@ -931,16 +931,16 @@ internal static partial class Program
             {
                 try
                 {
-                    target.Text = "2023-19W-長い端末名";
+                    target.Text = "PC-0042W-長い端末名";
                     target.ImageKey = target.SelectedImageKey = "接続中";
                     tree.DrawToBitmap(image, tree.ClientRectangle);
                     const TextFormatFlags measure = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
                     int nameStart = tree.LogicalToDeviceUnits(4);
-                    int eighthStart = nameStart + TextRenderer.MeasureText("2023-19", Ui.CompactBody, Size.Empty, measure).Width;
-                    int eighthEnd = nameStart + TextRenderer.MeasureText("2023-19W", Ui.CompactBody, Size.Empty, measure).Width;
+                    int eighthStart = nameStart + TextRenderer.MeasureText("PC-0042", Ui.CompactBody, Size.Empty, measure).Width;
+                    int eighthEnd = nameStart + TextRenderer.MeasureText("PC-0042W", Ui.CompactBody, Size.Empty, measure).Width;
                     Require(eighthEnd <= image.Width, $"The first eight characters do not fit at the minimum width ({eighthEnd}>{image.Width}).");
                     using var comparison = new Bitmap(image.Width, image.Height);
-                    target.Text = "2023-19I-長い端末名";
+                    target.Text = "PC-0042I-長い端末名";
                     tree.DrawToBitmap(comparison, tree.ClientRectangle);
                     Require(HasInk(image, eighthStart, eighthEnd,
                             (x, row, color) => color.ToArgb() != comparison.GetPixel(x, row).ToArgb()),
@@ -1305,8 +1305,12 @@ internal static partial class Program
                     "The keys menu is not available on a connected tab at the minimum management width.");
                 keys.PerformClick();
                 var keyMenu = (ContextMenuStrip)typeof(SessionWindow).GetField("_keyMenu", privateInstance)!.GetValue(first)!;
-                string[] expected = ["Alt+Ctrl+Deleteを送信", "Windowsキーを送信", "Alt+Tabを送信", "Windows+Rを送信", "Ctrl+Shift+Escを送信"];
-                Require(keyMenu.Visible && keyMenu.Items.Cast<ToolStripItem>().Select(item => item.Text).SequenceEqual(expected),
+                string[] expected =
+                [
+                    "Alt+Ctrl+Deleteを送信", "Windowsキーを送信", "Alt+Tabを送信", "Windows+Rを送信", "Ctrl+Shift+Escを送信",
+                    "接続先のアクティブウィンドウをコピー（Alt+PrintScreen）", "接続先で範囲を切り取る（Win+Shift+S）"
+                ];
+                Require(keyMenu.Visible && keyMenu.Items.OfType<ToolStripMenuItem>().Select(item => item.Text).SequenceEqual(expected),
                     "The keys menu does not offer the requested shortcuts.");
                 setStatus.Invoke(first, ["再接続の準備中", null, false]);
                 Require(!keys.Enabled && !keyMenu.Visible, "Keys can be selected while replacing the active connection.");
