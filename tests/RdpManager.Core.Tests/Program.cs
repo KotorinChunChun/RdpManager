@@ -248,6 +248,29 @@ try
             Equal(1, memory.List().Count(preset => preset == custom));
             True(!new ResolutionPresetStore().List().Contains(custom), "An in-memory preset leaked into a new store.");
         }),
+        ("Resolution favorites use defaults and preserve explicit user selections", () =>
+        {
+            ResolutionPreset[] defaults = [new(800, 600), new(1280, 960), new(1366, 768), new(1920, 1080), new(2560, 1440)];
+            string path = Path.Combine(testDirectory.FullName, "favorite-resolutions.json");
+            var store = new ResolutionPresetStore(path);
+            True(store.GetFavorites().Favorites.SequenceEqual(defaults), "The default favorites differ from the requested set.");
+            True(!store.GetFavorites().FavoritesOnly, "Favorite-only filtering changed its default.");
+            True(new ResolutionPresetStore().GetFavorites().Favorites.SequenceEqual(defaults), "In-memory settings lack the defaults.");
+
+            File.WriteAllText(path, """{"custom":[],"removedDefaults":[{"width":800,"height":600}]}""");
+            True(store.GetFavorites().Favorites.SequenceEqual(defaults.Skip(1)), "A deleted choice still appeared in favorites.");
+            store.Add(defaults[0]);
+            True(new ResolutionPresetStore(path).GetFavorites().Favorites.ToHashSet().SetEquals(defaults),
+                "Restoring the default failed to restore its favorite.");
+
+            var nonDefault = new ResolutionPreset(1440, 900);
+            store.SaveChoices(store.List(), [nonDefault], favoritesOnly: true);
+            store.Add(new ResolutionPreset(1438, 900));
+            var reopened = new ResolutionPresetStore(path);
+            Equal(nonDefault, reopened.ListForSelection().Single());
+            reopened.SaveChoices(reopened.List(), [], favoritesOnly: true);
+            True(new ResolutionPresetStore(path).ListForSelection().Count == 0, "Explicitly cleared favorites were repopulated.");
+        }),
         ("Invalid resolution preset data is preserved", () =>
         {
             string path = Path.Combine(testDirectory.FullName, "invalid-resolutions.json");

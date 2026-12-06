@@ -60,6 +60,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
     private readonly ToolTip _hints = new();
     private readonly Dictionary<float, Font> _diagramFonts = [];
     private readonly IReadOnlyList<ResolutionPreset> _presets;
+    private readonly IReadOnlyList<ResolutionPreset>? _allPresets;
     private readonly IReadOnlyList<string>? _groupOrder;
     private readonly IReadOnlyDictionary<ResolutionPreset, string>? _labels;
     private int _selected;
@@ -127,7 +128,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             RefreshMaps();
         });
         _localTiles = new Button[monitors.Length];
-        try { (_presets, _groupOrder, _labels) = presets.GetSelection(); }
+        try { (_presets, _groupOrder, _labels) = presets.GetSelection(out _allPresets); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         { _presets = ResolutionPresetStore.DefaultSizes; }
 
@@ -449,7 +450,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             ShowError(ex.Message + LargestAvailable());
         }
         _resolution.SetChoices(_presets.Contains(_sizes[_selected]) ? _presets : [.. _presets, _sizes[_selected]],
-            groupOrder: _groupOrder, labels: _labels);
+            groupOrder: _groupOrder, labels: _labels, allChoices: _allPresets);
         _resolution.SelectedItem = _sizes[_selected];
         RefreshMaps();
     }
@@ -605,7 +606,8 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         _dimensions.Lock.Checked = _ratioLocks[index];
         _remove.Enabled = _sizes.Count > 1;
         _primary.Enabled = _screenIds[index] != _primaryScreenId;
-        _resolution.SetChoices(_presets.Contains(size) ? _presets : [.. _presets, size], groupOrder: _groupOrder, labels: _labels);
+        _resolution.SetChoices(_presets.Contains(size) ? _presets : [.. _presets, size],
+            groupOrder: _groupOrder, labels: _labels, allChoices: _allPresets);
         _resolution.SelectedItem = size;
         _resolution.AccessibleDescription = $"画面 {index + 1} の解像度";
         _expandingOptions = true;

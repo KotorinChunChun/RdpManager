@@ -92,6 +92,9 @@ public sealed class ResolutionPresetStore(string? path = null)
         new(8192, 8192)
     ]);
 
+    private static readonly ResolutionPreset[] DefaultFavorites =
+        [new(800, 600), new(1280, 960), new(1366, 768), new(1920, 1080), new(2560, 1440)];
+
     public static IReadOnlyList<string> DefaultGroupOrder { get; } = Array.AsReadOnly(["4:3", "16:9", "16:10", "21:9", "9:16", "その他"]);
 
     public const int LabelMaxLength = 60;
@@ -144,6 +147,9 @@ public sealed class ResolutionPresetStore(string? path = null)
             return Groups().SelectMany(group => requested.Where(item => item.RatioGroup == group)).ToArray();
         }
 
+        internal ResolutionPreset[] MarkedChoices(IEnumerable<ResolutionPreset> choices) =>
+            choices.Intersect(Favorites ?? DefaultFavorites).ToArray();
+
         internal string[] Groups() => (GroupOrder ?? []).Intersect(DefaultGroupOrder).Concat(DefaultGroupOrder).Distinct().ToArray();
     }
 
@@ -153,10 +159,16 @@ public sealed class ResolutionPresetStore(string? path = null)
 
     public IReadOnlyDictionary<ResolutionPreset, string> GetLabels() => ReadLabels(Load());
 
-    public (IReadOnlyList<ResolutionPreset> Choices, IReadOnlyList<string> Groups, IReadOnlyDictionary<ResolutionPreset, string> Labels) GetSelection()
+    public (IReadOnlyList<ResolutionPreset> Choices, IReadOnlyList<string> Groups, IReadOnlyDictionary<ResolutionPreset, string> Labels)
+        GetSelection() => GetSelection(out _);
+
+    public (IReadOnlyList<ResolutionPreset> Choices, IReadOnlyList<string> Groups, IReadOnlyDictionary<ResolutionPreset, string> Labels)
+        GetSelection(out IReadOnlyList<ResolutionPreset>? allChoices)
     {
         var settings = Load();
-        return (SelectionChoices(settings), settings.Groups(), ReadLabels(settings));
+        var choices = settings.Choices();
+        allChoices = settings.FavoritesOnly ? choices : null;
+        return (settings.FavoritesOnly ? settings.MarkedChoices(choices) : choices, settings.Groups(), ReadLabels(settings));
     }
 
     private static IReadOnlyDictionary<ResolutionPreset, string> ReadLabels(PresetSettings settings)
@@ -172,25 +184,25 @@ public sealed class ResolutionPresetStore(string? path = null)
     private static IReadOnlyList<ResolutionPreset> SelectionChoices(PresetSettings settings)
     {
         var choices = settings.Choices();
-        return settings.FavoritesOnly ? choices.Intersect(settings.Favorites ?? []).ToArray() : choices;
+        return settings.FavoritesOnly ? settings.MarkedChoices(choices) : choices;
     }
 
     public (IReadOnlyList<ResolutionPreset> Favorites, bool FavoritesOnly) GetFavorites()
     {
         var settings = Load();
-        return (settings.Favorites ?? [], settings.FavoritesOnly);
+        return (settings.MarkedChoices(settings.Choices()), settings.FavoritesOnly);
     }
 
     public void Add(ResolutionPreset preset)
     {
         var current = Load();
-        Save([.. current.Choices(), preset], current.Favorites ?? [], current.FavoritesOnly, current);
+        Save([.. current.Choices(), preset], current.Favorites, current.FavoritesOnly, current);
     }
 
     public void SaveChoices(IEnumerable<ResolutionPreset> choices)
     {
         var current = Load();
-        Save(choices, current.Favorites ?? [], current.FavoritesOnly, current);
+        Save(choices, current.Favorites, current.FavoritesOnly, current);
     }
 
     public void SaveChoices(IEnumerable<ResolutionPreset> choices, IEnumerable<ResolutionPreset> favorites,
@@ -200,13 +212,16 @@ public sealed class ResolutionPresetStore(string? path = null)
         bool favoritesOnly, IEnumerable<string> groups, IReadOnlyDictionary<ResolutionPreset, string>? labels = null) =>
         Save(choices, favorites, favoritesOnly, Load(), groups, labels);
 
-    private void Save(IEnumerable<ResolutionPreset> choices, IEnumerable<ResolutionPreset> favorites, bool favoritesOnly,
+    private void Save(IEnumerable<ResolutionPreset> choices, IEnumerable<ResolutionPreset>? favorites, bool favoritesOnly,
         PresetSettings current, IEnumerable<string>? groupOrder = null, IReadOnlyDictionary<ResolutionPreset, string>? labels = null)
     {
         ResolutionPreset[] sizes = choices.Distinct().ToArray();
         if (sizes.Any(item => !item.IsValid))
             throw new InvalidDataException($"解像度は縦横ともに {SessionOptions.MinDimension}～{SessionOptions.MaxDimension} ピクセルで入力してください。");
-        ResolutionPreset[] marked = sizes.Intersect(favorites).ToArray();
+        ResolutionPreset[] marked = sizes.Intersect(favorites ?? DefaultFavorites).ToArray();
+        // Null follows the built-in favorites. A saved empty array means the user cleared them.
+        ResolutionPreset[]? savedFavorites = current.Favorites is null && marked.SequenceEqual(sizes.Intersect(DefaultFavorites))
+            ? null : marked;
         string[] groups = (groupOrder ?? current.Groups()).Intersect(DefaultGroupOrder).Concat(DefaultGroupOrder).Distinct().ToArray();
         PresetLabel[] overrides = labels is null
             ? (current.Labels ?? []).Where(label => sizes.Contains(label.Size)).ToArray()
@@ -215,9 +230,10 @@ public sealed class ResolutionPresetStore(string? path = null)
         if (overrides.Any(label => !ValidLabel(label)))
             throw new InvalidDataException($"補足名は改行を含めず{LabelMaxLength}文字以内で入力してください。");
         var settings = new PresetSettings(sizes.Except(DefaultSizes).ToArray(), DefaultSizes.Except(sizes).ToArray(),
-            marked, favoritesOnly, groups, sizes, overrides.Length > 0 ? overrides : null);
+            savedFavorites, favoritesOnly, groups, sizes, overrides.Length > 0 ? overrides : null);
         if (settings.Choices().SequenceEqual(current.Choices()) && groups.SequenceEqual(current.Groups()) &&
-            marked.SequenceEqual(current.Favorites ?? []) && current.FavoritesOnly == favoritesOnly &&
+            marked.SequenceEqual(current.MarkedChoices(settings.Choices())) && current.FavoritesOnly == favoritesOnly &&
+            (savedFavorites is null) == (current.Favorites is null) &&
             overrides.SequenceEqual(current.Labels ?? []))
             return;
         if (_path is null)

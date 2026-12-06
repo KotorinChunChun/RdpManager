@@ -6,10 +6,17 @@ namespace RdpManager;
 internal sealed class ResolutionComboBox : ComboBox
 {
     internal const string AutomaticChoice = "自動";
+    internal const string ShowAllChoice = "すべて表示";
     private int RowHeight => Math.Max(Font.Height + 5, DeviceDpi * 23 / 96);
     private readonly Dictionary<ResolutionPreset, string> _headings = [];
     private IReadOnlyDictionary<ResolutionPreset, string> _labels = ResolutionPresetStore.DefaultLabels;
     private readonly PopupList _popup;
+    private IReadOnlyList<ResolutionPreset>? _allChoices;
+    private IReadOnlyList<string>? _groupOrder;
+    private bool _includeAutomatic;
+    private bool _reopening;
+    private object? _selectionBeforeOpen;
+    private string? _textBeforeOpen;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal string SelectionPrefix { get; set; } = "";
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -39,9 +46,10 @@ internal sealed class ResolutionComboBox : ComboBox
         IReadOnlyList<ResolutionPreset> choices;
         IReadOnlyList<string> groups;
         IReadOnlyDictionary<ResolutionPreset, string> labels;
+        IReadOnlyList<ResolutionPreset>? allChoices = null;
         try
         {
-            (choices, groups, labels) = store.GetSelection();
+            (choices, groups, labels) = store.GetSelection(out allChoices);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
         {
@@ -51,20 +59,25 @@ internal sealed class ResolutionComboBox : ComboBox
         }
         if (current is { } size && !choices.Contains(size))
             choices = [.. choices, size];
-        SetChoices(choices, groupOrder: groups, labels: labels);
+        SetChoices(choices, groupOrder: groups, labels: labels, allChoices: allChoices);
         SelectedItem = current;
     }
 
     internal void SetChoices(IReadOnlyList<ResolutionPreset> choices, bool includeAutomatic = false,
-        IReadOnlyList<string>? groupOrder = null, IReadOnlyDictionary<ResolutionPreset, string>? labels = null)
+        IReadOnlyList<string>? groupOrder = null, IReadOnlyDictionary<ResolutionPreset, string>? labels = null,
+        IReadOnlyList<ResolutionPreset>? allChoices = null)
     {
         _labels = labels ?? ResolutionPresetStore.DefaultLabels;
+        _groupOrder = groupOrder;
+        _includeAutomatic = includeAutomatic;
+        _allChoices = allChoices is not null && allChoices.Except(choices).Any() ? allChoices : null;
         Items.Clear();
         _headings.Clear();
         if (includeAutomatic)
             Items.Add(AutomaticChoice);
-        var groupNames = (groupOrder ?? ResolutionPresetStore.DefaultGroupOrder).ToArray();
-        foreach (var group in choices.GroupBy(size => size.RatioGroup).OrderBy(group => Array.IndexOf(groupNames, group.Key)))
+        if (_allChoices is not null)
+            Items.Add(ShowAllChoice);
+        foreach (var group in OrderedGroups(choices))
         {
             _headings.Add(group.First(), group.Key);
             foreach (var choice in group)
@@ -75,23 +88,79 @@ internal sealed class ResolutionComboBox : ComboBox
     private string? Heading(int index) => index >= 0 && index < Items.Count && Items[index] is ResolutionPreset size &&
         _headings.TryGetValue(size, out string? heading) ? heading : null;
 
+    private IEnumerable<IGrouping<string, ResolutionPreset>> OrderedGroups(IEnumerable<ResolutionPreset> choices)
+    {
+        var groups = (_groupOrder ?? ResolutionPresetStore.DefaultGroupOrder).ToArray();
+        return choices.GroupBy(size => size.RatioGroup).OrderBy(group => Array.IndexOf(groups, group.Key));
+    }
+
     internal void AddMenuChoices(ToolStripMenuItem menu, Action<object> apply)
     {
-        var group = menu;
-        for (int index = 0; index < Items.Count; index++)
+        if (_includeAutomatic)
+            AddChoice(menu, AutomaticChoice, AutomaticChoice);
+        if (_allChoices is { } all)
         {
-            if (Heading(index) is string heading)
-            {
-                group = new ToolStripMenuItem(heading);
-                menu.DropDownItems.Add(group);
-            }
-            object choice = Items[index]!;
-            string suffix = choice is ResolutionPreset size ? CandidateDetails(size) : "";
-            string name = suffix.Length == 0 ? choice.ToString()! : $"{choice}　{suffix}";
-            var entry = new ToolStripMenuItem(name) { Checked = Equals(choice, SelectedItem) };
-            entry.Click += (_, _) => apply(choice);
-            group.DropDownItems.Add(entry);
+            var showAll = new ToolStripMenuItem(ShowAllChoice);
+            menu.DropDownItems.Add(showAll);
+            AddGroups(showAll, WithCurrent(all, SelectedItem), inline: true);
         }
+        AddGroups(menu, Items.OfType<ResolutionPreset>());
+
+        void AddGroups(ToolStripMenuItem parent, IEnumerable<ResolutionPreset> resolutions, bool inline = false)
+        {
+            foreach (var group in OrderedGroups(resolutions))
+            {
+                ToolStripMenuItem target = parent;
+                if (inline)
+                    parent.DropDownItems.Add(new ToolStripLabel(group.Key) { ForeColor = SystemColors.GrayText });
+                else
+                {
+                    target = new ToolStripMenuItem(group.Key);
+                    parent.DropDownItems.Add(target);
+                }
+                foreach (var size in group)
+                {
+                    string suffix = CandidateDetails(size);
+                    AddChoice(target, size, suffix.Length == 0 ? size.ToString() : $"{size}　{suffix}");
+                }
+            }
+        }
+
+        void AddChoice(ToolStripMenuItem parent, object choice, string label)
+        {
+            var entry = new ToolStripMenuItem(label) { Checked = Equals(choice, SelectedItem) };
+            entry.Click += (_, _) => apply(choice);
+            parent.DropDownItems.Add(entry);
+        }
+    }
+
+    private static IReadOnlyList<ResolutionPreset> WithCurrent(IReadOnlyList<ResolutionPreset> choices, object? current) =>
+        current is ResolutionPreset size && !choices.Contains(size) ? [.. choices, size] : choices;
+
+    protected override void OnSelectionChangeCommitted(EventArgs e)
+    {
+        if (!Equals(SelectedItem, ShowAllChoice) || _allChoices is not { } all)
+        {
+            base.OnSelectionChangeCommitted(e);
+            return;
+        }
+
+        // A native combo closes after a selection commits. Expand and reopen after that message finishes.
+        object? previous = _selectionBeforeOpen;
+        string? previousText = _textBeforeOpen;
+        BeginInvoke(() =>
+        {
+            _reopening = true;
+            try
+            {
+                SetChoices(WithCurrent(all, previous), _includeAutomatic, _groupOrder, _labels);
+                SelectedItem = previous;
+                if (previous is null && DropDownStyle != ComboBoxStyle.DropDownList)
+                    Text = previousText ?? "";
+                DroppedDown = true;
+            }
+            finally { _reopening = false; }
+        });
     }
 
     protected override void OnMeasureItem(MeasureItemEventArgs e) =>
@@ -119,6 +188,10 @@ internal sealed class ResolutionComboBox : ComboBox
             string? label = list ? CandidateDetails(size) : _labels.GetValueOrDefault(size);
             caption = size.WithLabel(label);
         }
+        else if (Equals(Items[e.Index], ShowAllChoice))
+        {
+            caption = ShowAllChoice;
+        }
         else if (list)
         {
             caption = "自動（ウィンドウに合わせる）";
@@ -140,7 +213,10 @@ internal sealed class ResolutionComboBox : ComboBox
 
     protected override void OnDropDown(EventArgs e)
     {
-        base.OnDropDown(e);
+        if (!_reopening)
+            base.OnDropDown(e);
+        _selectionBeforeOpen = SelectedItem;
+        _textBeforeOpen = Text;
         var info = new ComboInfo { Size = Marshal.SizeOf<ComboInfo>() };
         if (GetComboBoxInfo(Handle, ref info) && info.List != 0)
         {

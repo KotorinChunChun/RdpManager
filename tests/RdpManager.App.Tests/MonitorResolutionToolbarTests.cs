@@ -109,8 +109,9 @@ internal static partial class Program
         Require(screenMenu.Visible && screenMenu.SourceControl == more && screenMenu.Items.Count == 4,
             "The narrow toolbar did not preserve all resolutions at a visible anchor.");
         var fourth = (ToolStripMenuItem)screenMenu.Items[3];
-        var option = Choices(fourth).Single(item => item.Text!.StartsWith(chosen.ToString(), StringComparison.Ordinal));
-        CancelChange(option.PerformClick, "画面 4 の解像度　1200 × 900 → 1024 × 768");
+        var all = fourth.DropDownItems.OfType<ToolStripMenuItem>().Single(item => item.Text == ResolutionComboBox.ShowAllChoice);
+        var option = all.DropDownItems.OfType<ToolStripMenuItem>().Single(item => item.Text!.StartsWith("1280 × 960", StringComparison.Ordinal));
+        CancelChange(option.PerformClick, "画面 4 の解像度　1200 × 900 → 1280 × 960");
         screenMenu.Close();
 
         var displayMenu = (ContextMenuStrip)typeof(SessionWindow).GetField("_dualLayoutMenu", flags)!.GetValue(window)!;
@@ -152,6 +153,7 @@ internal static partial class Program
         Console.WriteLine("PASS Compact per-monitor resolution menu, narrow overflow, current values and reconnect cancellation");
 
         static IEnumerable<ToolStripMenuItem> Choices(ToolStripMenuItem screen) => screen.DropDownItems.OfType<ToolStripMenuItem>()
+            .Where(group => group.Text != ResolutionComboBox.ShowAllChoice)
             .SelectMany(group => group.DropDownItems.OfType<ToolStripMenuItem>());
 
         static void CancelChange(Action apply, string details) => UseModal<NoticeDialog>(apply, dialog =>

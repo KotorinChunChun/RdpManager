@@ -29,7 +29,9 @@ internal static partial class Program
         input.DroppedDown = true;
         Application.DoEvents();
 
-        ResolutionPreset[] starts = [first, new(1280, 720), new(1440, 900), new(2560, 1080), new(750, 1334), new(1111, 777)];
+        ResolutionPreset[] starts = [first, new(1280, 720), new(1440, 900), new(2560, 1080), new(750, 1334),
+            store.List().First(size => size.RatioGroup == "その他")];
+        Require(input.Items.Contains(new ResolutionPreset(1111, 777)), "A custom candidate was not loaded.");
         string[] captions = ["4:3", "16:9", "16:10", "21:9", "9:16", "その他"];
         var heading = typeof(ResolutionComboBox).GetMethod("Heading", BindingFlags.Instance | BindingFlags.NonPublic)!;
         for (int index = 0; index < starts.Length; index++)
@@ -70,6 +72,48 @@ internal static partial class Program
         input.DroppedDown = true;
         SendResolutionMessage(input.Handle, 0x0100, (nint)Keys.Down, 0);
         Require(input.SelectedItem is ResolutionPreset, "The keyboard entered a heading.");
+        input.DroppedDown = false;
+
+        store.SaveChoices(store.List(), [first], favoritesOnly: true);
+        field.RefreshChoices();
+        var other = new ResolutionPreset(1024, 768);
+        Require(input.Items.Contains(ResolutionComboBox.ShowAllChoice) && !input.Items.Contains(other),
+            "The filtered picker did not offer its show-all command.");
+        using (var compact = field.CreateMenuItem())
+        {
+            var expand = compact.DropDownItems.OfType<ToolStripMenuItem>()
+                .Single(item => item.Text == ResolutionComboBox.ShowAllChoice);
+            Require(expand.DropDownItems.OfType<ToolStripMenuItem>()
+                .Any(item => item.Text?.StartsWith(other.ToString(), StringComparison.Ordinal) == true),
+                "The compact show-all menu is missing a non-favorite.");
+        }
+
+        applied = null;
+        input.DroppedDown = true;
+        Application.DoEvents();
+        int action = input.Items.IndexOf(ResolutionComboBox.ShowAllChoice);
+        Require(action >= 0 && SendResolutionMessage(list.Handle, 0x0198, action, out _) != -1,
+            "The native show-all row could not be located.");
+        SendResolutionMessage(list.Handle, 0x0198, action, out TestRect allRow);
+        nint allPoint = (allRow.Top + 5) << 16 | 10;
+        SendResolutionMessage(list.Handle, 0x0201, 1, allPoint);
+        SendResolutionMessage(list.Handle, 0x0202, 0, allPoint);
+        Application.DoEvents();
+        Require(input.DroppedDown && input.Items.Contains(other) && !input.Items.Contains(ResolutionComboBox.ShowAllChoice) &&
+            Equals(input.SelectedItem, first) && applied is null && store.ListForSelection().SequenceEqual([first]),
+            "Show all changed the resolution or favorites, or failed to reopen the expanded native list.");
+        int otherIndex = input.Items.IndexOf(other);
+        Require(otherIndex >= 0 && SendResolutionMessage(list.Handle, 0x0198, otherIndex, out _) != -1,
+            "The non-favorite row could not be located.");
+        SendResolutionMessage(list.Handle, 0x0198, otherIndex, out TestRect otherRow);
+        nint otherPoint = (otherRow.Bottom - 4) << 16 | 10;
+        SendResolutionMessage(list.Handle, 0x0201, 1, otherPoint);
+        SendResolutionMessage(list.Handle, 0x0202, 0, otherPoint);
+        Require(!input.DroppedDown && applied == other, "A revealed non-favorite did not use the normal apply path.");
+        input.DroppedDown = true;
+        Application.DoEvents();
+        Require(input.Items.Contains(ResolutionComboBox.ShowAllChoice) && !input.Items.Contains(other),
+            "On reopening the picker its saved filter was not restored.");
         input.DroppedDown = false;
     }
 

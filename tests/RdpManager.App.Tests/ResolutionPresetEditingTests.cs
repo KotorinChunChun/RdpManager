@@ -196,9 +196,10 @@ internal static partial class Program
                 ControlOf<CheckBox>(form, control => control.Text == "候補にお気に入りだけ表示").Checked = true;
                 ButtonNamed(form, "候補を保存").PerformClick();
             });
-            Require(saved == 3 && reloaded.ListForSelection().SequenceEqual([added]) && reloaded.List().Contains(builtIn) &&
+            ResolutionPreset[] selected = [firstPreset, new(1280, 960), new(1366, 768), fhd, new(2560, 1440), added];
+            Require(saved == 3 && reloaded.ListForSelection().ToHashSet().SetEquals(selected) && reloaded.List().Contains(builtIn) &&
                 quick.Input.Items.Contains(added) && quick.Input.Items.Contains("自動") &&
-                quick.Input.Items.Contains(builtIn) && !quick.Input.Items.Contains(new ResolutionPreset(1920, 1080)),
+                quick.Input.Items.Contains(builtIn) && !quick.Input.Items.Contains(new ResolutionPreset(1600, 900)),
                 "Favorite filtering hid the current resolution or automatic choice, or discarded existing presets.");
             Edit(form =>
             {

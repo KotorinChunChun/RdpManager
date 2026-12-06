@@ -66,8 +66,8 @@ internal static partial class Program
                     RequireInsideEditor(defaults, resolution);
                     ResolutionPreset saved = new(SessionOptions.Default.Width, SessionOptions.Default.Height);
                     Require(resolution.DropDownStyle == ComboBoxStyle.DropDownList && Equals(resolution.SelectedItem, saved) &&
-                        resolution.Items.Cast<ResolutionPreset>().Take(2).SequenceEqual([custom, favorite]) &&
-                        !resolution.Items.Contains(hidden) && !Children(defaults).OfType<NumericUpDown>().Any(),
+                        resolution.Items.OfType<ResolutionPreset>().Take(2).SequenceEqual([custom, favorite]) &&
+                        resolution.Items.Contains(ResolutionComboBox.ShowAllChoice) && !resolution.Items.Contains(hidden) && !Children(defaults).OfType<NumericUpDown>().Any(),
                         "The defaults picker must honor favorites and group order and preserve the current size.");
                     resolution.SelectedItem = custom;
                     ControlOf<CheckBox>(defaults, box => box.Text == "縦横比を固定").Checked = false;

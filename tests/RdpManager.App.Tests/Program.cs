@@ -1984,7 +1984,8 @@ internal static partial class Program
             ButtonNamed(form, "画面 2").PerformClick();
             right.PerformClick();
             var resolution = ControlOf<ResolutionComboBox>(form);
-            Require(resolution.Items.Cast<ResolutionPreset>().SequenceEqual([preferred]) &&
+            Require(resolution.Items.OfType<ResolutionPreset>().SequenceEqual([preferred]) &&
+                resolution.Items.Contains(ResolutionComboBox.ShowAllChoice) &&
                 main.AccessibleDescription == "未使用" && count.Value == 2 &&
                 Children(form).OfType<Label>().Any(label => label.Text == "2 枚"),
                 "Local selection changed the remote count or did not expose unused monitors.");
