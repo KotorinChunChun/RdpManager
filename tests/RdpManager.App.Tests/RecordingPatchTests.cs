@@ -166,6 +166,7 @@ internal static partial class Program
         var profile = new Profile { Name = "録画通知の検証", Host = "fixture.invalid", Options = new(800, 600, AudioChoice.Disabled, AudioChoice.Disabled) };
         using var window = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => false, () => { },
             isTest: true, noticeHost: owner);
+        typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(window, true);
         window.ShowDetached();
         typeof(SessionWindow).GetProperty(nameof(SessionWindow.HasConnection), flags)!.SetValue(window, true);
         typeof(SessionWindow).GetField("_dualView", flags)!.SetValue(window, source);
@@ -181,6 +182,7 @@ internal static partial class Program
                 if (!window.Visible) window.ShowDetached();
                 Place(areas[0]);
                 string output = window.StartRecording(options);
+                string[] previous = Directory.GetFiles(output, "*.apng");
                 Rectangle expected = move ? areas[1] : areas[0];
                 if (move) Place(expected);
                 if (hide)
@@ -208,7 +210,8 @@ internal static partial class Program
                     int gap = toast!.LogicalToDeviceUnits(12);
                     Require(expected.Contains(toast.Bounds) && toast.Right == expected.Right - gap && toast.Bottom == expected.Bottom - gap,
                         $"Toast {toast.Bounds} was not at the bottom right of {expected} (moved {move}, hidden {hide}).");
-                    Require(Directory.GetFiles(output, "*.apng").Length == 2, "The recorded test screens were not saved.");
+                    Require(Directory.GetFiles(output, "*.apng").Except(previous).Count() == 2,
+                        "The recorded test screens were not saved.");
                 }
                 finally { toast?.Close(); }
             }
