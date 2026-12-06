@@ -40,9 +40,16 @@ $hostRoot = (Resolve-Path -LiteralPath $KotorinToysRoot).Path
 $definition = Get-Content -LiteralPath (Join-Path $root 'tool.json') -Raw | ConvertFrom-Json
 $project = Join-Path $root 'src/RdpManager/RdpManager.csproj'
 $projectVersion = ([xml](Get-Content -LiteralPath $project -Raw)).Project.PropertyGroup.Version
-if ($definition.name -ne 'RdpManager' -or $definition.appId -ne 'KotorinToys.RdpManager' -or
-    $definition.distributionStatus -ne 'published' -or $projectVersion -ne $definition.version -or
-    -not (Test-ToolReleaseVersion $projectVersion)) {
+$parsed = $null
+if (!(Test-ToolReleaseVersion $projectVersion) -or ![version]::TryParse($projectVersion, [ref]$parsed) -or
+    $parsed.ToString() -cne $projectVersion -or $parsed.Major -gt 65535 -or
+    $parsed.Minor -gt 65535 -or $parsed.Build -gt 65535) {
+    throw '配布版は Windows のファイル版に収まる X.Y.Z または X.Y.Z.N（N は 1～65535）で指定してください。'
+}
+if ($definition.id -cne 'rdp-manager' -or $definition.name -cne 'RdpManager' -or
+    $definition.appId -cne 'KotorinToys.RdpManager' -or $definition.distributionStatus -cne 'published' -or
+    $definition.version -cne $projectVersion -or $definition.installedExecutable -cne 'RdpManager.exe' -or
+    $definition.executable -cne "artifacts/release/v$projectVersion/RdpManager.exe") {
     throw '製品識別またはバージョンが一致しません。'
 }
 if (-not $InnoCompiler) {
@@ -89,7 +96,8 @@ New-Item -ItemType Directory -Path (Join-Path $payload 'docs') | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'docs/user-guide.md') -Destination (Join-Path $payload 'docs')
 $exe = Get-Item -LiteralPath (Join-Path $payload 'RdpManager.exe')
 $version = $exe.VersionInfo
-if ($version.ProductName -ne 'RdpManager' -or (Get-ToolFileVersionText $version) -cne $projectVersion) {
+if ($version.ProductName -cne 'RdpManager' -or (Get-ToolFileVersionText $version) -cne $projectVersion -or
+    ($version.ProductVersion -split '\+', 2)[0] -cne $projectVersion) {
     throw 'EXEの製品識別またはバージョンが一致しません。'
 }
 & (Join-Path $hostRoot 'dev/scripts/test-public-payload-security.ps1') -Payload $payload `
@@ -122,6 +130,15 @@ if ($Full) {
         (Join-Path $PSScriptRoot 'RdpManagerFullSetup.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Full セットアップの生成に失敗しました。' }
     $packageFiles += "RdpManager-$projectVersion-setup-full.exe"
+}
+
+foreach ($name in $packageFiles | Where-Object { $_ -like '*.exe' }) {
+    $setupVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $output $name))
+    # Inno はバージョンリソースの表示文字列を空白で埋める。
+    if ((Get-ToolFileVersionText $setupVersion) -cne $projectVersion -or
+        ([string]$setupVersion.ProductVersion).TrimEnd(' ') -cne $projectVersion) {
+        throw "セットアップのファイル版または製品版が一致しません。$name"
+    }
 }
 
 $package = [ordered]@{

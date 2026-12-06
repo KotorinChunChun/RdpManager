@@ -1,6 +1,9 @@
 [Setup]
 AppName=RdpManager Full
 AppVersion={#ProductVersion}
+VersionInfoVersion={#ProductVersion}
+VersionInfoTextVersion={#ProductVersion}
+VersionInfoProductTextVersion={#ProductVersion}
 CreateAppDir=no
 Uninstallable=no
 PrivilegesRequired=lowest

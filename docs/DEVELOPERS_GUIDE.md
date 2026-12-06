@@ -22,7 +22,7 @@ dotnet publish ./src/RdpManager/RdpManager.csproj -c Release -r win-x64 --self-c
 ## KotorinToys の管理契約
 
 - 永続 ID は `rdp-manager`、製品名は `RdpManager`、インストーラーの AppId は `KotorinToys.RdpManager` です。`tool.json` に製品バージョン、公開先、必須の .NET 10 デスクトップ ランタイム（Windows x64）を定義します。
-- 管理契約2の `status`・`show`・`stop` は現在の Windows ユーザー専用の名前付きパイプで応答します。KotorinToys は応答 PID と実行ファイル・セッションを照合します。接続の開始中、管理接続の保持中、標準 RDP の取り込み中、モーダルダイアログの表示中は停止を拒否します。
+- 管理契約2の `status`・`show`・`stop` は現在の Windows ユーザー専用の名前付きパイプで応答します。`status` の版表記は初回版では3成分、訂正版では第4成分まで返します。KotorinToys は応答 PID と実行ファイル・セッションを照合します。接続の開始中、管理接続の保持中、標準 RDP の取り込み中、モーダルダイアログの表示中は停止を拒否します。
 - セットアップは現在のユーザーに登録し、`tool.json` と共通メンテナンスを同梱します。設定・接続履歴は `%LOCALAPPDATA%\RdpManager\` に保存します。自動起動の予約は KotorinToys の設定を使い、通常起動やインストールでは有効になりません。[標準管理製品の契約](https://github.com/KotorinChunChun/KotorinToys/blob/main/docs/development/definition-managed-products.md)
 
 ## 配布候補の生成
@@ -33,7 +33,7 @@ dotnet publish ./src/RdpManager/RdpManager.csproj -c Release -r win-x64 --self-c
 .\tools\Build-ManagedInstaller.ps1 -KotorinToysRoot '<KotorinToys のソースフォルダー>'
 ```
 
-再リリースでは、製品定義とプロジェクトの版を `0.1.3.1` のように揃えます。第4セグメントには 1～65535 を使い、タグ・配布台帳・ファイル名・製品表示にも同じ版を使います。既存のタグと配布物はそのまま公開し、再リリース版には新しいタグを付けます。KotorinToys 0.1.26 以降の配布スクリプトと共通メンテナンスを使います。
+訂正版は初回の訂正で `vX.Y.Z.1`、以降は第4成分を1つ増やします。第4成分には 1～65535 を使い、製品定義、プロジェクト、タグ、配布台帳、ファイル名、製品表示、管理IPCを揃えます。旧Releaseの本文・区分・資産を控えて取り下げ、Gitタグを保持します。KotorinToysの取り下げ台帳と公開索引を確認してから、同じ区分で訂正版を公開します。KotorinToys 0.1.26 以降の配布スクリプトと共通メンテナンスを使います。[訂正公開の手順](https://github.com/KotorinChunChun/KotorinToys/blob/main/docs/development/corrected-releases.md)
 
 Inno Setup 7.1.0 のコンパイラーは固定 SHA-256 で確認されます。RdpManager と共通メンテナンスはフレームワーク依存で発行し、標準セットアップは開始前に x64 の `Microsoft.NETCore.App` と `Microsoft.WindowsDesktop.App` の 10.0 系を確認します。候補には本体、音声補助、2画面接続の補助プログラム、`tool.json`、説明書、各ライセンス表記が入ります。
 

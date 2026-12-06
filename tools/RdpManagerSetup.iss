@@ -1,5 +1,10 @@
 #include SharedProductInstaller
 
+[Setup]
+VersionInfoVersion={#ProductVersion}
+VersionInfoTextVersion={#ProductVersion}
+VersionInfoProductTextVersion={#ProductVersion}
+
 [Code]
 #include "DesktopRuntime.iss"
 #include "LegacyMsi.iss"
