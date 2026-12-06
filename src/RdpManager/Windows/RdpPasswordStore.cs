@@ -53,6 +53,22 @@ internal sealed class RdpPasswordStore(bool isTest)
         finally { pinned.Free(); }
     }
 
+    internal sealed record SavedEntry(string? Identity, string Account, long LastWritten)
+    {
+        internal bool Matches(Profile profile) => Identity == RdpPasswordStore.Identity(profile);
+    }
+
+    internal SavedEntry? FindEntry(Guid profileId) => ReadCredential<SavedEntry?>(profileId, null, entry =>
+        new(entry.Comment, entry.UserName ?? "", (long)entry.LastWritten.dwHighDateTime << 32 | (uint)entry.LastWritten.dwLowDateTime));
+
+    internal bool DeleteEntry(Guid profileId, SavedEntry entry)
+    {
+        if (FindEntry(profileId) != entry)
+            return false;
+        Delete(profileId);
+        return true;
+    }
+
     internal void Delete(Guid profileId)
     {
         if (!CredDelete(Target(profileId), GenericCredential, 0))
@@ -98,7 +114,7 @@ internal sealed class RdpPasswordStore(bool isTest)
         Encoding.UTF8.GetBytes($"{profile.Address.ToUpperInvariant()}\n{profile.UserName.ToUpperInvariant()}")));
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct Credential
+    internal struct Credential
     {
         internal uint Flags;
         internal uint Type;
@@ -115,14 +131,14 @@ internal sealed class RdpPasswordStore(bool isTest)
     }
 
     [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CredRead(string target, uint type, uint flags, out nint credential);
+    internal static extern bool CredRead(string target, uint type, uint flags, out nint credential);
 
     [DllImport("advapi32.dll", EntryPoint = "CredWriteW", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CredWrite(ref Credential credential, uint flags);
+    internal static extern bool CredWrite(ref Credential credential, uint flags);
 
     [DllImport("advapi32.dll", EntryPoint = "CredDeleteW", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CredDelete(string target, uint type, uint flags);
+    internal static extern bool CredDelete(string target, uint type, uint flags);
 
     [DllImport("advapi32.dll")]
-    private static extern void CredFree(nint credential);
+    internal static extern void CredFree(nint credential);
 }

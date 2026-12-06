@@ -594,11 +594,17 @@ internal sealed class DualMonitorPasswordDialog : EditorForm
     internal byte[] PasswordBytes { get; private set; } = [];
     internal bool SavePassword => _savePassword.Checked;
 
-    internal DualMonitorPasswordDialog(Profile profile, string? notice = null, bool allowSaving = true)
-        : base(allowSaving ? "複数画面接続の資格情報" : "再接続の資格情報", "接続")
+    private readonly TextBox? _account;
+    internal string Account { get; private set; }
+
+    internal DualMonitorPasswordDialog(Profile profile, string? notice = null, bool allowSaving = true, bool editAccount = false)
+        : base(editAccount ? "接続先の資格情報" : allowSaving ? "複数画面接続の資格情報" : "再接続の資格情報", "接続")
     {
-        AddField("接続先", Ui.Label(profile.Name));
-        AddField("ユーザー名", Ui.Label(profile.UserName));
+        Account = profile.UserName;
+        AddField("接続先", Ui.Label(editAccount ? $"{profile.Name}\n{profile.Address}" : profile.Name));
+        if (editAccount)
+            _account = new TextBox { Text = profile.UserName, AccessibleName = "ユーザー名" };
+        AddField("ユーザー名", (Control?)_account ?? Ui.Label(profile.UserName));
         AddField("パスワード", _password);
         if (allowSaving)
             AddField("", _savePassword);
@@ -606,13 +612,18 @@ internal sealed class DualMonitorPasswordDialog : EditorForm
             Disposed += (_, _) => _savePassword.Dispose();
         if (notice is not null)
             ShowError(notice);
-        Shown += (_, _) => _password.Focus();
+        Shown += (_, _) => (string.IsNullOrWhiteSpace(Account) ? _account ?? _password : _password).Focus();
     }
 
     protected override void ReadValues()
     {
+        string account = _account?.Text.Trim() ?? Account;
+        if (string.IsNullOrWhiteSpace(account) || account.Any(char.IsControl) ||
+            account.StartsWith('\\') || account.EndsWith('\\'))
+            throw new InvalidDataException("有効なユーザー名を入力してください。");
         if (_password.TextLength == 0)
             throw new InvalidDataException("パスワードを入力してください。");
+        Account = account;
         PasswordBytes = Encoding.UTF8.GetBytes(_password.Text);
         _password.Clear();
     }

@@ -190,7 +190,8 @@ internal sealed class ProfileEditor : EditorForm
 
     internal ProfileEditor(Profile profile, bool lockTarget = false, Func<Profile, string?>? save = null, bool isNew = false,
         string? importSource = null, ClipboardMode globalClipboard = ClipboardMode.AutomaticAll,
-        ResolutionPresetStore? resolutions = null, RdpPasswordStore? passwords = null, Rectangle? workArea = null)
+        ResolutionPresetStore? resolutions = null, RdpPasswordStore? passwords = null, Rectangle? workArea = null,
+        Func<Form, Task>? enterCredentials = null)
         : base(importSource is null ? "接続先の設定" : "RDP取込：接続設定の確認")
     {
         Result = profile;
@@ -231,7 +232,7 @@ internal sealed class ProfileEditor : EditorForm
         AddField("接続経路・起動", route);
         AddField("利用アカウント", _user);
         if (!isNew && passwords is not null)
-            AddSavedPasswordField(passwords);
+            AddSavedPasswordField(passwords, enterCredentials);
         AddField("グループ", _group);
         AddField("タグ", _tags);
         AddField("解像度", _options.SizeInput);
@@ -330,54 +331,106 @@ internal sealed class ProfileEditor : EditorForm
 
     private Action? _refreshPasswordStatus;
 
-    private void AddSavedPasswordField(RdpPasswordStore passwords)
+    private void AddSavedPasswordField(RdpPasswordStore passwords, Func<Form, Task>? enterCredentials)
     {
+        Profile registered = Result;
         var state = Ui.Label("");
         state.AccessibleName = "保存したパスワードの状態";
         var remove = Ui.Button("保存を削除");
+        var windowsState = Ui.Label("");
+        windowsState.AccessibleName = "Windowsに保存した資格情報の状態";
+        var removeWindows = Ui.Button("Windowsの保存を削除");
+        WindowsRdpCredential? windowsCredential = null;
+        RdpPasswordStore.SavedEntry? appCredential = null;
+        Button? enter = null;
         remove.Click += async (_, _) =>
         {
-            using var confirmation = new NoticeDialog($"「{Result.Name}」について、RdpManagerに保存したパスワードを削除しますか？", true, "削除");
-            confirmation.AcceptButton = confirmation.CancelButton;
-            confirmation.ActiveControl = (Control?)confirmation.CancelButton;
-            if (await SettingsWindow.ShowAsync(this, confirmation) != DialogResult.OK || IsDisposed)
+            if (appCredential is not { } credential)
                 return;
-            try
-            {
-                passwords.Delete(Result.Id);
-                Refresh();
-            }
-            catch (Win32Exception ex)
-            {
-                ShowError($"保存したパスワードを削除できませんでした。{ex.Message}");
-            }
+            string when = credential.Matches(registered) ? "" : "\n以前の接続情報で保存したパスワードが対象です。";
+            string account = credential.Account.Length == 0 ? "" : $"\n保存されたユーザー名　{credential.Account}";
+            if (await ConfirmDelete($"「{registered.Name}」のRdpManagerに保存したパスワードを削除しますか？{when}{account}") &&
+                IsRegisteredTarget())
+                Delete(() => passwords.DeleteEntry(registered.Id, credential));
         };
-        AddField("保存したパスワード", Ui.Row(state, remove));
+        removeWindows.Click += async (_, _) =>
+        {
+            if (windowsCredential is not { } credential)
+                return;
+            string account = credential.Account.Length == 0 ? "" : $"\nWindowsに保存されたユーザー名　{credential.Account}";
+            if (await ConfirmDelete($"Windowsの保存資格情報を削除しますか？\n{credential.Target}（{credential.Kind}）{account}\n同じ保存先を使うWindows標準RDPにも反映されます。") &&
+                IsRegisteredTarget())
+                Delete(() => credential.DeleteFor(registered));
+        };
+        if (enterCredentials is not null)
+        {
+            enter = Ui.Button(SessionWindow.CredentialEntryCommand);
+            enter.Click += async (_, _) => await enterCredentials(this);
+            AddField("資格情報", enter);
+        }
+        AddField("RdpManagerの保存", Ui.Row(state, remove));
+        AddField("Windowsの保存", Ui.Row(windowsState, removeWindows));
         _host.TextChanged += (_, _) => Refresh();
         _user.TextChanged += (_, _) => Refresh();
         _port.ValueChanged += (_, _) => Refresh();
         _refreshPasswordStatus = Refresh;
         Refresh();
 
-        void Refresh()
+        bool IsRegisteredTarget() => string.Equals(_host.Text.Trim(), registered.Host, StringComparison.OrdinalIgnoreCase) &&
+            (int)_port.Value == registered.Port && string.Equals(_user.Text.Trim(), registered.UserName, StringComparison.OrdinalIgnoreCase);
+
+        async Task<bool> ConfirmDelete(string message)
+        {
+            using var confirmation = new NoticeDialog(message, true, "削除");
+            confirmation.AcceptButton = confirmation.CancelButton;
+            confirmation.ActiveControl = (Control?)confirmation.CancelButton;
+            return await SettingsWindow.ShowAsync(this, confirmation) == DialogResult.OK && !IsDisposed;
+        }
+
+        void Delete(Func<bool> delete)
         {
             try
             {
-                var target = Result with { Host = _host.Text.Trim(), Port = (int)_port.Value, UserName = _user.Text.Trim() };
-                var status = passwords.GetStatus(target);
-                remove.Enabled = status != SavedRdpPassword.None;
-                state.Text = status switch
-                {
-                    SavedRdpPassword.CurrentTarget => "保存済み",
-                    SavedRdpPassword.OtherTarget => "以前の接続情報で保存済み",
-                    _ => target.Monitors.Mode == MonitorMode.EmbeddedDual ? "保存なし" : "Windowsで管理"
-                };
+                if (!delete())
+                    ShowError("保存内容が変わりました。表示を確認してやり直してください。");
+                Refresh();
             }
-            catch (Win32Exception)
+            catch (Win32Exception ex)
             {
-                state.Text = "保存状態を確認できません";
-                remove.Enabled = false;
+                ShowError($"保存した資格情報を削除できませんでした。{ex.Message}");
             }
+        }
+
+        void Refresh()
+        {
+            windowsCredential = null;
+            appCredential = null;
+            remove.Enabled = removeWindows.Enabled = false;
+            bool isRegistered = IsRegisteredTarget();
+            if (enter is not null)
+                enter.Enabled = isRegistered;
+            if (!isRegistered)
+            {
+                state.Text = windowsState.Text = "接続先を保存して確認";
+                return;
+            }
+
+            try
+            {
+                appCredential = passwords.FindEntry(registered.Id);
+                remove.Enabled = appCredential is not null;
+                state.Text = appCredential is null ? "保存なし" :
+                    appCredential.Matches(registered) ? "保存済み" : "以前の接続情報で保存済み";
+            }
+            catch (Win32Exception) { state.Text = "保存状態を確認できません"; }
+
+            try
+            {
+                windowsCredential = WindowsRdpCredential.Find(registered);
+                removeWindows.Enabled = windowsCredential is not null;
+                windowsState.Text = windowsCredential is { } entry ? $"保存済み（{entry.Kind}）" : "保存なし";
+            }
+            catch (Win32Exception) { windowsState.Text = "保存状態を確認できません"; }
         }
     }
 

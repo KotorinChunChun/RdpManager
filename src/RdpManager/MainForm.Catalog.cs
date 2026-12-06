@@ -719,7 +719,8 @@ internal sealed partial class MainForm
                 return "編集中に接続先の設定が変更されました。設定を開き直してください。";
             return SaveProfile(value with { LastConnectedAt = current?.LastConnectedAt ?? value.LastConnectedAt })
                 ? null : _catalogSaveError ?? "接続先を保存できませんでした。";
-        }, isNew: original is null, globalClipboard: _global.Clipboard, resolutions: _resolutions, passwords: _passwords);
+        }, isNew: original is null, globalClipboard: _global.Clipboard, resolutions: _resolutions, passwords: _passwords,
+            enterCredentials: original is null ? null : owner => OpenWithNewCredentialsAsync(profile, owner));
         SettingsWindow.Show(this, editor, _ => { });
     }
 

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Net;
+using System.Security.Cryptography;
 using RdpManager.Core;
 using RdpManager.Windows;
 
@@ -26,12 +27,7 @@ internal sealed partial class MainForm
         var (managed, external) = GetSelectedConnection(entry);
         if (managed is not null)
         {
-            if (reconnect && managed.IsAwaitingCredentials)
-            {
-                ActivateSession(managed);
-                managed.ReconnectFromMenu();
-            }
-            else if (reconnect && entry.Profile is { } saved && saved.Monitors.UsesStandardFullScreen)
+            if (reconnect && (entry.Profile ?? _profiles.Find(item => item.Id == managed.ProfileId)) is { } saved)
                 await OpenManagedAsync(saved, reconnect: true);
             else if (reconnect)
                 managed.ReconnectFromMenu();
@@ -94,7 +90,7 @@ internal sealed partial class MainForm
 
     private async Task WakeAndConnectAsync(Profile profile)
     {
-        if (FindManaged(profile) is { } active)
+        if (FindManaged(profile) is { } active && MatchesRegistration(active, profile))
         {
             ActivateSession(active);
             return;
@@ -106,7 +102,8 @@ internal sealed partial class MainForm
 
     private Task ActivateEntryAsync(ConnectionEntry entry)
     {
-        if (entry.Session is { IsAlive: true } session)
+        if (entry.Session is { IsAlive: true } session &&
+            (session.Managed is not { } managed || entry.Profile is not { } registered || MatchesRegistration(managed, registered)))
         {
             ActivateTile(session);
             return Task.CompletedTask;
@@ -114,11 +111,24 @@ internal sealed partial class MainForm
         return entry.Profile is { } profile ? OpenManagedAsync(profile) : Task.CompletedTask;
     }
 
-    private async Task OpenManagedAsync(Profile profile, SessionOptions? initialOptions = null, bool saveDefault = false,
-        SessionTile? external = null, bool reconnect = false, bool confirmExternal = false, string? monitorChange = null)
+    private Task OpenManagedAsync(Profile profile, SessionOptions? initialOptions = null, bool saveDefault = false,
+        SessionTile? external = null, bool reconnect = false, bool confirmExternal = false, string? monitorChange = null) =>
+        OpenConnectionAsync(profile, initialOptions, saveDefault, external, reconnect, confirmExternal, monitorChange);
+
+    private Task OpenWithNewCredentialsAsync(Profile profile, Form? owner = null) =>
+        OpenConnectionAsync(profile, external: FindExternal(profile), reconnect: true, confirmExternal: true,
+            manual: true, owner: owner);
+
+    private async Task OpenConnectionAsync(Profile profile, SessionOptions? initialOptions = null, bool saveDefault = false,
+        SessionTile? external = null, bool reconnect = false, bool confirmExternal = false, string? monitorChange = null,
+        bool manual = false, Form? owner = null)
     {
         if (_closing || _exitInProgress)
             return;
+        owner ??= ActiveForm ?? this;
+        if (_profiles.Find(item => item.Id == profile.Id) is { } saved)
+            profile = profile with { Host = saved.Host, Port = saved.Port, UserName = saved.UserName, GatewayHost = saved.GatewayHost };
+        Profile registration = profile;
         var endpoint = Endpoint(profile);
         bool useStandard = profile.Monitors.UsesStandardFullScreen;
         if (_launchingOfficial.ContainsKey(endpoint))
@@ -126,27 +136,24 @@ internal sealed partial class MainForm
             _status.Text = "公式RDPの起動を待っています。";
             return;
         }
-        if (external is null && (reconnect ? _active.GetValueOrDefault(profile.Id) : FindManaged(profile)) is { } active)
+        if (external is null && FindManaged(profile) is { } active)
         {
-            if (active.IsAwaitingCredentials)
-            {
-                ActivateSession(active);
-                if (reconnect)
-                    active.ReconnectFromMenu();
-                return;
-            }
+            bool sameRegistration = MatchesRegistration(active, profile);
             bool failed = active.Status is "切断済み" or "接続できません";
             bool sameClient = !useStandard && active.Target.Monitors.Matches(profile.Monitors);
-            if (sameClient || (!reconnect && !failed))
+            if (sameRegistration && (sameClient || (!reconnect && !failed)))
             {
                 ActivateSession(active);
-                if (reconnect || failed)
+                if (manual)
+                    active.ConnectWithNewCredentials();
+                else if (reconnect || failed)
                     active.ReconnectFromMenu();
                 return;
             }
-            string display = monitorChange ?? $"モニター　{FullScreenDestinationEditor.Describe(profile.Monitors)}";
-            if (!failed && (_global.ConfirmReconnect || monitorChange is not null) &&
-                !NoticeDialog.ConfirmReconnect(ActiveForm ?? this, profile.Name, display))
+            string display = !sameRegistration ? "登録した接続先・経路・アカウントで接続し直します。" :
+                monitorChange ?? $"モニター　{FullScreenDestinationEditor.Describe(profile.Monitors)}";
+            if (!failed && (!sameRegistration || _global.ConfirmReconnect || monitorChange is not null) &&
+                !NoticeDialog.ConfirmReconnect(owner, profile.Name, display))
                 return;
         }
         if (external is null && !reconnect && FindExternal(profile) is { } attached)
@@ -156,6 +163,7 @@ internal sealed partial class MainForm
         }
         if (!_opening.Add(endpoint))
             return;
+        (string Account, byte[] Password)? entered = null;
         try
         {
             if (confirmExternal && external is { IsAlive: true } && (_global.ConfirmReconnect || monitorChange is not null))
@@ -165,33 +173,38 @@ internal sealed partial class MainForm
                     : "Windows 標準の RDP から RdpManager の接続に切り替えます。");
                 if (initialOptions is not null && SessionWindow.DescribeSettingsChanges(profile.Options, initialOptions) is { } changes)
                     operation += $"\n\n登録設定からの変更\n{changes}";
-                if (!NoticeDialog.ConfirmReconnect(ActiveForm ?? this, profile.Name, operation))
+                if (manual)
+                    operation += "\nユーザー名とパスワードを入力し直します。";
+                if (!NoticeDialog.ConfirmReconnect(owner, profile.Name, operation))
                     return;
             }
-            if (!useStandard && profile.UserName.Length == 0)
+            if (external is null && OtherConnectionAt(profile) is { } other &&
+                !NoticeDialog.ConfirmReconnect(owner, profile.Name, $"同じPCへの「{other}」の接続を閉じてから接続します。"))
+                return;
+            if (manual && !useStandard)
             {
-                if (_active.TryGetValue(profile.Id, out var previous))
+                entered = SessionWindow.PromptForConnectionCredentials(owner, profile);
+                if (entered is null)
+                    return;
+            }
+            else if (!useStandard && profile.UserName.Length == 0)
+            {
+                Profile? registeredAtOpen = _profiles.Find(p => p.Id == profile.Id);
+                using var editor = new AccountEditor(profile, allowSave: registeredAtOpen is not null);
+                if (editor.ShowDialog(owner) != DialogResult.OK)
+                    return;
+                profile = profile with { UserName = editor.UserName };
+                if (editor.SaveAccount)
                 {
-                    profile = profile with { UserName = previous.Target.UserName };
-                }
-                else
-                {
-                    Profile? registeredAtOpen = _profiles.Find(p => p.Id == profile.Id);
-                    using var editor = new AccountEditor(profile, allowSave: registeredAtOpen is not null);
-                    if (editor.ShowDialog(this) != DialogResult.OK)
-                        return;
-                    profile = profile with { UserName = editor.UserName };
-                    if (editor.SaveAccount)
+                    if (_profiles.Find(p => p.Id == profile.Id) is not { } registered ||
+                        Endpoint(registered) != endpoint || registered.UserName != registeredAtOpen?.UserName)
                     {
-                        if (_profiles.Find(p => p.Id == profile.Id) is not { } registered ||
-                            Endpoint(registered) != endpoint || registered.UserName != registeredAtOpen?.UserName)
-                        {
-                            ShowFailure("アカウントを保存できません。接続先の登録が変更されました。");
-                            return;
-                        }
-                        if (!SaveProfile(registered with { UserName = profile.UserName }))
-                            return;
+                        ShowFailure("アカウントを保存できません。接続先の登録が変更されました。");
+                        return;
                     }
+                    if (!SaveProfile(registered with { UserName = profile.UserName }))
+                        return;
+                    registration = registration with { UserName = profile.UserName };
                 }
             }
             if (external is not null && (_active.Values.Any(w => Endpoint(w.Target) == endpoint) ||
@@ -202,22 +215,31 @@ internal sealed partial class MainForm
                 notice.ShowDialog(this);
                 return;
             }
+            if (_closing || _exitInProgress)
+                return;
+            if (_profiles.Find(item => item.Id == registration.Id) is { } current && !SameRegistration(current, registration))
+            {
+                ShowFailure("接続先の登録が変更されました。接続操作をやり直してください。");
+                return;
+            }
             Profile launchProfile = useStandard ? EffectiveConnection(profile).Profile : profile;
             if (useStandard && initialOptions is not null)
                 launchProfile = launchProfile with { Options = initialOptions };
-            using var official = useStandard ? new OfficialRdpLaunch(_store.DataDirectory, launchProfile) : null;
+            using var official = useStandard ? new OfficialRdpLaunch(_store.DataDirectory, launchProfile, manual) : null;
             foreach (var tile in _tiles.Where(tile => tile.Managed is null &&
                          (tile == external || _profiles.Any(item => item.Id == tile.ProfileId && Endpoint(item) == endpoint))).ToArray())
             {
                 if (!await CloseExternalAsync(tile) || _closing || _exitInProgress || IsDisposed)
                     return;
             }
-            if (!CloseManagedAt(endpoint))
+            if (!CloseManagedAt(endpoint, profile.Id))
                 return;
             if (official is not null)
                 StartOfficial(launchProfile, official);
-            else
+            else if (entered is null && SameRegistration(profile, registration))
                 ShowManaged(profile, initialOptions, saveDefault);
+            else
+                ShowManagedConnection(profile, initialOptions, saveDefault, registration, entered);
         }
         catch (Exception ex) when (useStandard &&
             ex is IOException or UnauthorizedAccessException or InvalidDataException or Win32Exception or InvalidOperationException)
@@ -227,6 +249,8 @@ internal sealed partial class MainForm
         }
         finally
         {
+            if (entered is { } credentials)
+                CryptographicOperations.ZeroMemory(credentials.Password);
             _opening.Remove(endpoint);
         }
     }
@@ -234,9 +258,17 @@ internal sealed partial class MainForm
     private static (string Host, int Port) Endpoint(Profile profile) =>
         (IPAddress.TryParse(profile.Host, out var address) ? address.ToString() : profile.Host.ToUpperInvariant(), profile.Port);
 
-    private bool CloseManagedAt((string Host, int Port) endpoint)
+    private string? OtherConnectionAt(Profile profile)
     {
-        foreach (var previous in _active.Values.Where(window => Endpoint(window.Target) == endpoint).ToArray())
+        var endpoint = Endpoint(profile);
+        return _active.Values.FirstOrDefault(window => window.ProfileId != profile.Id && Endpoint(window.Target) == endpoint)?.ProfileName ??
+            _tiles.FirstOrDefault(tile => tile.Managed is null && tile.IsAlive && tile.ProfileId != profile.Id &&
+                _profiles.Any(item => item.Id == tile.ProfileId && Endpoint(item) == endpoint))?.Caption;
+    }
+
+    private bool CloseManagedAt((string Host, int Port) endpoint, Guid? profileId = null)
+    {
+        foreach (var previous in _active.Values.Where(window => window.ProfileId == profileId || Endpoint(window.Target) == endpoint).ToArray())
         {
             previous.DisconnectAndClose();
             if (!previous.IsDisposed)
@@ -248,10 +280,21 @@ internal sealed partial class MainForm
         return true;
     }
 
-    private SessionWindow? FindManaged(Profile profile) => _active.GetValueOrDefault(profile.Id) ??
-        _active.Values.FirstOrDefault(window => Endpoint(window.Target) == Endpoint(profile));
+    private SessionWindow? FindManaged(Profile profile) => _active.GetValueOrDefault(profile.Id);
 
-    private void ShowManaged(Profile profile, SessionOptions? options, bool saveDefault)
+    private static bool MatchesRegistration(SessionWindow window, Profile profile) =>
+        SameRegistration(window.Registration ?? window.Target, profile);
+
+    private static bool SameRegistration(Profile previous, Profile current) =>
+        previous.Id == current.Id && Endpoint(previous) == Endpoint(current) &&
+        string.Equals(previous.UserName, current.UserName, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(previous.GatewayHost, current.GatewayHost, StringComparison.OrdinalIgnoreCase);
+
+    private void ShowManaged(Profile profile, SessionOptions? options, bool saveDefault) =>
+        ShowManagedConnection(profile, options, saveDefault, profile, null);
+
+    private void ShowManagedConnection(Profile profile, SessionOptions? options, bool saveDefault, Profile registration,
+        (string Account, byte[] Password)? credentials)
     {
         var effective = EffectiveConnection(profile);
         var window = new SessionWindow(effective.Profile, options ?? effective.Profile.Options, saveDefault, MarkConnected, SaveDefaults,
@@ -259,7 +302,7 @@ internal sealed partial class MainForm
             () => _global, SetClipboardTarget, current => _clipboardTarget == current,
             (action, detail) => RecordHistory(profile.Id, action, detail), ChooseDetachedClose,
             (session, point) => SeparateSession(session, point), SaveClipboardOverride, SavePinColor,
-            _lastRecordings, this, SwitchToStandardFullScreenAsync, _captureHistory, SaveRemoteKeyFavorites) { PrefersTab = true };
+            _lastRecordings, this, SwitchToStandardFullScreenAsync, _captureHistory, SaveRemoteKeyFavorites) { PrefersTab = true, Registration = registration };
         if (options is null && effective.AutomaticResolution)
             window.SetAutomaticResolution(true);
         WatchConnectionMenu(window.DockGrip, window, menu =>
@@ -294,7 +337,10 @@ internal sealed partial class MainForm
             ProcessId = DesktopWindows.GetProcessId(window.Handle), Managed = window
         });
         ActivateSession(window);
-        BeginInvoke(window.StartInitialConnection);
+        if (credentials is { } supplied)
+            window.StartInitialWithCredentials(supplied);
+        else
+            BeginInvoke(window.StartInitialConnection);
     }
 
     private Task SwitchToStandardFullScreenAsync(SessionWindow window, MonitorSelection selection)

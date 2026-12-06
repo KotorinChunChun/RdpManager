@@ -135,8 +135,8 @@ internal static partial class Program
             Require(window.IsAwaitingCredentials && pages[window] == page, "Credential wait expired with the previous deadline.");
             UseModal<DualMonitorPasswordDialog>(window.ReconnectFromMenu, dialog =>
             {
-                Require(Children(dialog).OfType<Label>().Any(label => label.Text.Contains(profile.UserName, StringComparison.Ordinal)) &&
-                    Children(dialog).OfType<TextBox>().Single().UseSystemPasswordChar,
+                Require(Children(dialog).OfType<TextBox>().Single(box => !box.UseSystemPasswordChar).Text == profile.UserName &&
+                    Children(dialog).OfType<TextBox>().Count(box => box.UseSystemPasswordChar) == 1,
                     "The ActiveX retry prompt did not show the user and mask the password.");
                 ((Button)dialog.CancelButton!).PerformClick();
             });
@@ -192,7 +192,10 @@ internal static partial class Program
         using var failed = NewWindow();
         connected.SetValue(failed, true);
         disconnected.Invoke(failed, [new RdpDisconnectInfo(2055, 0, null)]);
-        Require(failed.IsDisposed, "An authentication failure was treated as a transient network failure.");
+        var failedTimer = (System.Windows.Forms.Timer)typeof(SessionWindow).GetField("_networkRetryTimer", flags)!.GetValue(failed)!;
+        Require(failed.IsAwaitingCredentials && !failedTimer.Enabled && !failed.IsDisposed,
+            "Authentication rejection did not keep the tab available for user input.");
+        failed.DisconnectAndClose();
 
         SessionWindow NewWindow()
         {

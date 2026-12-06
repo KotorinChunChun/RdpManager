@@ -72,6 +72,9 @@ internal sealed partial class MainForm
         if (profile is not null)
             menu.Items.Add("再接続", null, async (_, _) => await OpenManagedAsync(profile, external: tile,
                 reconnect: true, confirmExternal: true));
+        if ((profile ?? _profiles.Find(item => item.Id == tile.ProfileId)) is { } loginTarget)
+            menu.Items.Add(SessionWindow.CredentialEntryCommand, null, async (_, _) => await OpenWithNewCredentialsAsync(loginTarget,
+                menu.SourceControl?.FindForm()));
         menu.Items.Add("接続先を関連付け", null, (_, _) => Associate(tile));
         if ((profile ?? _profiles.Find(p => p.Id == tile.ProfileId)) is { } target)
         {
@@ -120,19 +123,13 @@ internal sealed partial class MainForm
         menu.Items.Add("設定", null, (_, _) => { ActivateSession(window); window.EditSettings(); });
         if (window.IsAwaitingCredentials)
         {
-            menu.Items.Add(SessionWindow.CredentialRetryCommand, null, (_, _) =>
-            {
-                ActivateSession(window);
-                window.ReconnectFromMenu();
-            });
+            menu.Items.Add(SessionWindow.CredentialRetryCommand, null, async (_, _) => await EnterCredentials());
         }
         else if (!window.IsAutomaticReconnectPending)
         {
             menu.Items.Add("再接続", null, async (_, _) =>
             {
-                if ((profile ?? _profiles.Find(item => item.Id == window.ProfileId)) is { } saved &&
-                    (profile is not null || saved.Monitors.UsesStandardFullScreen ||
-                     !saved.Monitors.Matches(window.Target.Monitors)))
+                if ((profile ?? _profiles.Find(item => item.Id == window.ProfileId)) is { } saved)
                     await OpenManagedAsync(saved, reconnect: true);
                 else
                 {
@@ -141,7 +138,20 @@ internal sealed partial class MainForm
                 }
             });
         }
+        if (!window.IsAwaitingCredentials)
+            menu.Items.Add(SessionWindow.CredentialEntryCommand, null, async (_, _) => await EnterCredentials());
         menu.Items.Add("公式RDPで開く", null, (_, _) => OpenOfficial(window.OfficialProfile));
+
+        async Task EnterCredentials()
+        {
+            if ((profile ?? _profiles.Find(item => item.Id == window.ProfileId)) is { } saved)
+                await OpenWithNewCredentialsAsync(saved, menu.SourceControl?.FindForm());
+            else
+            {
+                ActivateSession(window);
+                window.ConnectWithNewCredentials();
+            }
+        }
         if (window.CanShareWebRtc)
         {
             SeparateMenuItems(menu);
@@ -202,7 +212,7 @@ internal sealed partial class MainForm
         menu.Items.Clear();
         Move("結合先", "メインウィンドウに格納");
         SeparateMenuItems(menu);
-        Move("再接続", "WebRTC画面共有", "WebRTC画面共有を管理", "切断", SessionWindow.StopReconnectCommand);
+        Move("再接続", SessionWindow.CredentialRetryCommand, SessionWindow.CredentialEntryCommand, "WebRTC画面共有", "WebRTC画面共有を管理", "切断", SessionWindow.StopReconnectCommand);
         SeparateMenuItems(menu);
         foreach (var item in original)
         {
@@ -282,6 +292,7 @@ internal sealed partial class MainForm
         else
         {
             menu.Items.Add("接続", null, async (_, _) => await OpenManagedAsync(profile));
+            menu.Items.Add(SessionWindow.CredentialEntryCommand, null, async (_, _) => await OpenWithNewCredentialsAsync(profile, owner.FindForm()));
             if (profile.WakeMac.Length > 0 && profile.GatewayHost.Length == 0)
                 menu.Items.Add("起動して接続", null, async (_, _) => await WakeAndConnectAsync(profile));
             menu.Items.Add("公式RDPで開く", null, (_, _) => OpenOfficial(EffectiveConnection(profile).Profile)).Enabled = !_launchingOfficial.ContainsKey(Endpoint(profile));

@@ -23,9 +23,9 @@ internal sealed partial class SessionWindow
         _dualLayoutMenu.Show(anchor, new Point(0, anchor.Height));
     }
     private sealed record DualConnection(byte[] Pin, byte[] Password, EmbeddedMonitorLayout Layout,
-        bool SavePassword = false, bool FromStore = false);
+        bool SavePassword = false, bool FromStore = false, string? ManualAccount = null);
 
-    private DualConnection? PrepareDualConnection(SettingsRequest request)
+    private DualConnection? PrepareDualConnection(SettingsRequest request, (string Account, byte[] Password)? manual = null)
     {
         try
         {
@@ -36,7 +36,9 @@ internal sealed partial class SessionWindow
             var layout = request.MonitorLayout ?? EmbeddedMonitorLayout.FromSession(_profile.Monitors,
                 new Size(request.Options.Width, request.Options.Height), null, DesktopMonitorMap.Read());
             byte[] pin = DualMonitorView.FindTrustedCertificate(_profile);
-            return ReadDualConnection(pin, layout);
+            return manual is { } supplied
+                ? new(pin, supplied.Password.ToArray(), layout, ManualAccount: supplied.Account)
+                : ReadDualConnection(pin, layout);
         }
         catch (Exception ex) when (Expected(ex) || ex is IOException or SecurityException)
         {
@@ -118,7 +120,8 @@ internal sealed partial class SessionWindow
             if (_fullScreen)
                 UpdateFullScreenOutputs();
             UpdateDualDesktopSize();
-            RdpDisconnectInfo? result = await view.RunAsync(_profile, connection.Pin, connection.Password, () =>
+            var target = connection.ManualAccount is { } account ? _profile with { UserName = account } : _profile;
+            RdpDisconnectInfo? result = await view.RunAsync(target, connection.Pin, connection.Password, () =>
             {
                 if (_dualView != view || _closing)
                     return;
@@ -148,7 +151,7 @@ internal sealed partial class SessionWindow
                 if (connection.FromStore && result.LogonUnconfirmed)
                 {
                     _promptForPassword = true;
-                    result = result with { Description = "保存した情報で接続できませんでした。「再接続」でパスワードを入力し直せます。" };
+                    result = result with { Description = "保存した情報で接続できませんでした。ユーザー名とパスワードを入力し直してください。" };
                 }
                 Disconnected(result);
             }

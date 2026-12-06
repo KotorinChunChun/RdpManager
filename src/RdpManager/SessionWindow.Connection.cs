@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using RdpManager.Core;
 using RdpManager.RemoteDesktop;
 using RdpManager.Windows;
@@ -38,14 +39,55 @@ internal sealed partial class SessionWindow
             _closeRequested = false;
     }
 
-    private void Start(SettingsRequest request, bool automatic = false, DualConnection? prepared = null)
+    internal static (string Account, byte[] Password)? PromptForConnectionCredentials(Form owner, Profile profile)
+    {
+        using var dialog = new DualMonitorPasswordDialog(profile, allowSaving: false, editAccount: true);
+        return dialog.ShowDialog(owner) == DialogResult.OK ? (dialog.Account, dialog.PasswordBytes) : null;
+    }
+
+    internal void ConnectWithNewCredentials()
+    {
+        var owner = _presentation.FindForm() ?? this;
+        if (_closing || HasConnection && _preferences().ConfirmReconnect &&
+            !NoticeDialog.ConfirmReconnect(owner, ProfileName, "ユーザー名とパスワードを入力し直します。"))
+            return;
+        if (PromptForConnectionCredentials(owner, _profile with { UserName = _manualAccount ?? _profile.UserName }) is not { } credentials)
+            return;
+        try { Start(_request with { Options = CurrentOptions, SaveDefault = false, MatchWindow = false }, manual: credentials); }
+        finally { CryptographicOperations.ZeroMemory(credentials.Password); }
+    }
+
+    internal void StartInitialWithCredentials((string Account, byte[] Password) credentials)
+    {
+        if (!_initialStarted)
+            Start(_request, manual: credentials);
+    }
+
+    private void Start(SettingsRequest request, bool automatic = false, DualConnection? prepared = null,
+        (string Account, byte[] Password)? manual = null)
     {
         if (_closing || automatic && _credentialRecovery)
             return;
+        if (manual is null && (_credentialRecovery || _manualAccount is not null))
+        {
+            if (automatic)
+            {
+                WaitForCredentials("この接続で使用した資格情報を入力してください。");
+                return;
+            }
+            if (PromptForConnectionCredentials(_presentation.FindForm() ?? this,
+                    _profile with { UserName = _manualAccount ?? _profile.UserName }) is { } credentialsEntered)
+            {
+                try { Start(request, manual: credentialsEntered); }
+                finally { CryptographicOperations.ZeroMemory(credentialsEntered.Password); }
+            }
+            return;
+        }
         _initialStarted = true;
         _networkRetryTimer.Stop();
         bool useEmbedded = UsesEmbeddedMonitor(request);
-        var credentials = prepared ?? (useEmbedded ? PrepareDualConnection(request) : null);
+        Profile target = manual is { } supplied ? _profile with { UserName = supplied.Account } : _profile;
+        var credentials = prepared ?? (useEmbedded ? PrepareDualConnection(request, manual) : null);
         if (useEmbedded && credentials is null)
         {
             if (!_closing && IsRestarting)
@@ -57,14 +99,8 @@ internal sealed partial class SessionWindow
                 _retryAttempt = 0;
             return;
         }
-        byte[]? enteredPassword = null;
-        if (!useEmbedded && _credentialRecovery)
-        {
-            using var dialog = new DualMonitorPasswordDialog(_profile, allowSaving: false);
-            if (dialog.ShowDialog(_presentation.FindForm() ?? this) != DialogResult.OK)
-                return;
-            enteredPassword = dialog.PasswordBytes;
-        }
+        if (manual is not null)
+            _manualAccount = target.UserName;
         if (!automatic)
         {
             _retryAttempt = 0;
@@ -123,18 +159,13 @@ internal sealed partial class SessionWindow
             _surface.Controls.Add(view);
             LayoutDesktop();
             bool smart = ShouldFitDesktop;
-            view.ConnectWithPassword(_profile, request.Options, smart, request.Options.ShortcutsToRemote, PreferredClipboardMode, enteredPassword);
+            view.ConnectWithPassword(target, request.Options, smart, request.Options.ShortcutsToRemote, PreferredClipboardMode, manual?.Password);
             _smartSizingApplied = smart;
             LayoutDesktop();
         }
         catch (Exception ex) when (Expected(ex))
         {
             HandleConnectionStartFailure(ex);
-        }
-        finally
-        {
-            if (enteredPassword is not null)
-                System.Security.Cryptography.CryptographicOperations.ZeroMemory(enteredPassword);
         }
     }
 
@@ -178,6 +209,21 @@ internal sealed partial class SessionWindow
         bool confirm = request.ResolutionOnly ? _preferences().ConfirmResolutionReconnect :
             request.MonitorChange is not null || _preferences().ConfirmReconnect;
         change ??= request.MonitorChange ?? DescribeSettingsChanges(CurrentOptions, request.Options);
+        if (_manualAccount is { } account && HasConnection)
+        {
+            var owner = _presentation.FindForm() ?? this;
+            if (confirm && !NoticeDialog.ConfirmReconnect(owner, ProfileName, change))
+                return;
+            if (PromptForConnectionCredentials(owner, _profile with { UserName = account }) is not { } entered)
+                return;
+            try
+            {
+                if (!_closing && HasConnection && beforeDisconnect?.Invoke() != false)
+                    Start(request, manual: entered);
+            }
+            finally { CryptographicOperations.ZeroMemory(entered.Password); }
+            return;
+        }
         if (UsesDualMonitor)
         {
             var activeView = _dualView;
@@ -270,7 +316,7 @@ internal sealed partial class SessionWindow
             return;
         }
         _recordHistory?.Invoke(info.IsServerReboot ? "接続先の再起動" : wasConnected ? "接続中断" : "接続失敗", detail);
-        if (_credentialRecovery || IsRestarting && info.AuthenticationRejected)
+        if (_credentialRecovery || info.AuthenticationRejected)
         {
             WaitForCredentials(detail);
             return;
@@ -319,7 +365,7 @@ internal sealed partial class SessionWindow
         ReleaseView();
         if (_fullScreen)
             LeaveFullScreen();
-        SetStatus(CredentialRequired, $"ユーザー名　{_profile.UserName}\n{detail}");
+        SetStatus(CredentialRequired, $"ユーザー名　{_manualAccount ?? _profile.UserName}\n{detail}");
     }
 
     private void WaitForReconnect()

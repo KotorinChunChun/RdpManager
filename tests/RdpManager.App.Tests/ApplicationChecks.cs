@@ -111,6 +111,7 @@ internal static partial class Program
                 VerifyMonitorRecovery(directory);
             }),
             new("credential-settings", () => VerifyPasswordSettings(Catalog())),
+            new("manual-credentials", () => VerifyManualCredentials(directory)),
             new("connection-options", () => VerifyConnectionOptionsEditor(Catalog()), "Session options editor records apply scope and device modes"),
             new("remote-audio-settings", () => VerifyRemoteEndpointEditor(Catalog()), "Remote output list and stored device are separate from client playback settings"),
             new("audio-toolbar", VerifyQuickAudioControls, "Toolbar audio icons show full choices and apply the selected device"),

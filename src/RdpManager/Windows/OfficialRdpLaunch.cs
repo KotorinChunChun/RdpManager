@@ -9,9 +9,11 @@ internal sealed class OfficialRdpLaunch : IDisposable
     private readonly string _file;
     private readonly string _executable = Path.Combine(Environment.SystemDirectory, "mstsc.exe");
     private bool _started;
+    private readonly bool _prompt;
 
-    internal OfficialRdpLaunch(string dataDirectory, Profile target)
+    internal OfficialRdpLaunch(string dataDirectory, Profile target, bool prompt = false)
     {
+        _prompt = prompt;
         var current = target.Monitors.Mode == MonitorMode.Selected ? DesktopMonitorMap.Read() : null;
         string configuration = MakeConfiguration(target, current);
         if (!File.Exists(_executable))
@@ -35,6 +37,8 @@ internal sealed class OfficialRdpLaunch : IDisposable
     {
         var info = new ProcessStartInfo(_executable) { UseShellExecute = false };
         info.ArgumentList.Add(_file);
+        if (_prompt)
+            info.ArgumentList.Add("/prompt");
         var process = Process.Start(info) ?? throw new InvalidOperationException("Windows標準のリモートデスクトップ接続を起動できません。");
         uint id = (uint)process.Id;
         _started = true;

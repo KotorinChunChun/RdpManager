@@ -10,23 +10,30 @@ internal sealed partial class MainForm
     {
         if (_closing || _exitInProgress)
             return;
+        if (_profiles.Find(item => item.Id == profile.Id) is { } saved)
+            profile = profile with { Host = saved.Host, Port = saved.Port, UserName = saved.UserName, GatewayHost = saved.GatewayHost };
         var endpoint = Endpoint(profile);
         if (_launchingOfficial.ContainsKey(endpoint) || !_opening.Add(endpoint))
             return;
         try
         {
-            var candidates = _profiles.Where(item => Endpoint(item) == endpoint).Prepend(profile);
-            if (candidates.Select(FindExternal).FirstOrDefault(tile => tile is not null) is { } external)
+            if (FindExternal(profile) is { } external)
             {
                 OpenOriginal(external);
                 return;
             }
-            if (FindManaged(profile) is not null &&
-                !NoticeDialog.Confirm(this, $"「{profile.Name}」の現在の接続を切断し、公式RDPで開きますか？"))
+            if (_tiles.Any(tile => tile.Managed is null && tile.IsAlive &&
+                _profiles.Any(item => item.Id == tile.ProfileId && Endpoint(item) == endpoint)))
+            {
+                ShowFailure("同じPCへの別の標準RDP接続が開いています。その接続を閉じてから開き直してください。");
+                return;
+            }
+            var current = FindManaged(profile)?.ProfileName ?? OtherConnectionAt(profile);
+            if (current is not null && !NoticeDialog.Confirm(this, $"「{current}」の現在の接続を切断し、公式RDPで開きますか？"))
                 return;
 
             using var launch = new OfficialRdpLaunch(_store.DataDirectory, profile);
-            if (!CloseManagedAt(endpoint))
+            if (!CloseManagedAt(endpoint, profile.Id))
                 return;
             StartOfficial(profile, launch);
         }

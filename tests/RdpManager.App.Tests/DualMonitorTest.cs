@@ -494,7 +494,10 @@ internal static class DualMonitorTest
             Enter("fixture-test-invalid");
             await Until(() => session.IsAwaitingCredentials);
             Ensure(pages[session] == page && !timer.Enabled, "A second rejection resumed automatic retry.");
-            Enter("fixture-test");
+            Enter("fixture-test", "different-fixture-account");
+            await Until(() => session.IsAwaitingCredentials);
+            Ensure(pages[session] == page && !timer.Enabled, "A different manually entered account was not sent to NLA.");
+            Enter("fixture-test", profile.UserName, "different-fixture-account");
             await Until(() => session.HasConnection);
             var view = (DualMonitorView)typeof(SessionWindow).GetField("_dualView", flags)!.GetValue(session)!;
             Ensure(pages[session] == page && !session.IsAwaitingCredentials && !timer.Enabled &&
@@ -506,7 +509,7 @@ internal static class DualMonitorTest
             Descendants(page).OfType<Button>().Single(button => button.Text == "中止").PerformClick();
             Ensure(session.IsDisposed && !pages.ContainsKey(session) && !timer.Enabled,
                 "Stopping credential recovery did not close its original tab or cancel its timer.");
-            Console.WriteLine("PASS Loopback NLA: reboot, refused auto-retry, expired deadline, cancel, repeated denial, same-tab recovery and explicit stop.");
+            Console.WriteLine("PASS Loopback NLA: reboot, refused auto-retry, expired deadline, cancel, changed user name, repeated denial, same-tab recovery and explicit stop.");
 
             async Task Until(Func<bool> ready)
             {
@@ -523,11 +526,14 @@ internal static class DualMonitorTest
                 finally { CryptographicOperations.ZeroMemory(password); }
             }
 
-            void Enter(string dummy) => Program.UseModal<DualMonitorPasswordDialog>(session.ReconnectFromMenu, dialog =>
+            void Enter(string dummy, string? enteredAccount = null, string? expectedAccount = null) =>
+                Program.UseModal<DualMonitorPasswordDialog>(session.ReconnectFromMenu, dialog =>
             {
-                Ensure(Descendants(dialog).OfType<Label>().Any(label => label.Text.Contains(profile.UserName, StringComparison.Ordinal)),
-                    "The retry dialog did not identify the user name.");
-                Descendants(dialog).OfType<TextBox>().Single().Text = dummy;
+                var user = Descendants(dialog).OfType<TextBox>().Single(box => !box.UseSystemPasswordChar);
+                Ensure(user.Text == (expectedAccount ?? profile.UserName), "The retry dialog did not identify the user name.");
+                if (enteredAccount is not null)
+                    user.Text = enteredAccount;
+                Descendants(dialog).OfType<TextBox>().Single(box => box.UseSystemPasswordChar).Text = dummy;
                 ((Button)dialog.AcceptButton!).PerformClick();
             });
         }

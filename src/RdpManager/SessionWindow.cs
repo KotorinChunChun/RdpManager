@@ -100,6 +100,7 @@ internal sealed partial class SessionWindow : Form
     internal bool IsRestarting => _restartDeadline != 0;
     private bool _credentialRecovery;
     private readonly Control _credentialBar;
+    internal const string CredentialEntryCommand = "資格情報を入力して接続";
     internal const string CredentialRetryCommand = "資格情報を入力して再接続";
     private const string CredentialRequired = "資格情報の確認が必要";
     internal bool IsAwaitingCredentials => _credentialRecovery && Status == CredentialRequired;
@@ -110,6 +111,9 @@ internal sealed partial class SessionWindow : Form
         _ => ProfileName
     };
     internal Profile Target => _profile;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Profile? Registration { get; init; }
+    private string? _manualAccount;
     internal Profile OfficialProfile => _profile with { Options = CurrentOptions };
     internal string? DisconnectDetail { get; private set; }
     internal bool HasConnection { get; private set; }
