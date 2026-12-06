@@ -114,6 +114,8 @@ internal sealed partial class SessionWindow : Form
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Profile? Registration { get; init; }
     private string? _manualAccount;
+    private string? _requestedRdpAccount;
+    internal string? RequestedRdpAccount => _requestedRdpAccount;
     internal Profile OfficialProfile => _profile with { Options = CurrentOptions };
     internal string? DisconnectDetail { get; private set; }
     internal bool HasConnection { get; private set; }

@@ -127,6 +127,72 @@ internal static partial class Program
         Console.WriteLine("PASS An occupied screen 1 MP4 leaves its destination intact and only screen 2 is delivered and decodable.");
     }
 
+    private static void VerifyRecordingAudioRecovery(string root)
+    {
+        string ffmpeg = FfmpegRecording.Find();
+        string ffprobe = Path.Combine(Path.GetDirectoryName(ffmpeg)!, "ffprobe.exe");
+        string directory = Path.Combine(root, "recording-audio-recovery");
+        Directory.CreateDirectory(directory);
+        string pcm = Path.Combine(directory, "fixture.pcm");
+        string wav = Path.Combine(directory, "fixture.wav");
+        _ = RunEncoder(ffmpeg, "-f", "lavfi", "-i", "sine=frequency=770:sample_rate=48000:duration=0.25",
+            "-ac", "2", "-f", "s16le", pcm);
+        _ = RunEncoder(ffmpeg, "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000:duration=0.25",
+            "-c:a", "pcm_s16le", wav);
+        byte[] audio = File.ReadAllBytes(pcm);
+        var size = new Size(80, 60);
+
+        foreach (var (count, block) in new[] { (1, true), (2, true), (1, false) })
+        {
+            string folder = Path.Combine(directory, $"case-{count}-{block}");
+            Directory.CreateDirectory(folder);
+            string first = Path.Combine(folder, "画面01-区間001.mp4");
+            string blockedFile = first + ".audio-in-progress";
+            string material = Path.Combine(folder, ".audio-001.pcm");
+            if (block) File.WriteAllText(blockedFile, "existing fixture");
+            var options = new RecordingOptions(folder, RecordingFormat.Mp4, 30, false, RemoteAudio: true, Ffmpeg: ffmpeg);
+            SavedRecording? delivered = null;
+            var segment = new RecordingSegment(folder, 1, options, Enumerable.Repeat(size, count).ToArray(), result => delivered = result);
+            segment.Sample(index => FixtureFrame(size, index == 1));
+            segment.AppendRemoteAudio(audio);
+            string[] errors = segment.Seal().GetAwaiter().GetResult();
+
+            Require(delivered?.Files.Length == count, "A mux failure prevented fallback video or a different screen from being saved.");
+            for (int index = 0; index < count; index++)
+            {
+                var file = delivered!.Files[index];
+                using var info = Probe(ffprobe, file.Path, "-show_streams");
+                var streams = info.RootElement.GetProperty("streams").EnumerateArray();
+                Require(streams.Count(stream => stream.GetProperty("codec_type").GetString() == "audio") == (block && index == 0 ? 0 : 1),
+                    "The failing and successful screens did not produce the expected audio tracks.");
+                Require(RunEncoder(ffmpeg, "-i", file.Path, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1").Length ==
+                    size.Width * size.Height * 4, "The saved screen MP4 did not contain decodable video.");
+            }
+
+            if (block)
+            {
+                Require(errors.Any(error => error.Contains("音声を追加できませんでした", StringComparison.Ordinal)) &&
+                    errors.Any(error => error.Contains(material, StringComparison.Ordinal)) &&
+                    File.ReadAllText(blockedFile) == "existing fixture" &&
+                    File.ReadAllBytes(material).AsSpan().EndsWith(audio),
+                    "The mux failure did not report and preserve the original audio and existing file.");
+                string remuxed = Path.Combine(folder, "recovered.mp4");
+                FfmpegRecording.Mux(ffmpeg, first, wav, material, remuxed, duration: 0.25);
+                using var recovered = Probe(ffprobe, remuxed, "-show_streams");
+                Require(recovered.RootElement.GetProperty("streams").EnumerateArray().Count(stream =>
+                    stream.GetProperty("codec_type").GetString() == "audio") == 2, "The preserved media could not be remuxed with two audio tracks.");
+                foreach (string track in new[] { "0:a:0", "0:a:1" })
+                {
+                    byte[] decoded = RunEncoder(ffmpeg, "-i", remuxed, "-map", track, "-f", "s16le", "pipe:1");
+                    Require(decoded.Any(sampleByte => sampleByte != 0), "A recovered audio track was empty or silent.");
+                }
+            }
+            else
+                Require(errors.Length == 0 && !File.Exists(material), "A successful mux left a recovery file.");
+        }
+        Console.WriteLine("PASS MP4 single/partial multi-screen mux failures preserved decodable video and recoverable synthetic PCM; successful mux cleaned up.");
+    }
+
     private static void VerifyRecordingNotificationPlacement(MainForm owner, string root)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;

@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -134,21 +136,224 @@ internal static partial class Program
 
         void Stage(string key, uint type)
         {
-            const string dummy = "qa-dummy";
-            nint blob = Marshal.StringToCoTaskMemUni(dummy);
+            StageWindowsCredential(key, type);
+            written.Add((key, type));
+        }
+    }
+
+    private static void StageWindowsCredential(string key, uint type)
+    {
+        const string dummy = "qa-dummy";
+        nint blob = Marshal.StringToCoTaskMemUni(dummy);
+        try
+        {
+            var entry = new RdpPasswordStore.Credential
+            {
+                Target = key, Type = type, Persist = 2, UserName = @"fixture\windows", Blob = blob,
+                BlobSize = (uint)(dummy.Length * sizeof(char))
+            };
+            if (!RdpPasswordStore.CredWrite(ref entry, 0))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        finally { Marshal.ZeroFreeCoTaskMemUnicode(blob); }
+    }
+
+    private static void VerifyManualRdpAccount(string directory)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var profile = new Profile { Name = "ActiveXの資格情報", Host = "127.0.0.1",
+            Port = ((IPEndPoint)listener.LocalEndpoint).Port, UserName = @"fixture\configured" };
+        var store = new ProfileStore(Path.Combine(directory, "manual-account-info", "profiles.json"));
+        store.Save([profile]);
+        using var manager = new MainForm(store, isTest: true);
+        manager.Show();
+        var open = typeof(MainForm).GetMethod("OpenWithNewCredentialsAsync", flags)!;
+        UseModal<DualMonitorPasswordDialog>(() => ((Task)open.Invoke(manager, [profile, manager])!).GetAwaiter().GetResult(), dialog =>
+        {
+            ControlOf<TextBox>(dialog, box => !box.UseSystemPasswordChar).Text = @"entered\user";
+            ControlOf<TextBox>(dialog, box => box.UseSystemPasswordChar).Text = "dummy-password";
+            ((Button)dialog.AcceptButton!).PerformClick();
+        });
+        var active = (Dictionary<Guid, SessionWindow>)typeof(MainForm).GetField("_active", flags)!.GetValue(manager)!;
+        SessionWindow window = active[profile.Id];
+        try
+        {
+            var view = (RdpView)typeof(SessionWindow).GetField("_view", flags)!.GetValue(window)!;
+            dynamic client = view.GetOcx()!;
+            Require((string)client.Domain == "entered" && (string)client.UserName == "user" &&
+                window.RequestedRdpAccount == @"entered\user" && !window.HasConnection &&
+                store.Load().Single().UserName == profile.UserName, "The ActiveX request did not use a temporary account.");
+            bool observed = false;
+            While(() => !(observed = TakeHandshake(listener, [3, 0])), 4_000);
+            Require(observed, "The native RDP handshake did not reach the fixture listener.");
+            UseModal<NoticeDialog>(() => typeof(MainForm).GetMethod("ShowConnectionInfo", flags)!.Invoke(manager, [window.OfficialProfile, window, null]),
+                dialog =>
+                {
+                    var details = ControlOf<Label>(dialog);
+                    Require(details.Visible && details.Text.Contains($@"登録アカウント　{profile.UserName}", StringComparison.Ordinal) &&
+                        details.Text.Contains(@"今回RDPに指定したアカウント　entered\user", StringComparison.Ordinal) &&
+                        !details.Text.Contains("dummy-password", StringComparison.Ordinal), "The connection info mixed identities or exposed the password.");
+                    ButtonNamed(dialog, "閉じる").PerformClick();
+                });
+        }
+        finally { window.DisconnectAndClose(); }
+        Console.WriteLine("PASS ActiveX TCP request used the temporary domain and account, matched connection info and left the registered account intact.");
+    }
+
+    private static void VerifyGatewayCredentialActions(string directory, bool observeTransport)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        using var directListener = observeTransport ? new TcpListener(IPAddress.Loopback, 0) : null;
+        using var gatewayListener = observeTransport ? new TcpListener(IPAddress.Parse("127.0.0.2"), 443) : null;
+        if (gatewayListener is not null)
+        {
+            gatewayListener.ExclusiveAddressUse = true;
+            gatewayListener.Start();
+            directListener!.Start();
+        }
+        string gateway = observeTransport ? "127.0.0.2" : "gateway-next.test.invalid";
+        var profile = new Profile
+        {
+            Name = "Gateway切替",
+            Host = observeTransport ? "127.0.0.1" : $"gateway-profile-{Guid.NewGuid():N}.invalid",
+            Port = directListener?.LocalEndpoint is IPEndPoint direct ? direct.Port : 3389,
+            UserName = @"fixture\user"
+        };
+        var store = new ProfileStore(Path.Combine(directory, "gateway-credential-qa", "profiles.json"));
+        store.Save([profile]);
+        using var manager = new MainForm(store, isTest: true);
+        manager.Show();
+        var vault = new RdpPasswordStore(isTest: true);
+        vault.Save(profile, "fixture"u8.ToArray());
+        string windowsTarget = WindowsRdpCredential.TargetFor(profile);
+        bool windowsStaged = false;
+        bool gatewayObserved = false;
+        try
+        {
+            StageWindowsCredential(windowsTarget, 1);
+            windowsStaged = true;
+            Edit(editor =>
+            {
+                var manual = ButtonNamed(editor, SessionWindow.CredentialEntryCommand);
+                var delete = ButtonNamed(editor, "保存を削除");
+                var deleteWindows = ButtonNamed(editor, "Windowsの保存を削除");
+                Require(manual.Enabled && delete.Enabled && deleteWindows.Enabled, "Credential commands were unavailable for the saved route.");
+                ChangeRoute(editor, gateway, accept: false);
+                Require(manual.Enabled && delete.Enabled, "Cancelling the gateway dialog disabled credential commands.");
+                ChangeRoute(editor, gateway, accept: true);
+                Require(!manual.Enabled && !delete.Enabled && !deleteWindows.Enabled,
+                    "Changing the gateway left credential commands active for the previously stored route.");
+                ChangeRoute(editor, "", accept: true);
+                Require(manual.Enabled && delete.Enabled, "Restoring the saved direct route did not restore credential commands.");
+                ChangeRoute(editor, gateway, accept: true);
+                ((Button)editor.AcceptButton!).PerformClick();
+            });
+            Require(store.Load().Single().GatewayHost == gateway, "The replacement gateway was not saved.");
+            if (observeTransport)
+                Console.WriteLine("Saved the gateway; starting the ActiveX connection.");
+            CheckTransport(gateway);
+            Edit(editor =>
+            {
+                var manual = ButtonNamed(editor, SessionWindow.CredentialEntryCommand);
+                Require(manual.Enabled && ButtonNamed(editor, "保存を削除").Enabled, "A saved gateway left the credential actions disabled.");
+                ChangeRoute(editor, "", accept: true);
+                Require(!manual.Enabled, "An unsaved change to direct transport still allowed the old gateway to be used.");
+                ((Button)editor.AcceptButton!).PerformClick();
+            });
+            Require(store.Load().Single().GatewayHost == "", "Restoring the direct route did not persist.");
+            CheckTransport("");
+        }
+        finally
+        {
+            vault.Delete(profile.Id);
+            if (windowsStaged) RdpPasswordStore.CredDelete(windowsTarget, 1, 0);
+        }
+        Console.WriteLine("PASS Gateway child cancellation, save guards, and ActiveX configuration from the saved gateway and direct routes.");
+        Require(!observeTransport || gatewayObserved, "The fixture did not observe a Gateway TLS ClientHello.");
+
+        void Edit(Action<ProfileEditor> inspect) =>
+            UseModal<ProfileEditor>(() => typeof(MainForm).GetMethod("EditProfile", flags)!.Invoke(manager, [store.Load().Single()]), inspect);
+
+        static void ChangeRoute(ProfileEditor editor, string host, bool accept)
+        {
+            UseModal<ConnectionRouteEditor>(ButtonNamed(editor, "RD Gateway・Wake-on-LAN").PerformClick, route =>
+            {
+                Children(route).OfType<TextBox>().First().Text = host;
+                ((Button)(accept ? route.AcceptButton : route.CancelButton)!).PerformClick();
+            });
+            Application.DoEvents();
+        }
+
+        void CheckTransport(string expected)
+        {
+            if (observeTransport)
+            {
+                var manual = typeof(MainForm).GetMethod("OpenWithNewCredentialsAsync", flags)!;
+                UseModal<DualMonitorPasswordDialog>(() => ((Task)manual.Invoke(manager, [profile, manager])!).GetAwaiter().GetResult(), dialog =>
+                {
+                    ControlOf<TextBox>(dialog, box => box.UseSystemPasswordChar).Text = "dummy-password";
+                    ((Button)dialog.AcceptButton!).PerformClick();
+                });
+            }
+            else
+            {
+                var open = typeof(MainForm).GetMethod("OpenManagedAsync", flags)!;
+                ((Task)open.Invoke(manager, [profile, null, false, null, false, false, null])!).GetAwaiter().GetResult();
+            }
+            var active = (Dictionary<Guid, SessionWindow>)typeof(MainForm).GetField("_active", flags)!.GetValue(manager)!;
+            SessionWindow window = active[profile.Id];
             try
             {
-                var entry = new RdpPasswordStore.Credential
+                window.StartInitialConnection();
+                var view = (RdpView)typeof(SessionWindow).GetField("_view", flags)!.GetValue(window)!;
+                dynamic settings = ((dynamic)view.GetOcx()!).TransportSettings;
+                Require(window.Target.GatewayHost == expected && (string)settings.GatewayHostname == expected &&
+                    ((uint)settings.GatewayUsageMethod == 1) == (expected.Length != 0),
+                    "The regular ActiveX connection reused an outdated gateway or selected an unintended transport.");
+                if (gatewayListener is not null && directListener is not null)
                 {
-                    Target = key, Type = type, Persist = 2, UserName = @"fixture\windows", Blob = blob,
-                    BlobSize = (uint)(dummy.Length * sizeof(char))
-                };
-                if (!RdpPasswordStore.CredWrite(ref entry, 0))
-                    throw new Win32Exception(Marshal.GetLastWin32Error());
-                written.Add((key, type));
+                    bool viaGateway = expected.Length != 0;
+                    int? disconnect = null;
+                    bool directRdp = false;
+                    bool gatewayTls = false;
+                    view.Disconnected += reason => disconnect = reason;
+                    Console.WriteLine($"ActiveX connection submitted (Gateway={viaGateway}); checking loopback handshakes.");
+                    var timeout = System.Diagnostics.Stopwatch.StartNew();
+                    while (!directRdp && !gatewayTls && disconnect is null && timeout.Elapsed < TimeSpan.FromSeconds(8))
+                    {
+                        directRdp = TakeHandshake(directListener, [3, 0]);
+                        gatewayTls = TakeHandshake(gatewayListener, [0x16, 3]);
+                        if (!viaGateway)
+                            Application.DoEvents();
+                        Thread.Sleep(10);
+                    }
+                    Console.WriteLine($"Handshake results: Gateway TLS={gatewayTls}, direct RDP={directRdp}.");
+                    if (viaGateway && !gatewayTls && !directRdp)
+                        return; // Run the direct control case even when gateway traffic was not observed.
+                    gatewayObserved |= viaGateway && gatewayTls;
+                    Require(directRdp == !viaGateway && gatewayTls == viaGateway,
+                        $"ActiveX route differs (Gateway={viaGateway}, TLS={gatewayTls}, direct RDP={directRdp}, " +
+                        $"RDP={disconnect}, status={window.Status}).");
+                    Console.WriteLine(viaGateway ? "PASS TLS ClientHello reached the loopback gateway." :
+                        "PASS RDP negotiation reached the direct loopback endpoint.");
+                }
             }
-            finally { Marshal.ZeroFreeCoTaskMemUnicode(blob); }
+            finally { window.DisconnectAndClose(); }
         }
+    }
+
+    private static bool TakeHandshake(TcpListener listener, ReadOnlySpan<byte> expected)
+    {
+        if (!listener.Pending())
+            return false;
+        using var accepted = listener.AcceptTcpClient();
+        accepted.ReceiveTimeout = 250;
+        Span<byte> bytes = stackalloc byte[expected.Length];
+        try { accepted.GetStream().ReadExactly(bytes); }
+        catch (IOException) { return false; } // Reachability checks open TCP without a handshake.
+        return bytes.SequenceEqual(expected);
     }
 
     private static void VerifyManualCredentials(string directory)

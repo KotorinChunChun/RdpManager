@@ -223,11 +223,17 @@ internal sealed class ProfileEditor : EditorForm
         AddField("表示名", _name);
         AddField("PC名・IPアドレス", _host);
         AddField("ポート", _port);
-        var route = Ui.Button("RD Gateway・Wake-on-LAN", async (_, _) =>
+        var route = Ui.Button("RD Gateway・Wake-on-LAN", (_, _) =>
         {
-            using var editor = new ConnectionRouteEditor(Result, lockTarget);
-            if (await SettingsWindow.ShowAsync(this, editor) == DialogResult.OK && !IsDisposed)
-                Result = editor.Result;
+            var editor = new ConnectionRouteEditor(Result, lockTarget);
+            SettingsWindow.Show(this, editor, result =>
+            {
+                if (result == DialogResult.OK)
+                {
+                    Result = editor.Result;
+                    _refreshPasswordStatus?.Invoke();
+                }
+            });
         });
         AddField("接続経路・起動", route);
         AddField("利用アカウント", _user);
@@ -343,24 +349,22 @@ internal sealed class ProfileEditor : EditorForm
         WindowsRdpCredential? windowsCredential = null;
         RdpPasswordStore.SavedEntry? appCredential = null;
         Button? enter = null;
-        remove.Click += async (_, _) =>
+        remove.Click += (_, _) =>
         {
             if (appCredential is not { } credential)
                 return;
             string when = credential.Matches(registered) ? "" : "\n以前の接続情報で保存したパスワードが対象です。";
             string account = credential.Account.Length == 0 ? "" : $"\n保存されたユーザー名　{credential.Account}";
-            if (await ConfirmDelete($"「{registered.Name}」のRdpManagerに保存したパスワードを削除しますか？{when}{account}") &&
-                IsRegisteredTarget())
-                Delete(() => passwords.DeleteEntry(registered.Id, credential));
+            ConfirmDelete($"「{registered.Name}」のRdpManagerに保存したパスワードを削除しますか？{when}{account}",
+                () => passwords.DeleteEntry(registered.Id, credential));
         };
-        removeWindows.Click += async (_, _) =>
+        removeWindows.Click += (_, _) =>
         {
             if (windowsCredential is not { } credential)
                 return;
             string account = credential.Account.Length == 0 ? "" : $"\nWindowsに保存されたユーザー名　{credential.Account}";
-            if (await ConfirmDelete($"Windowsの保存資格情報を削除しますか？\n{credential.Target}（{credential.Kind}）{account}\n同じ保存先を使うWindows標準RDPにも反映されます。") &&
-                IsRegisteredTarget())
-                Delete(() => credential.DeleteFor(registered));
+            ConfirmDelete($"Windowsの保存資格情報を削除しますか？\n{credential.Target}（{credential.Kind}）{account}\n同じ保存先を使うWindows標準RDPにも反映されます。",
+                () => credential.DeleteFor(registered));
         };
         if (enterCredentials is not null)
         {
@@ -377,14 +381,20 @@ internal sealed class ProfileEditor : EditorForm
         Refresh();
 
         bool IsRegisteredTarget() => string.Equals(_host.Text.Trim(), registered.Host, StringComparison.OrdinalIgnoreCase) &&
-            (int)_port.Value == registered.Port && string.Equals(_user.Text.Trim(), registered.UserName, StringComparison.OrdinalIgnoreCase);
+            (int)_port.Value == registered.Port &&
+            string.Equals(Result.GatewayHost, registered.GatewayHost, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_user.Text.Trim(), registered.UserName, StringComparison.OrdinalIgnoreCase);
 
-        async Task<bool> ConfirmDelete(string message)
+        void ConfirmDelete(string message, Func<bool> delete)
         {
-            using var confirmation = new NoticeDialog(message, true, "削除");
+            var confirmation = new NoticeDialog(message, true, "削除");
             confirmation.AcceptButton = confirmation.CancelButton;
             confirmation.ActiveControl = (Control?)confirmation.CancelButton;
-            return await SettingsWindow.ShowAsync(this, confirmation) == DialogResult.OK && !IsDisposed;
+            SettingsWindow.Show(this, confirmation, result =>
+            {
+                if (result == DialogResult.OK && IsRegisteredTarget())
+                    Delete(delete);
+            });
         }
 
         void Delete(Func<bool> delete)

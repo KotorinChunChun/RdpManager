@@ -83,7 +83,8 @@ internal sealed class RecordingSession
             catch (IOException) when (File.Exists(marker)) { continue; }
             try
             {
-                if (!System.IO.Directory.EnumerateFiles(directory, $"{prefix}_*").Any())
+                if (!System.IO.Directory.EnumerateFiles(directory, $"{prefix}_*").Any() &&
+                    !System.IO.Directory.EnumerateFiles(directory, $".{prefix}-*").Any())
                     return (prefix, reservation);
             }
             catch
@@ -355,19 +356,38 @@ internal sealed class RecordingSegment
                 foreach (Bitmap bitmap in unconsumed.Frames) bitmap.Dispose();
         }
 
-        string? microphone = null;
+        bool keepAudio = false;
+        bool microphoneFinished = false;
         try
         {
             _microphone?.Finish();
-            if (_microphone is { } input && new FileInfo(input.Path).Length > 80) microphone = input.Path;
+            microphoneFinished = true;
         }
-        catch (Exception ex) when (Expected(ex)) { errors.Add($"マイク: {ex.Message}"); }
+        catch (Exception ex) when (Expected(ex))
+        {
+            errors.Add($"マイク: {ex.Message}");
+            keepAudio = true;
+        }
         finally
         {
             _microphone?.Dispose();
             _remoteAudio?.Dispose();
         }
 
+        string? microphoneMaterial = null;
+        try
+        {
+            if (_microphone is { } input && new FileInfo(input.Path) is { Exists: true, Length: > 80 })
+                microphoneMaterial = input.Path;
+        }
+        catch (Exception ex) when (Expected(ex))
+        {
+            errors.Add($"マイク音声の確認　{_microphone!.Path}: {ex.Message}");
+            microphoneMaterial = _microphone.Path;
+            microphoneFinished = false;
+            keepAudio = true;
+        }
+        string? microphone = microphoneFinished ? microphoneMaterial : null;
         string? remote = _remoteBytes > 0 ? _remoteAudioPath : null;
         if (_options.RemoteAudio && remote is null)
             errors.Add($"区間 {_part}: 接続先の再生音データはありませんでした。");
@@ -375,7 +395,10 @@ internal sealed class RecordingSegment
         for (int index = 0; index < writers.Length; index++)
         {
             if (!ReleaseWriter(index, finish: true))
+            {
+                keepAudio = true;
                 continue;
+            }
             string file = files[index];
             string partial = Partial(file);
             string ready = partial;
@@ -390,8 +413,13 @@ internal sealed class RecordingSegment
                 }
                 catch (Exception ex) when (Expected(ex))
                 {
+                    keepAudio = true;
                     errors.Add($"{file}: 音声を追加できませんでした。{ex.Message}");
-                    if (_options.CombineScreens) continue;
+                    if (_options.CombineScreens)
+                    {
+                        errors.Add($"復旧用の映像　{partial}");
+                        continue;
+                    }
                 }
             }
             try
@@ -403,14 +431,19 @@ internal sealed class RecordingSegment
             }
             catch (Exception ex) when (Expected(ex))
             {
-                errors.Add($"{file}: {ex.Message}");
+                keepAudio = true;
+                errors.Add($"{file}: {ex.Message}\n確定前の映像　{ready}");
             }
         }
-        if (!_options.CombineScreens || errors.Count == 0)
-        {
+        keepAudio |= _options.CombineScreens && errors.Count != 0;
+        if (keepAudio && microphoneMaterial is not null)
+            errors.Add($"復旧用のマイク音声（WAV）　{microphoneMaterial}");
+        else
             DeleteTemporary(_microphone?.Path);
+        if (keepAudio && remote is not null)
+            errors.Add($"復旧用の接続先音声（PCM 16bit LE、48,000 Hz、ステレオ）　{remote}");
+        else
             DeleteTemporary(_remoteAudioPath);
-        }
         if (_completed is not null && saved.Count > 0)
         {
             try { _completed(new SavedRecording(_part, Elapsed, [.. saved], _workingArea, _started, _filePrefix, _options.Title)); }

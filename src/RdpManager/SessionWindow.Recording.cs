@@ -262,7 +262,8 @@ internal sealed partial class SessionWindow
         {
             string[] errors = await save;
             if (!_closing && !IsDisposed && (errors.Length > 0 || failure is not null))
-                ReportError($"録画の保存先　{recording.Directory}\n{failure ?? string.Join("\n", errors)}");
+                ReportError($"録画の保存先　{recording.Directory}\n" +
+                    string.Join("\n", failure is null ? errors : [failure, .. errors]));
         }
         catch (Exception ex) when (RecordingSegment.Expected(ex))
         {

@@ -112,6 +112,7 @@ internal sealed partial class SessionWindow
         UpdateRemoteMonitorCommands();
         _afterDisconnect = null;
         _fatalError = null;
+        _requestedRdpAccount = null;
         HasConnection = false;
         ReleaseView(keepNativeShare: useEmbedded && _dualView is not null && request.MonitorChange is not null);
         SetDisplayScaling(request.Options.ShrinkToFit, request.Options.EnlargeToFit);
@@ -160,6 +161,8 @@ internal sealed partial class SessionWindow
             LayoutDesktop();
             bool smart = ShouldFitDesktop;
             view.ConnectWithPassword(target, request.Options, smart, request.Options.ShortcutsToRemote, PreferredClipboardMode, manual?.Password);
+            if (manual is not null || !string.Equals(target.UserName, Registration?.UserName ?? _profile.UserName, StringComparison.OrdinalIgnoreCase))
+                _requestedRdpAccount = target.UserName;
             _smartSizingApplied = smart;
             LayoutDesktop();
         }

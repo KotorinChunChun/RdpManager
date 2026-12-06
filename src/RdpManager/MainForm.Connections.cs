@@ -436,13 +436,20 @@ internal sealed partial class MainForm
         var options = target.Options;
         if (managed is { HasConnection: true })
             options = options with { Width = managed.DesktopSize.Width, Height = managed.DesktopSize.Height };
-        string account = target.UserName.Length == 0 ? "接続時に入力" : target.UserName;
+        Profile registered = managed is null || managed.UsesDualMonitor ? target :
+            _profiles.Find(item => item.Id == managed.ProfileId) ?? managed.Registration ?? target;
+        string account = registered.UserName.Length == 0 ? "接続時に入力" : registered.UserName;
+        string accounts = $"登録アカウント　{account}";
+        if (managed?.RequestedRdpAccount is { } requested)
+            accounts += $"\n今回RDPに指定したアカウント　{requested}";
         string mode = managed?.Status ?? (external is null ? "未接続" : "標準RDPを取り込み中");
         string settings = managed is null ? "登録設定" : "今回の接続設定";
         string route = target.GatewayHost.Length == 0 ? "" : $"\nRD Gateway　{target.GatewayHost}";
         var monitors = managed?.Target.Monitors ?? external?.Monitors ?? target.Monitors;
-        string details = $"{target.Name}　（{mode}）\n接続先　{target.Address}{route}\n利用アカウント　{account}\nモニター　{FullScreenDestinationEditor.Describe(monitors)}\n\n{settings}\n{TemplateDetails(options)}";
-        using var dialog = new NoticeDialog(details) { Text = WindowTitle.Create("接続情報"), ClientSize = new Size(560, 250) };
-        dialog.ShowDialog(ActiveForm ?? this);
+        string details = $"{target.Name}　（{mode}）\n接続先　{target.Address}{route}\n{accounts}\nモニター　{FullScreenDestinationEditor.Describe(monitors)}\n\n{settings}\n{TemplateDetails(options)}";
+        Form owner = ActiveForm ?? this;
+        using var dialog = new NoticeDialog(details, workingArea: Screen.FromControl(owner).WorkingArea)
+            { Text = WindowTitle.Create("接続情報") };
+        dialog.ShowDialog(owner);
     }
 }

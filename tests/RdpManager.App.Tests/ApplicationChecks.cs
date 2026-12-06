@@ -14,6 +14,10 @@ internal static partial class Program
         if (args is ["--dual-clipboard-check", var clipboardFixture])
             return DualClipboardTests.Run(clipboardFixture);
 
+        bool observeGateway = args is ["--gateway-transport-loopback"];
+        if (observeGateway)
+            args = ["--check", "gateway-credential-actions"];
+
         string directory = Path.Combine(Path.GetTempPath(), $"RdpManager.App.Tests.{Guid.NewGuid():N}");
         var store = new ProfileStore(Path.Combine(directory, "profiles.json"));
         MainForm? manager = null;
@@ -112,6 +116,8 @@ internal static partial class Program
             }),
             new("credential-settings", () => VerifyPasswordSettings(Catalog())),
             new("manual-credentials", () => VerifyManualCredentials(directory)),
+            new("manual-rdp-account", () => VerifyManualRdpAccount(directory)),
+            new("gateway-credential-actions", () => VerifyGatewayCredentialActions(directory, observeGateway)),
             new("connection-options", () => VerifyConnectionOptionsEditor(Catalog()), "Session options editor records apply scope and device modes"),
             new("remote-audio-settings", () => VerifyRemoteEndpointEditor(Catalog()), "Remote output list and stored device are separate from client playback settings"),
             new("audio-toolbar", VerifyQuickAudioControls, "Toolbar audio icons show full choices and apply the selected device"),
@@ -122,6 +128,7 @@ internal static partial class Program
             new("recording", () => VerifyRecording(Catalog(), directory)),
             new("recording-selection", () => VerifyRecordingSelectionAndHistory(Catalog(), directory)),
             new("recording-independent-save", () => VerifyRecordingIndependentMp4(directory)),
+            new("recording-audio-recovery", () => VerifyRecordingAudioRecovery(directory)),
             new("capture-0152", () => VerifyCapture0152(directory), "Composite recording in all formats, layout limits and capture history"),
             new("key-favorites-0152", () => VerifyKeyFavorites0152(directory), "Named key combinations persist and use the existing session menu"),
             new("recording-notification-placement", () => VerifyRecordingNotificationPlacement(Catalog(), directory)),

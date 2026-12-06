@@ -92,7 +92,14 @@ internal static class FfmpegRecording
                 $"-metadata:s:a:{index - 1}", "handler_name=" + (index == 1 && microphone is not null ? "Microphone" : "Remote Desktop")]);
         arguments.AddRange(["-t", duration.ToString("0.000000", CultureInfo.InvariantCulture), "-movflags", "+faststart", "-f", "mp4", output]);
         using var process = Launch(ffmpeg, false, arguments.ToArray());
-        Verify(process, process.StandardError.ReadToEndAsync(), TimeSpan.FromSeconds(60));
+        var error = process.StandardError.ReadToEndAsync();
+        Verify(process, error, TimeSpan.FromSeconds(60));
+        // FFmpeg can report an existing output with -n and still return zero.
+        string diagnostics = error.GetAwaiter().GetResult().Trim();
+        if (diagnostics.Length != 0)
+            throw new IOException(diagnostics);
+        if (new FileInfo(output) is not { Exists: true, Length: > 0 })
+            throw new IOException("音声を結合したMP4を確認できませんでした。");
     }
 }
 
