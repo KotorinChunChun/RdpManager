@@ -221,11 +221,14 @@ internal sealed partial class SessionWindow : Form
             _keyMenu.Show(anchor, new Point(0, anchor.Height));
         }, opensMenu: true);
         new RemoteClickMenuDismissal(_keyMenu, _surface);
-        AddShortcut("Alt+Ctrl+Delete", RemoteShortcut.SecureAttention);
-        AddShortcut("Windowsキー", RemoteShortcut.Windows);
-        AddShortcut("Alt+Tab", RemoteShortcut.SwitchApps);
-        AddShortcut("Windows+R", RemoteShortcut.Run);
-        AddShortcut("Ctrl+Shift+Esc", RemoteShortcut.TaskManager);
+        AddShortcut("Alt+Ctrl+Deleteを送信", RemoteShortcut.SecureAttention);
+        AddShortcut("Windowsキーを送信", RemoteShortcut.Windows);
+        AddShortcut("Alt+Tabを送信", RemoteShortcut.SwitchApps);
+        AddShortcut("Windows+Rを送信", RemoteShortcut.Run);
+        AddShortcut("Ctrl+Shift+Escを送信", RemoteShortcut.TaskManager);
+        _keyMenu.Items.Add(new ToolStripSeparator());
+        AddShortcut("接続先のアクティブウィンドウをコピー（Alt+PrintScreen）", RemoteShortcut.CopyActiveWindow);
+        AddShortcut("接続先で範囲を切り取る（Win+Shift+S）", RemoteShortcut.SnipRegion);
         _dualLayoutButton = new ToolbarButton("リモート画面を切り替える", ToolbarIcon.Thumbnails, _hint,
             (sender, _) => ShowMonitorSwitch((ToolbarButton)sender!), opensMenu: true);
         new RemoteClickMenuDismissal(_dualLayoutMenu, _surface);

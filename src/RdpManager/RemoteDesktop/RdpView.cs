@@ -9,7 +9,7 @@ using RdpManager.Windows;
 
 namespace RdpManager.RemoteDesktop;
 
-internal enum RemoteShortcut { SecureAttention, Windows, SwitchApps, Run, TaskManager }
+internal enum RemoteShortcut { SecureAttention, Windows, SwitchApps, Run, TaskManager, CopyActiveWindow, SnipRegion }
 
 public sealed class RdpView : AxHost
 {
@@ -121,6 +121,8 @@ public sealed class RdpView : AxHost
         RemoteShortcut.Windows => [new(Keys.LWin, 0x15b)],
         RemoteShortcut.Run => [new(Keys.LWin, 0x15b), new(Keys.R, 0x13)],
         RemoteShortcut.TaskManager => [new(Keys.LControlKey, 0x1d), new(Keys.LShiftKey, 0x2a), new(Keys.Escape, 0x01)],
+        RemoteShortcut.CopyActiveWindow => [new(Keys.Menu, 0x38), new(Keys.Snapshot, 0x137)],
+        RemoteShortcut.SnipRegion => [new(Keys.LWin, 0x15b), new(Keys.ShiftKey, 0x2a), new(Keys.S, 0x1f)],
         _ => throw new ArgumentOutOfRangeException(nameof(shortcut))
     };
 

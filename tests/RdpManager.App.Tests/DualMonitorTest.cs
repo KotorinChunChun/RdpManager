@@ -333,14 +333,16 @@ internal static class DualMonitorTest
             (RemoteShortcut.Windows, ["5b true"]),
             (RemoteShortcut.SwitchApps, ["38 false", "0f false"]),
             (RemoteShortcut.Run, ["5b true", "13 false"]),
-            (RemoteShortcut.TaskManager, ["1d false", "2a false", "01 false"])
+            (RemoteShortcut.TaskManager, ["1d false", "2a false", "01 false"]),
+            (RemoteShortcut.CopyActiveWindow, ["38 false", "37 true"]),
+            (RemoteShortcut.SnipRegion, ["5b true", "2a false", "1f false"])
         };
         foreach (var (action, keys) in shortcuts)
         {
             view.SendShortcut(action);
             await VerifyKeyEventsAsync(keys, received, token);
         }
-        Console.WriteLine("PASS Embedded RDP server received all five shortcut press and release sequences.");
+        Console.WriteLine("PASS Embedded RDP server received all seven shortcut press and release sequences.");
     }
 
     private static async Task VerifyKeyEventsAsync(string[] keys, StreamReader received, CancellationToken token)

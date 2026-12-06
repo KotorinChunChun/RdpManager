@@ -312,9 +312,9 @@ internal sealed partial class SessionWindow
         }
     }
 
-    private void AddShortcut(string name, RemoteShortcut shortcut)
+    private void AddShortcut(string label, RemoteShortcut shortcut)
     {
-        _keyMenu.Items.Add($"{name}を送信", null, (_, _) =>
+        _keyMenu.Items.Add(label, null, (_, _) =>
         {
             if (!HasConnection || !_keyButton.Enabled || _presentation.FindForm() is not Form host)
                 return;
@@ -342,7 +342,7 @@ internal sealed partial class SessionWindow
                 }
                 catch (Exception ex) when (Expected(ex))
                 {
-                    ReportError($"{name}を送信できません。{ex.Message}");
+                    ReportError($"キーを送信できません。{label}。{ex.Message}");
                 }
             });
         });

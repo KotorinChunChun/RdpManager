@@ -197,18 +197,41 @@ internal static class NativeInput
 
     internal static void PostChord(nint focusedWindow, ReadOnlySpan<KeyboardScan> chord)
     {
-        foreach (KeyboardScan key in chord)
-            PostKey(focusedWindow, key, false);
-        for (int i = chord.Length - 1; i >= 0; i--)
-            PostKey(focusedWindow, chord[i], true);
+        bool alt = false;
+        int pressed = 0;
+        try
+        {
+            foreach (KeyboardScan key in chord)
+            {
+                PostKey(focusedWindow, key, release: false, alt);
+                pressed++;
+                alt |= IsAlt(key.VirtualKey);
+            }
+        }
+        finally
+        {
+            for (int index = pressed - 1; index >= 0; index--)
+            {
+                KeyboardScan key = chord[index];
+                PostKey(focusedWindow, key, release: true, alt);
+                if (IsAlt(key.VirtualKey))
+                    alt = false;
+            }
+        }
     }
 
-    internal static void PostKey(nint target, KeyboardScan key, bool release)
+    private static bool IsAlt(Keys key) => key is Keys.Menu or Keys.LMenu or Keys.RMenu;
+
+    internal static void PostKey(nint target, KeyboardScan key, bool release, bool? altDown = null)
     {
+        bool systemKey = altDown is not null && (altDown.Value || IsAlt(key.VirtualKey));
         int flags = (key.ScanCode << 16) | 1;
+        if (altDown == true)
+            flags |= 0x20000000;
         if (release)
             flags |= unchecked((int)0xc0000000);
-        if (!PostMessage(target, release ? 0x0101u : 0x0100u, (nint)key.VirtualKey, flags))
+        uint message = (systemKey ? 0x0104u : 0x0100u) + (release ? 1u : 0u);
+        if (!PostMessage(target, message, (nint)key.VirtualKey, flags))
             throw new InvalidOperationException("接続先の入力ウィンドウにキーを送れません。");
     }
 

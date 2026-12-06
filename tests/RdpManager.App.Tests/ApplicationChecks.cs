@@ -95,6 +95,8 @@ internal static partial class Program
             new("window-merging", () => VerifyWindowMerging(Catalog()), "The destination menu merges sessions into existing and new windows without replacing pages"),
             new("native-window-merging", () => VerifyNativeWindowMerging(Catalog()), "A docked native window keeps its handle when moved and restores its original parent"),
             new("desktop-focus", VerifyDesktopFocusGate, "Only Enter and a left click request remote focus from the local surface"),
+            new("capture-shortcut-menu", () => VerifyCaptureShortcutMenu(Catalog()),
+                "All twelve session presentations expose both capture shortcut commands"),
             new("focus-release", () => VerifyFocusRelease(Catalog()), "Alt+Ctrl gesture preserves other combinations and honors the saved checkbox"),
             new("rdp-file-import", () => VerifyImport(Catalog(), store, directory), "Import two RDP files through the picker"),
             new("running-rdp-import", () => VerifyRunningRdpImport(directory), "Running RDP settings, durable registration, cancellation, connection information and deletion"),
