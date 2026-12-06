@@ -73,9 +73,35 @@ internal static partial class Program
                 Require(tabs.DrawMode == TabDrawMode.OwnerDrawFixed && image.GetPixel(4, 4).ToArgb() == Color.FromArgb(255, 206, 108).ToArgb(),
                     "The restarting tab is not drawn in the waiting color.");
             }
-            disconnect.Invoke(window, [new RdpDisconnectInfo(516, 0, null)]);
-            Require((long)deadline.GetValue(window)! == expiresAt && pages[window] == page && !window.IsDisposed,
-                "A connection failure during reboot replaced the tab or extended the deadline.");
+            preferences.SetValue(manager, oldPreferences with { AutoReconnect = true });
+            var retrySchedule = typeof(SessionWindow).GetField("_retryAt", flags)!;
+            var attempt = typeof(SessionWindow).GetField("_retryAttempt", flags)!;
+            var fatalError = typeof(SessionWindow).GetField("_fatalError", flags)!;
+
+            attempt.SetValue(window, 1);
+            VerifyRetryScheduled(() => disconnect.Invoke(window, [new RdpDisconnectInfo(3, 25, null)]), 5000);
+            attempt.SetValue(window, 2);
+            fatalError.SetValue(window, "模擬のRDPクライアントエラー");
+            VerifyRetryScheduled(() => disconnect.Invoke(window, [new RdpDisconnectInfo(0, 0, null)]), 10000);
+
+            fatalError.SetValue(window, null);
+            attempt.SetValue(window, 4);
+            VerifyRetryScheduled(() => disconnect.Invoke(window, [new RdpDisconnectInfo(516, 0, null)]), 10000);
+            VerifyRetryScheduled(() => typeof(SessionWindow).GetMethod("HandleConnectionStartFailure", flags)!
+                .Invoke(window, [new InvalidOperationException("模擬の接続開始エラー")]), 10000);
+
+            void VerifyRetryScheduled(Action fail, int delay)
+            {
+                retrySchedule.SetValue(window, long.MaxValue);
+                long failedAt = Environment.TickCount64;
+                fail();
+                long retryAt = (long)retrySchedule.GetValue(window)!;
+                Require(retryAt >= failedAt + delay && retryAt <= Environment.TickCount64 + delay &&
+                    (long)deadline.GetValue(window)! == expiresAt && window.IsRestarting &&
+                    pages[window] == page && !window.IsDisposed,
+                    "A failed attempt during reboot did not schedule another retry under the original deadline.");
+            }
+
             disconnect.Invoke(window, [reboot]);
             Require((long)deadline.GetValue(window)! == expiresAt, "Repeated reboot notifications extended the wait.");
             typeof(SessionWindow).GetMethod("LoginCompleted", flags)!.Invoke(window, null);

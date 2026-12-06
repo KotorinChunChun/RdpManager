@@ -115,7 +115,8 @@ internal sealed partial class SessionWindow
                 if (_view == view)
                 {
                     _fatalError = $"RDPクライアントのエラー（{code}）";
-                    ReportError(_fatalError);
+                    if (!IsRestarting)
+                        ReportError(_fatalError);
                 }
             };
             view.RemoteDesktopSizeChanged += (width, height) => { if (_view == view) DisplayChanged(width, height); };
@@ -128,19 +129,26 @@ internal sealed partial class SessionWindow
         }
         catch (Exception ex) when (Expected(ex))
         {
-            ReleaseView();
-            if (_credentialRecovery)
-                WaitForCredentials(ex.Message);
-            else if (IsRestarting)
-                SetStatus("再起動中", $"再接続に失敗しました。{ex.Message}");
-            else
-                SetStatus("接続できません", ex.Message);
-            _recordHistory?.Invoke("接続失敗", $"RDPの開始に失敗（0x{ex.HResult:X8}）");
+            HandleConnectionStartFailure(ex);
         }
         finally
         {
             if (enteredPassword is not null)
                 System.Security.Cryptography.CryptographicOperations.ZeroMemory(enteredPassword);
+        }
+    }
+
+    private void HandleConnectionStartFailure(Exception ex)
+    {
+        _recordHistory?.Invoke("接続失敗", $"RDPの開始に失敗（0x{ex.HResult:X8}）");
+        if (_credentialRecovery)
+            WaitForCredentials(ex.Message);
+        else if (IsRestarting)
+            WaitForReconnect();
+        else
+        {
+            ReleaseView();
+            SetStatus("接続できません", ex.Message);
         }
     }
 
@@ -273,13 +281,13 @@ internal sealed partial class SessionWindow
         }
         if (IsRestarting)
         {
-            WaitForReconnect(info.IsServerReboot || (_fatalError is null && info.Retryable));
+            WaitForReconnect();
             return;
         }
         if ((wasConnected || _retryAttempt > 0) && _fatalError is null && info.Retryable &&
             _preferences().AutoReconnect && _retryAttempt < RetryDelaysSeconds.Length)
         {
-            WaitForReconnect(canRetry: true);
+            WaitForReconnect();
             return;
         }
         if (_retryAttempt > 0)
@@ -313,14 +321,14 @@ internal sealed partial class SessionWindow
         SetStatus(CredentialRequired, $"ユーザー名　{_profile.UserName}\n{detail}");
     }
 
-    private void WaitForReconnect(bool canRetry)
+    private void WaitForReconnect()
     {
         ReleaseView();
         int delay = RetryDelaysSeconds[Math.Min(_retryAttempt, RetryDelaysSeconds.Length - 1)];
-        _retryAt = canRetry ? Environment.TickCount64 + delay * 1000L : long.MaxValue;
+        _retryAt = Environment.TickCount64 + delay * 1000L;
         _retrySeconds = -1;
         if (IsRestarting)
-            SetStatus("再起動中", canRetry ? "接続先の復旧を待っています。" : "再接続に失敗しました。");
+            SetStatus("再起動中", "接続先の復旧を待っています。");
         else
             SetStatus("自動再接続待ち");
         _networkRetryTimer.Start();

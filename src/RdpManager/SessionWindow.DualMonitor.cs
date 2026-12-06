@@ -145,15 +145,7 @@ internal sealed partial class SessionWindow
         catch (Exception ex) when (Expected(ex) || ex is IOException)
         {
             if (!_closing && !IsDisposed && _dualView == view)
-            {
-                if (_credentialRecovery)
-                    WaitForCredentials(ex.Message);
-                else
-                {
-                    ReleaseView();
-                    SetStatus("接続できません", ex.Message);
-                }
-            }
+                HandleConnectionStartFailure(ex);
         }
         finally
         {
