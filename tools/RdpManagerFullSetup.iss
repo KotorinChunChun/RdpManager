@@ -80,6 +80,8 @@ begin
   end;
   Args := '/SP- /NORESTART /RESTARTEXITCODE=3010';
   if WizardSilent then Args := Args + ' /VERYSILENT /SUPPRESSMSGBOXES';
+  if ExpandConstant('{param:KOTORINTOYS_MANAGED_UPDATE|}') = '1' then
+    Args := Args + ' /KOTORINTOYS_MANAGED_UPDATE=1';
   Dir := ExpandConstant('{param:DIR|}');
   if Dir <> '' then Args := Args + ' /DIR=' + AddQuotes(Dir);
   if not ExecAsOriginalUser(SetupFile, Args, ExpandConstant('{tmp}'), SW_SHOWNORMAL,

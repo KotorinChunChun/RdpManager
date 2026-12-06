@@ -63,6 +63,7 @@ if ((Get-FileHash -LiteralPath $compiler).Hash -ne 'D06EBD38F38E3CEE60A3C50CC45B
 $runId = 'rdpmanager-' + [Guid]::NewGuid().ToString('N')
 $output = Join-Path $root "dev/history/v$projectVersion/logs/$runId"
 $payload = Join-Path $hostRoot "artifacts/packages/$runId"
+$lifecycle = Join-Path $root 'src/RdpManager.SetupLifecycle/RdpManager.SetupLifecycle.csproj'
 $maintenance = Join-Path $hostRoot 'src/KotorinToys.Maintenance/KotorinToys.Maintenance.csproj'
 New-Item -ItemType Directory -Path $output,$payload | Out-Null
 
@@ -72,9 +73,12 @@ dotnet publish $project @publishArgs -o $payload
 if ($LASTEXITCODE -ne 0) { throw 'RdpManager の発行に失敗しました。' }
 dotnet publish $maintenance @publishArgs -p:AppHostDotNetSearch=Global --artifacts-path (Join-Path $output 'build') -o (Join-Path $payload 'maintenance')
 if ($LASTEXITCODE -ne 0) { throw '共通メンテナンスの発行に失敗しました。' }
+dotnet publish $lifecycle @publishArgs --artifacts-path (Join-Path $output 'build') -o (Join-Path $payload 'maintenance')
+if ($LASTEXITCODE -ne 0) { throw '単体セットアップの更新補助の発行に失敗しました。' }
 foreach ($target in @(
     @{ File = 'RdpManager.runtimeconfig.json'; Framework = 'Microsoft.WindowsDesktop.App' },
-    @{ File = 'maintenance/KotorinToys.Maintenance.runtimeconfig.json'; Framework = 'Microsoft.NETCore.App' }
+    @{ File = 'maintenance/KotorinToys.Maintenance.runtimeconfig.json'; Framework = 'Microsoft.NETCore.App' },
+    @{ File = 'maintenance/RdpManager.SetupLifecycle.runtimeconfig.json'; Framework = 'Microsoft.NETCore.App' }
 )) {
     $options = (Get-Content -LiteralPath (Join-Path $payload $target.File) -Raw | ConvertFrom-Json).runtimeOptions
     $frameworks = @($options.framework) + @($options.frameworks)
