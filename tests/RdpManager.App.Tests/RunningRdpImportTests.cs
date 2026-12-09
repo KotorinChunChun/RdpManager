@@ -141,7 +141,8 @@ internal static partial class Program
         var entries = (IReadOnlyList<ConnectionEntry>)typeof(MainForm).GetField("_entries", flags)!.GetValue(form)!;
         Require(entries.Count == 1 && entries[0].Profile?.Id == saved.Id && entries[0].Session?.Handle == window.Handle &&
             saved.Options == p.Options && !File.ReadAllText(store.FilePath).Contains("FAKE_SECRET"), "Import was not durably linked.");
-        using var reopened = new MainForm(new ProfileStore(store.FilePath));
+        string copied = "";
+        using var reopened = new MainForm(new ProfileStore(store.FilePath), profileClipboard: (() => "", text => copied = text));
         reopened.Show();
         var grid = ControlOf<DataGridView>(reopened);
         Require(grid.RowCount == 1 && new ProfileStore(store.FilePath).Load().Single().UserName == @"QA\demo" &&
@@ -159,6 +160,11 @@ internal static partial class Program
         {
             Require(Children(dialog).OfType<Label>().Any(l => l.Text.Contains("[::1]:3397") &&
                 l.Text.Contains(@"QA\demo") && l.Text.Contains("1280 × 800")), "Connection information is incomplete.");
+            Button copy = ButtonNamed(dialog, "AI用にコピー");
+            copy.PerformClick();
+            Require(dialog.Visible && copy.Text == "コピーしました" && copied.Contains("IPv6（ループバック）、ポート 3397") &&
+                copied.Contains("接続方式: 未接続") && copied.Contains("登録あり（ドメイン指定）") &&
+                !copied.Contains("::1") && !copied.Contains("demo"), $"The AI diagnostic copy is incomplete or exposes identifiers.\n{copied}");
             ButtonNamed(dialog, "閉じる").PerformClick();
         });
         UseModal<NoticeDialog>(() => Choose("削除"), dialog => ButtonNamed(dialog, "キャンセル").PerformClick());

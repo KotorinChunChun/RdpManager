@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using RdpManager.Core;
 using RdpManager.Windows;
@@ -45,18 +46,22 @@ internal sealed partial class MainForm
             await ActivateEntryAsync(entry);
     }
 
-    private void Diagnose(Profile profile)
+    private string LatestFailureText(Guid id)
     {
-        string failure;
         try
         {
-            var entry = _history.LatestFailure(profile.Id);
-            failure = entry is null ? "失敗の履歴なし" : $"{entry.When.ToLocalTime():yyyy/MM/dd HH:mm}　{entry.Action}　{entry.Detail}";
+            var entry = _history.LatestFailure(id);
+            return entry is null ? "失敗の履歴なし" : $"{entry.When.ToLocalTime():yyyy/MM/dd HH:mm}　{entry.Action}　{entry.Detail}";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            failure = "接続履歴を読み込めません。";
+            return "接続履歴を読み込めません。";
         }
+    }
+
+    private void Diagnose(Profile profile)
+    {
+        string failure = LatestFailureText(profile.Id);
         using var dialog = new ConnectionDiagnosticsDialog(profile, owner => ShowHistory(profile, owner),
             detail => RecordHistory(profile.Id, "接続診断", detail), failure);
         dialog.ShowDialog(this);
@@ -450,6 +455,26 @@ internal sealed partial class MainForm
         Form owner = ActiveForm ?? this;
         using var dialog = new NoticeDialog(details, workingArea: Screen.FromControl(owner).WorkingArea)
             { Text = WindowTitle.Create("接続情報") };
+        string transport = managed is null ? external is null ? "未接続" : "Windows標準RDP（mstsc）を取り込み" :
+            managed.UsesDualMonitor ? "RdpManager内の複数画面・録画対応（IronRDP接続部品）" :
+            managed.HasConnection ? "アプリ内1画面（Windows RDPコントロール）" : "アプリ内（未接続）";
+        Button? copy = null;
+        copy = dialog.AddAction("AI用にコピー",
+            "不具合の相談用に、接続方式・設定・切断理由・手元の環境をコピーします。接続先名・PC名・アカウント名は伏せます。", () =>
+            {
+                string text = AiDiagnosticReport.Create(new(target, mode, transport,
+                    managed is { HasConnection: true } ? managed.DesktopSize : null, FullScreenDestinationEditor.Describe(monitors),
+                    TemplateDetails(options), managed?.DisconnectDetail, LatestFailureText(registered.Id)));
+                try
+                {
+                    _profileClipboard.Write(text);
+                    copy!.Text = "コピーしました";
+                }
+                catch (ExternalException ex)
+                {
+                    ShowFailure($"クリップボードにコピーできません。{ex.Message}");
+                }
+            });
         dialog.ShowDialog(owner);
     }
 }

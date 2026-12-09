@@ -85,6 +85,8 @@ internal sealed class NoticeDialog : Form
 {
     private readonly Control? _placementAnchor;
     private readonly Rectangle? _workingArea;
+    private readonly FlowLayoutPanel _actions;
+    private readonly ToolTip _hints = new();
 
     protected override void OnLoad(EventArgs e)
     {
@@ -117,7 +119,7 @@ internal sealed class NoticeDialog : Form
         var cancel = Ui.Button("キャンセル");
         cancel.DialogResult = DialogResult.Cancel;
         cancel.Click += (_, _) => { if (!Modal) Close(); };
-        var actions = confirm ? Ui.Row(ok, cancel) : Ui.Row(ok);
+        var actions = _actions = confirm ? Ui.Row(ok, cancel) : Ui.Row(ok);
         if (alternative is not null)
         {
             var alternate = Ui.Button(alternative);
@@ -155,6 +157,24 @@ internal sealed class NoticeDialog : Form
         CancelButton = confirm ? cancel : ok;
         if (defaultToCancel)
             ActiveControl = cancel;
+    }
+
+    // Adds a button that runs without closing the dialog.
+    internal Button AddAction(string text, string description, Action action)
+    {
+        var button = Ui.Button(text);
+        button.AccessibleDescription = description;
+        _hints.SetToolTip(button, description);
+        button.Click += (_, _) => action();
+        _actions.Controls.Add(button);
+        return button;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            _hints.Dispose();
+        base.Dispose(disposing);
     }
 
     internal static bool Confirm(IWin32Window owner, string message)

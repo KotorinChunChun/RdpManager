@@ -213,6 +213,23 @@ internal static class Program
         Check(NativeInput.LockKeyFlags() is >= 0 and <= 15, "Lock key flags exceeded the RDP synchronize bits.");
         Check(System.Text.RegularExpressions.Regex.IsMatch(NativeInput.KeyboardDescription(), "^[0-9]+,[0-9]+,[0-9]+,[0-9a-f]{8}$"),
             $"Unexpected keyboard description: {NativeInput.KeyboardDescription()}");
+
+        var target = new Profile
+        {
+            Name = "試験用端末", Host = "pc-a.example.invalid", Port = 3390, GatewayHost = "gw.example.invalid", UserName = @"QA\demo"
+        };
+        string report = RdpManager.AiDiagnosticReport.Format(new(target, "試験用端末 で失敗", "テスト方式", new Size(1280, 720),
+            "主モニター", "解像度 1280×720\nキーを接続先へ オン", "pc-a.example.invalid への接続が QA\\demo で拒否されました",
+            "demo gw.example.invalid 試験用端末"), ["環境A"]);
+        Check(!report.Contains("example.invalid") && !report.Contains("demo") && !report.Contains("QA\\") &&
+            !report.Contains("試験用端末"), $"The AI diagnostic text leaked a registered identifier.\n{report}");
+        Check(report.Contains("名前（FQDN）、ポート 3390") && report.Contains("RD Gateway: あり") &&
+            report.Contains("登録あり（ドメイン指定）") && report.Contains("1280×720") && report.Contains("- キーを接続先へ オン") &&
+            report.Contains("- 環境A"), $"The AI diagnostic text lost connection details.\n{report}");
+        Check(RdpManager.AiDiagnosticReport.DescribeHost("192.168.0.5") == "IPv4（LAN）" &&
+            RdpManager.AiDiagnosticReport.DescribeHost("[::1]") == "IPv6（ループバック）" &&
+            RdpManager.AiDiagnosticReport.DescribeHost("203.0.113.9") == "IPv4（グローバル）" &&
+            RdpManager.AiDiagnosticReport.LockKeys(2) == "NumLock がオン", "Host or lock key descriptions changed.");
         Check(!view.IsConnected, "The offline input check must not initiate a session.");
     }
 
