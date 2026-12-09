@@ -8,6 +8,12 @@ $PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $scratch = Join-Path $root '.scratch/virtual-monitor-qa'
 $vendor = Join-Path $scratch 'IronRDP'
+# The vendored checkout can be owned by another local account (for example a sandbox). Trust only that folder,
+# only for this script, instead of changing the user's global Git configuration.
+function VendorGit {
+    $trusted = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($vendor).Replace([char]92, [char]47)
+    git -c "safe.directory=$trusted" -C $vendor @args
+}
 $revision = '1a54d7a66f5f777cd4edcd207af750f42d981ffb'
 $patch = Join-Path $PSScriptRoot 'fixture-layout.patch'
 if (-not (Test-Path -LiteralPath $vendor)) {
@@ -15,15 +21,15 @@ if (-not (Test-Path -LiteralPath $vendor)) {
         throw 'オフライン実行には、取得済みのIronRDPソースとCargoのキャッシュが必要です。'
     }
     git clone --no-checkout https://github.com/Devolutions/IronRDP.git $vendor
-    git -C $vendor checkout --detach $revision
+    VendorGit checkout --detach $revision
 }
-if ((git -C $vendor rev-parse HEAD) -ne $revision) {
+if ((VendorGit rev-parse HEAD) -ne $revision) {
     throw '検証用 IronRDP のリビジョンが一致しません。'
 }
-if (-not (git -C $vendor diff -- 'crates/ironrdp-acceptor/src/connection.rs')) {
-    git -C $vendor apply $patch
+if (-not (VendorGit diff -- 'crates/ironrdp-acceptor/src/connection.rs')) {
+    VendorGit apply $patch
 }
-git -C $vendor apply --reverse --check $patch
+VendorGit apply --reverse --check $patch
 
 $package = Join-Path $vendor 'crates/rdpmanager-monitor-probe'
 New-Item -ItemType Directory -Force -Path (Join-Path $package 'src') | Out-Null

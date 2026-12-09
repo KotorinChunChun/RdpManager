@@ -11,6 +11,12 @@ $root = Split-Path -Parent $PSScriptRoot
 $scratch = if ($WorkspaceDirectory) { $WorkspaceDirectory } else { Join-Path $root '.scratch/dual-monitor' }
 $source = Join-Path $root 'src/RdpManager.DualMonitor'
 $vendor = Join-Path $scratch 'IronRDP'
+# The vendored checkout can be owned by another local account (for example a sandbox). Trust only that folder,
+# only for this script, instead of changing the user's global Git configuration.
+function VendorGit {
+    $trusted = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($vendor).Replace([char]92, [char]47)
+    git -c "safe.directory=$trusted" -C $vendor @args
+}
 $revision = '1a54d7a66f5f777cd4edcd207af750f42d981ffb'
 if (-not (Test-Path -LiteralPath $vendor)) {
     $upstream = 'https://github.com/Devolutions/IronRDP.git'
@@ -21,10 +27,10 @@ if (-not (Test-Path -LiteralPath $vendor)) {
         throw 'オフライン実行には、取得済みのIronRDPソースが必要です。'
     }
     git clone --no-checkout $upstream $vendor
-    git -C $vendor checkout --detach $revision
+    VendorGit checkout --detach $revision
 }
-if ((git -C $vendor rev-parse HEAD) -ne $revision -or
-    (git -C $vendor diff --name-only -- . ':!Cargo.lock')) {
+if ((VendorGit rev-parse HEAD) -ne $revision -or
+    (VendorGit diff --name-only -- . ':!Cargo.lock')) {
     throw 'IronRDPのソースが固定リビジョンと一致しません。'
 }
 
@@ -66,8 +72,8 @@ if (!$cmake -and !(Get-Command cmake -ErrorAction SilentlyContinue)) {
     }
 }
 $audioPatch = Join-Path $source 'ironrdp-audio.patch'
-git -C $vendor apply --check $audioPatch
-git -C $vendor apply $audioPatch
+VendorGit apply --check $audioPatch
+VendorGit apply $audioPatch
 try {
     if ($devShell) {
         $previousEnvironment = @{}
@@ -91,7 +97,7 @@ try {
             [Environment]::SetEnvironmentVariable($setting.Key, $setting.Value)
         }
     }
-    git -C $vendor apply --reverse $audioPatch
+    VendorGit apply --reverse $audioPatch
 }
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $vendor 'target' }
 $binary = Join-Path $target "$architecture/$profile/rdpmanager-dual-monitor.exe"
