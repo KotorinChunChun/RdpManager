@@ -108,7 +108,10 @@ internal sealed class GlobalSettingsEditor : EditorForm
     private readonly TextBox _sourceName = new() { Width = 200 };
     private bool _useMachineName;
     private readonly CheckBox _showAccounts = new() { AutoSize = true, Text = "接続先一覧にアカウント名を表示する" };
-    private readonly CheckBox _checkUpdates = new() { AutoSize = true, Text = "起動後に新しい版を確認する" };
+    private readonly CheckBox _checkUpdates = new()
+    {
+        AutoSize = true, Text = "起動後に新しい版を確認する", AccessibleName = "起動後の更新確認"
+    };
     private readonly Label _updateStatus = new()
     {
         AutoSize = true, MaximumSize = new Size(400, 0), AccessibleName = "更新の確認結果"

@@ -43,7 +43,7 @@ internal static partial class Program
             var check = ButtonNamed(editor, "更新を今すぐ確認");
             var automatic = ControlOf<CheckBox>(editor, box => box.Text == "起動後に新しい版を確認する");
             RequireInsideEditor(editor, check);
-            Require(check.Enabled && automatic.Enabled && automatic.Checked &&
+            Require(check.Enabled && automatic.Enabled && automatic.Checked && automatic.AccessibleName == "起動後の更新確認" &&
                 Children(editor).OfType<Label>().Any(label => label.Text == updates.Description) &&
                 updates.Description.StartsWith($"開発版 {current}", StringComparison.Ordinal),
                 "Settings did not show the update channel, version and startup check.");
