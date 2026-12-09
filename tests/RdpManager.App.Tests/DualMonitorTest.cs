@@ -46,22 +46,22 @@ internal static class DualMonitorTest
             var choices = (ContextMenuStrip)typeof(SessionWindow).GetField("_dualLayoutMenu", privateInstance)!.GetValue(session)!;
             VerifyBars();
             OpenSwitch(selected[0]);
-            choices.Items[2].PerformClick();
+            choices.Items.OfType<ToolStripMenuItem>().ElementAt(2).PerformClick();
             VerifySingleOutput(selected[0], 1);
             OpenSwitch(selected[0]);
-            choices.Items[0].PerformClick();
+            choices.Items.OfType<ToolStripMenuItem>().ElementAt(0).PerformClick();
             VerifyBars();
             OpenSwitch(selected[1]);
-            choices.Items[1].PerformClick();
+            choices.Items.OfType<ToolStripMenuItem>().ElementAt(1).PerformClick();
             VerifySingleOutput(selected[1], 0);
             OpenSwitch(selected[1]);
-            choices.Items[2].PerformClick();
+            choices.Items.OfType<ToolStripMenuItem>().ElementAt(2).PerformClick();
             VerifySingleOutput(selected[1], 1);
 
             DesktopMonitor unused = current[1];
             MoveInDialog(1, unused);
             VerifySingleOutput(unused, 1);
-            choices.Items[0].PerformClick();
+            choices.Items.OfType<ToolStripMenuItem>().ElementAt(0).PerformClick();
             Ensure(session.Bounds == Rectangle.Union(selected[0].Bounds, unused.Bounds) &&
                 !session.Region!.IsVisible(session.PointToClient(Center(selected[1].Bounds))) && view.Projections().Count() == 2,
                 "Returning to both screens occupied the released display or lost the moved assignment.");
@@ -252,7 +252,7 @@ internal static class DualMonitorTest
                     Descendants(session).OfType<ToolbarButton>().Single(button => button.Visible &&
                         button.AccessibleName == "リモート画面を切り替える" && Screen.FromControl(button).DeviceName == monitor.DeviceName)
                         .PerformClick();
-                    choices.Items[item].PerformClick();
+                    choices.Items.OfType<ToolStripMenuItem>().ElementAt(item).PerformClick();
                 }
 
                 SelectFrom(monitors[^1], 1);

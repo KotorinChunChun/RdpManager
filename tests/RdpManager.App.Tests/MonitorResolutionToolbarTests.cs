@@ -138,6 +138,8 @@ internal static partial class Program
         screenMenu.Close();
 
         var displayMenu = (ContextMenuStrip)typeof(SessionWindow).GetField("_dualLayoutMenu", flags)!.GetValue(window)!;
+        RequireMenuShape(displayMenu, ["すべての画面", "-", .. original.Select((size, index) => $"画面 {index + 1}（{size}）"),
+            "-", "2画面を表示", "3画面を表示"], "four remote screens");
         var pairs = displayMenu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "2画面を表示").DropDownItems;
         var oneAndThree = pairs.OfType<ToolStripMenuItem>().Single(item => item.Text ==
             $"画面 1（{original[0]}） ＋ 画面 3（{original[2]}）");
@@ -173,7 +175,38 @@ internal static partial class Program
         Require(singleToolbar.Controls.OfType<ResolutionComboBox>().Count(combo => combo.Visible) == 1 &&
             !ButtonNamed(singleToolbar, "解像度").Visible,
             "A single screen should retain its directly editable resolution field.");
+        // Three screens list the pairs directly after a second line; two screens have no combinations and no trailing line.
+        var four = typeof(SessionWindow).GetField("_dualView", flags)!.GetValue(window);
+        foreach (var rectangles in new[]
+        {
+            new[] { new Rectangle(0, 0, 800, 600), new Rectangle(800, 0, 900, 700), new Rectangle(1700, 0, 1000, 800) },
+            new[] { new Rectangle(0, 0, 800, 600), new Rectangle(800, 0, 900, 700) }
+        })
+        {
+            using var smaller = new DualMonitorView(EmbeddedMonitorLayout.FromGeometry(rectangles,
+                rectangles.Select(_ => true).ToArray()));
+            typeof(SessionWindow).GetField("_dualView", flags)!.SetValue(window, smaller);
+            typeof(SessionWindow).GetMethod("UpdateRemoteMonitorCommands", flags)!.Invoke(window, null);
+            string[] screens = rectangles.Select((bounds, index) => $"画面 {index + 1}（{bounds.Width} × {bounds.Height}）").ToArray();
+            string[] expected = rectangles.Length == 3
+                ? ["すべての画面", "-", .. screens, "-", $"{screens[0]} ＋ {screens[1]}", $"{screens[0]} ＋ {screens[2]}", $"{screens[1]} ＋ {screens[2]}"]
+                : ["すべての画面", "-", .. screens];
+            RequireMenuShape(displayMenu, expected, $"{rectangles.Length} remote screens");
+            var second = displayMenu.Items.OfType<ToolStripMenuItem>().ElementAt(2);
+            second.PerformClick();
+            Require(second.Checked && displayMenu.Items.OfType<ToolStripMenuItem>().Count(item => item.Checked) == 1,
+                "Choosing a screen after a separator did not keep a single checked choice.");
+            displayMenu.Items[0].PerformClick();
+        }
+        typeof(SessionWindow).GetField("_dualView", flags)!.SetValue(window, four);
         Console.WriteLine("PASS Compact per-monitor resolution menu, narrow overflow, current values and reconnect cancellation");
+
+        static void RequireMenuShape(ContextMenuStrip menu, string[] expected, string context)
+        {
+            string[] actual = menu.Items.Cast<ToolStripItem>().Select(item => item is ToolStripSeparator ? "-" : item.Text ?? "").ToArray();
+            Require(actual.SequenceEqual(expected) && menu.Items.OfType<ToolStripSeparator>().All(line => !line.CanSelect),
+                $"The display menu for {context} was not grouped by single separators: {string.Join(" | ", actual)}");
+        }
 
         static IEnumerable<ToolStripMenuItem> Choices(ToolStripMenuItem screen) => screen.DropDownItems.OfType<ToolStripMenuItem>()
             .Where(group => group.Text != ResolutionComboBox.ShowAllChoice)

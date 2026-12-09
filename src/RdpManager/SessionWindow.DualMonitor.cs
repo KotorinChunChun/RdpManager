@@ -228,10 +228,10 @@ internal sealed partial class SessionWindow
                 screens.Select(index => activeView.MonitorLayout.ScreenIds[index]).ToArray();
             _dualLayoutMenu.Close();
             _dualView?.SelectMonitors(screens);
-            foreach (ToolStripMenuItem choice in _dualLayoutMenu.Items)
+            foreach (var choice in _dualLayoutMenu.Items.OfType<ToolStripMenuItem>())
             {
                 choice.Checked = choice == item;
-                foreach (ToolStripMenuItem nested in choice.DropDownItems)
+                foreach (var nested in choice.DropDownItems.OfType<ToolStripMenuItem>())
                     nested.Checked = nested == item;
             }
             if (_fullScreen)
@@ -277,9 +277,14 @@ internal sealed partial class SessionWindow
         _layoutMenuResolutions = resolutions;
         while (_dualLayoutMenu.Items.Count > 0)
             _dualLayoutMenu.Items[0].Dispose();
+        // All screens, single screens and combinations are separated by one non-selectable line between non-empty groups.
         AddDualLayoutChoice("すべての画面", null);
+        if (resolutions.Length > 0)
+            _dualLayoutMenu.Items.Add(new ToolStripSeparator());
         for (int index = 0; index < resolutions.Length; index++)
             AddDualLayoutChoice($"画面 {index + 1}（{resolutions[index]}）", [index]);
+        if (resolutions.Length > 2)
+            _dualLayoutMenu.Items.Add(new ToolStripSeparator());
         for (int countSelected = 2; countSelected < resolutions.Length; countSelected++)
         {
             var group = resolutions.Length == 4 ? new ToolStripMenuItem($"{countSelected}画面を表示") : null;
