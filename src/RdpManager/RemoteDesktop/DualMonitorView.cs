@@ -183,6 +183,7 @@ internal sealed class DualMonitorView : Control
                 start.Environment["RDPMANAGER_CLIPBOARD_DIRECTORY"] = clipboard.DirectoryPath;
             start.Environment["RDPMANAGER_AUDIO_PLAYBACK"] = AudioDeviceArgument(options?.Speaker);
             start.Environment["RDPMANAGER_AUDIO_MICROPHONE"] = AudioDeviceArgument(options?.Microphone);
+            start.Environment["RDPMANAGER_KEYBOARD"] = NativeInput.KeyboardDescription();
             foreach (string value in new[] { profile.Address, profile.UserName, Convert.ToHexString(pin) })
                 start.ArgumentList.Add(value);
             if (_monitors.PrimaryIndex == 0 && _monitors.Displays is null && _monitors.Monitors is [var first, var second] && first.Size == second.Size &&
@@ -259,6 +260,8 @@ internal sealed class DualMonitorView : Control
                         {
                             _hasFrame = true;
                             connected();
+                            if (IsHandleCreated)
+                                BeginInvoke(SynchronizeLockKeys);
                         }
                         Invalidate();
                         break;
@@ -509,16 +512,22 @@ internal sealed class DualMonitorView : Control
     {
         if (Focused && message.Msg is 0x100 or 0x101 or 0x104 or 0x105)
         {
-            int details = unchecked((int)message.LParam.ToInt64());
-            int scan = (details >> 16) & 0xff;
-            if ((details & 0x01000000) != 0)
-                scan |= 0xe000;
+            int scan = NativeInput.KeyMessageScan((Keys)(int)message.WParam, unchecked((int)message.LParam.ToInt64()));
             if (scan != 0)
                 Send('K', scan, down: message.Msg is 0x100 or 0x104);
             return;
         }
         base.WndProc(ref message);
     }
+
+    protected override void OnGotFocus(EventArgs e)
+    {
+        base.OnGotFocus(e);
+        SynchronizeLockKeys();
+    }
+
+    // Align NumLock, CapsLock, ScrollLock and Kana lock with the local PC, as the Windows RDP client does.
+    private void SynchronizeLockKeys() => Send('S', button: NativeInput.LockKeyFlags());
 
     protected override void OnLostFocus(EventArgs e)
     {

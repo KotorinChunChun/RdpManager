@@ -250,9 +250,48 @@ internal static class NativeInput
         // With Alt held, Windows may report the same key as the legacy SysRq scan.
         Keys.Snapshot => 0xe037,
         Keys.Packet or Keys.ProcessKey or Keys.Pause => 0,
+        // Let lock keys toggle the local state too; the focused view forwards them and lock sync stays consistent.
+        Keys.NumLock or Keys.CapsLock or Keys.Scroll => 0,
         _ when scan is > 0 and <= 0xff => (flags & 1) == 0 ? scan : 0xe000 | scan,
         _ => 0
     };
+
+    internal static int KeyMessageScan(Keys key, int details)
+    {
+        int scan = (details >> 16) & 0xff;
+        // Pause needs the E1 prefix, and its plain 0x45 scan would toggle NumLock on the remote PC.
+        if (scan == 0 || key == Keys.Pause)
+            return 0;
+        // Windows flags NumLock as extended, but RDP expects the plain 0x45 make code.
+        return (details & 0x01000000) != 0 && key != Keys.NumLock ? 0xe000 | scan : scan;
+    }
+
+    // Bits follow the RDP synchronize event: scroll, num, caps and kana lock.
+    internal static int LockKeyFlags() =>
+        (GetKeyState((int)Keys.Scroll) & 1) | (GetKeyState((int)Keys.NumLock) & 1) << 1 |
+        (GetKeyState((int)Keys.CapsLock) & 1) << 2 | (GetKeyState((int)Keys.KanaMode) & 1) << 3;
+
+    // Type, subtype, function key count and input locale, as the Windows RDP client reports them to the server.
+    internal static string KeyboardDescription()
+    {
+        var name = new System.Text.StringBuilder(9);
+        uint layout = GetKeyboardLayoutName(name) && uint.TryParse(name.ToString(),
+            System.Globalization.NumberStyles.HexNumber, null, out uint parsed) ? parsed : 0;
+        // IME layout identifiers are not keyboard layouts; report the language as the RDP client does.
+        if ((layout & 0xf0000000) == 0xe0000000)
+            layout &= 0xffff;
+        return FormattableString.Invariant($"{GetKeyboardType(0)},{GetKeyboardType(1)},{GetKeyboardType(2)},{layout:x8}");
+    }
+
+    [DllImport("user32.dll")]
+    private static extern short GetKeyState(int key);
+
+    [DllImport("user32.dll")]
+    private static extern int GetKeyboardType(int type);
+
+    [DllImport("user32.dll", EntryPoint = "GetKeyboardLayoutNameW", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetKeyboardLayoutName(System.Text.StringBuilder name);
 
     internal static void PostChord(nint focusedWindow, ReadOnlySpan<KeyboardScan> chord)
     {

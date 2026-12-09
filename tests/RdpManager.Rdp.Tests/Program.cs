@@ -203,6 +203,16 @@ internal static class Program
         Check(NativeInput.KeyboardHookScan(Keys.Snapshot, 0x54, 0x20) == 0xe037, "Alt+PrintScreen was treated as a legacy key.");
         Check(NativeInput.KeyboardHookScan(Keys.LShiftKey, 0x2a, 0) == 0x2a &&
             NativeInput.KeyboardHookScan(Keys.Packet, 0x3042, 0) == 0, "Keyboard scan conversion changed the fallback rules.");
+        Check(NativeInput.KeyboardHookScan(Keys.NumLock, 0x45, 1) == 0 && NativeInput.KeyboardHookScan(Keys.CapsLock, 0x3a, 0) == 0 &&
+            NativeInput.KeyboardHookScan(Keys.Scroll, 0x46, 0) == 0, "Lock keys must reach the local PC so lock sync stays consistent.");
+        Check(NativeInput.KeyboardHookScan((Keys)0xf3, 0x29, 0) == 0x29, "The Hankaku/Zenkaku key was not forwarded by scan code.");
+        Check(NativeInput.KeyMessageScan(Keys.NumLock, 0x01450001) == 0x45, "NumLock kept the extended flag that RDP does not expect.");
+        Check(NativeInput.KeyMessageScan(Keys.Pause, 0x00450001) == 0, "Pause was sent as the NumLock scan code.");
+        Check(NativeInput.KeyMessageScan(Keys.Right, 0x014d0001) == 0xe04d && NativeInput.KeyMessageScan(Keys.ProcessKey, 0x00290001) == 0x29,
+            "Window message scan conversion changed for extended or IME-processed keys.");
+        Check(NativeInput.LockKeyFlags() is >= 0 and <= 15, "Lock key flags exceeded the RDP synchronize bits.");
+        Check(System.Text.RegularExpressions.Regex.IsMatch(NativeInput.KeyboardDescription(), "^[0-9]+,[0-9]+,[0-9]+,[0-9a-f]{8}$"),
+            $"Unexpected keyboard description: {NativeInput.KeyboardDescription()}");
         Check(!view.IsConnected, "The offline input check must not initiate a session.");
     }
 

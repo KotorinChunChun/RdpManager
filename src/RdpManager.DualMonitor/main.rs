@@ -15,8 +15,8 @@ use ironrdp_client::{
 use ironrdp_connector::ConnectorErrorKind;
 use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use sspi::{ErrorKind, credssp::NStatusCode};
-use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
-use ironrdp_pdu::gcc::{ClientMonitorData, Monitor, MonitorFlags};
+use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations, synchronize_event};
+use ironrdp_pdu::gcc::{ClientMonitorData, KeyboardType, Monitor, MonitorFlags};
 use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
 use ironrdp_rdpsnd::{
     client::{Rdpsnd, RdpsndClientHandler},
@@ -201,6 +201,16 @@ async fn connect() -> anyhow::Result<()> {
     if !domain.is_empty() {
         config = config.with_domain(domain);
     }
+    // Report the local keyboard like the Windows RDP client; IronRDP otherwise reports a 101-key US keyboard.
+    if let Some((keyboard_type, subtype, function_keys, layout)) =
+        std::env::var("RDPMANAGER_KEYBOARD").ok().as_deref().and_then(parse_keyboard)
+    {
+        config = config
+            .with_keyboard_type(KeyboardType::from(keyboard_type))
+            .with_keyboard_subtype(subtype)
+            .with_keyboard_functional_keys_count(function_keys)
+            .with_keyboard_layout(layout);
+    }
 
     let clipboard_root = std::env::var_os("RDPMANAGER_CLIPBOARD_DIRECTORY");
     config = config.with_clipboard(if clipboard_root.is_some() { ClipboardType::Enable } else { ClipboardType::Disable });
@@ -325,6 +335,16 @@ async fn connect() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn parse_keyboard(value: &str) -> Option<(u32, u32, u32, u32)> {
+    let mut parts = value.split(',');
+    let keyboard_type = parts.next()?.parse().ok()?;
+    let subtype = parts.next()?.parse().ok()?;
+    let function_keys = parts.next()?.parse().ok()?;
+    let layout = u32::from_str_radix(parts.next()?, 16).ok()?;
+    (parts.next().is_none() && (1..=8).contains(&keyboard_type) && subtype <= 0xff && (1..=24).contains(&function_keys) && layout != 0)
+        .then_some((keyboard_type, subtype, function_keys, layout))
+}
+
 fn parse_layout(args: &[String]) -> anyhow::Result<(Vec<Monitor>, u16, u16)> {
     let rectangles = match args {
         [width, height] if !width.contains(',') => {
@@ -423,6 +443,9 @@ fn pump_input(input: &RdpInputSender, width: u16, height: u16, audio: &AtomicBoo
                 continue;
             }
             b'R' => state.release_all(),
+            b'S' => [synchronize_event(code & 1 != 0, code & 2 != 0, code & 4 != 0, code & 8 != 0)]
+                .into_iter()
+                .collect(),
             b'M' => state.apply([Operation::MouseMove(position)]),
             b'B' => {
                 let Some(button) = MouseButton::from_web_button(code) else {
