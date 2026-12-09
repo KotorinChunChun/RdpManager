@@ -1635,6 +1635,14 @@ internal static partial class Program
             Application.DoEvents();
             // 一覧タイマーを先に処理してから、試験用カードを設定する。
             board.SetCards(tiles.Select(tile => new ConnectionEntry(null, tile)).ToArray());
+            // A display narrower than the requested width clamps the window to fewer columns; give the extra row room.
+            int missing = board.AutoScrollMinSize.Height - board.ClientSize.Height;
+            if (missing > 0)
+            {
+                manager.Height += missing;
+                manager.PerformLayout();
+                Application.DoEvents();
+            }
             board.RefreshPreviews();
             Require(previews.Count == 9, $"Expected nine DWM thumbnails in the viewport, got {previews.Count}. " +
                 $"View {board.ClientSize}, scroll {board.AutoScrollPosition}, columns {board.Columns}, cards {board.CardCount}, " +

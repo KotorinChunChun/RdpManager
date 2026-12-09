@@ -31,6 +31,11 @@ internal static partial class Program
         typeof(SessionWindow).GetProperty("HasConnection", flags)!.SetValue(window, true);
         typeof(SessionWindow).GetMethod("UpdateDualDesktopSize", flags)!.Invoke(window, null);
         typeof(SessionWindow).GetMethod("SetStatus", flags)!.Invoke(window, ["接続中", null, false]);
+        // Top-level forms are clamped to the current screen, so host the session to test widths beyond a narrow display.
+        using var host = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Size = new Size(400, 300) };
+        window.TopLevel = false;
+        host.Controls.Add(window);
+        host.Show();
         window.CreateControl();
         window.Show();
         window.PerformLayout();
@@ -39,21 +44,28 @@ internal static partial class Program
         Require(destination.Visible && destination.Enabled && toolbar.ClientRectangle.Contains(destination.Bounds),
             "The fullscreen destination command did not appear in the toolbar.");
         var folded = ButtonNamed(toolbar, "解像度");
+        // Derive the wide case from the toolbar's own expanded width so added commands do not silently turn it
+        // into a folded one. A centered full-screen pin needs the whole command set to fit on either side of it.
+        const int pinWidth = 150;
+        ResizeWindow(1800);
+        int wideWidth = window.ClientSize.Width - toolbar.ClientSize.Width + toolbar.ExpandedWidth * 2 + pinWidth;
+        ResizeWindow(wideWidth);
         VerifyExpanded();
-        window.ClientSize = new Size(930, 500);
+        ResizeWindow(930);
         Require(folded.Visible && folded.Enabled && toolbar.ClientRectangle.Contains(folded.Bounds) &&
             toolbar.Controls.OfType<ResolutionComboBox>().All(combo => !combo.Visible) && destination.Right <= folded.Left,
             "The narrow multi-monitor toolbar did not fold next to the destination command.");
-        window.ClientSize = new Size(1800, 500);
+        ResizeWindow(wideWidth);
         VerifyExpanded();
-        foreach (int offset in new[] { 0, 760, 1620 })
+        int center = toolbar.ClientSize.Width / 2 - pinWidth / 2;
+        foreach (int offset in new[] { 0, center, toolbar.ClientSize.Width - pinWidth - 30 })
         {
-            var gap = new Rectangle(offset, 0, 150, toolbar.Height);
+            var gap = new Rectangle(offset, 0, pinWidth, toolbar.Height);
             toolbar.SetPinGap(gap);
             VerifyExpanded();
             var commands = toolbar.Controls.Cast<Control>().Where(command => command.Visible).ToArray();
             Require(commands.All(command => !gap.IntersectsWith(command.Bounds)), "Toolbar commands overlapped the full-screen pin.");
-            if (offset == 760)
+            if (offset == center)
                 Require(commands.Any(command => command.Right <= gap.Left) && commands.Any(command => command.Left >= gap.Right),
                     "Centered full-screen controls did not use both sides.");
         }
@@ -62,7 +74,15 @@ internal static partial class Program
         Require(toolbar.Controls.OfType<ResolutionComboBox>().Count(combo => combo.Visible) == 2,
             "Changing the count did not update the displayed selectors.");
         toolbar.SetRemoteResolutionCount(4);
-        window.ClientSize = new Size(930, 500);
+        ResizeWindow(930);
+
+        // A hosted (non-top-level) form re-lays out its children only when asked.
+        void ResizeWindow(int width)
+        {
+            window.ClientSize = new Size(width, 500);
+            window.PerformLayout();
+            toolbar.PerformLayout();
+        }
 
         void VerifyExpanded()
         {
@@ -70,7 +90,10 @@ internal static partial class Program
             Require(!folded.Visible && fields.Length == 4 && destination.Right <= fields[0].Left &&
                 fields.All(combo => toolbar.ClientRectangle.Contains(combo.Bounds)) &&
                 fields.Select(combo => combo.SelectedItem).SequenceEqual(original.Cast<object>()),
-                "The wide toolbar did not expand the four resolutions in order beside the destination command.");
+                "The wide toolbar did not expand the four resolutions in order beside the destination command. " +
+                $"folded={folded.Visible} toolbar={toolbar.ClientRectangle} destination={destination.Bounds} fields=" +
+                string.Join(" ", fields.Select(combo => $"{combo.Bounds}:{combo.SelectedItem}")) +
+                $" expanded={toolbar.ExpandedWidth} width={toolbar.ClientSize.Width}");
         }
 
         var screenMenu = (ContextMenuStrip)typeof(SessionWindow).GetField("_monitorResolutionMenu", flags)!.GetValue(window)!;
