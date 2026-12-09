@@ -49,6 +49,14 @@ $architecture = 'x86_64-pc-windows-msvc'
 $crt = 'target.x86_64-pc-windows-msvc.rustflags=["-Ctarget-feature=+crt-static"]'
 $previousCMake = $env:CMAKE
 $previousCompilerFlags = $env:_CL_
+$previousCargoHome = $env:CARGO_HOME
+# Dependency sources are compiled with their full paths (Rust panic locations, C __FILE__). Reach the Cargo home
+# through a junction inside the workspace so the builder's Windows user name is not embedded in the published helper.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+$neutralCargoHome = Join-Path $scratch 'cargo-home'
+if (!(Test-Path -LiteralPath $neutralCargoHome)) {
+    New-Item -ItemType Junction -Path $neutralCargoHome -Target $cargoHome | Out-Null
+}
 $cmake = $previousCMake
 $devShell = $null
 $ninjaDirectory = $null
@@ -83,12 +91,19 @@ try {
         $env:CMAKE_GENERATOR = 'Ninja'
     }
     if ($cmake) { $env:CMAKE = $cmake }
+    # Some C dependencies resolve the junction, so also trim the real Cargo home (long and 8.3 forms) from __FILE__.
+    $cargoRoots = @((Resolve-Path -LiteralPath $cargoHome).Path)
+    $shortCargoHome = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($cargoRoots[0]).ShortPath
+    if ($shortCargoHome -and $shortCargoHome -ne $cargoRoots[0]) { $cargoRoots += $shortCargoHome }
+    $trimFlags = ($cargoRoots | ForEach-Object { '/d1trimfile:' + $_.TrimEnd([char]92) + [char]92 }) -join ' '
     # Match the C runtime used by Rust's +crt-static, including the bundled Opus library.
-    $env:_CL_ = "$previousCompilerFlags /MT".Trim()
+    $env:_CL_ = "$previousCompilerFlags /MT $trimFlags".Trim()
+    $env:CARGO_HOME = $neutralCargoHome
     cargo build --manifest-path (Join-Path $vendor 'Cargo.toml') --target $architecture --config $crt -p rdpmanager-dual-monitor @flags
 } finally {
     $env:CMAKE = $previousCMake
     $env:_CL_ = $previousCompilerFlags
+    $env:CARGO_HOME = $previousCargoHome
     if ($previousEnvironment) {
         Get-ChildItem Env: | ForEach-Object {
             if (!$previousEnvironment.ContainsKey($_.Name)) { [Environment]::SetEnvironmentVariable($_.Name, $null) }
