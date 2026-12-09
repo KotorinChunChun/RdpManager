@@ -37,6 +37,9 @@ public sealed record GlobalPreferences(ClipboardMode Clipboard = ClipboardMode.A
     public bool ShowCatalogAccounts { get; init; }
     public bool ConfirmResolutionReconnect { get; init; }
 
+    /// <summary>Looks for a newer release of the same channel once after start-up. Older settings files default to on.</summary>
+    public bool CheckUpdatesAtStartup { get; init; } = true;
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RemoteKeyFavorite[]? RemoteKeyFavorites { get; init; }
 

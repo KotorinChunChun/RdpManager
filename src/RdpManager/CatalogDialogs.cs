@@ -108,6 +108,11 @@ internal sealed class GlobalSettingsEditor : EditorForm
     private readonly TextBox _sourceName = new() { Width = 200 };
     private bool _useMachineName;
     private readonly CheckBox _showAccounts = new() { AutoSize = true, Text = "接続先一覧にアカウント名を表示する" };
+    private readonly CheckBox _checkUpdates = new() { AutoSize = true, Text = "起動後に新しい版を確認する" };
+    private readonly Label _updateStatus = new()
+    {
+        AutoSize = true, MaximumSize = new Size(400, 0), AccessibleName = "更新の確認結果"
+    };
     private SessionOptions? _newConnectionOptions;
     private readonly GlobalPreferenceStore _store;
     private readonly TextBox? _loadFailure;
@@ -118,7 +123,8 @@ internal sealed class GlobalSettingsEditor : EditorForm
 
     internal GlobalSettingsEditor(GlobalPreferenceStore store, GlobalPreferences settings, string? loadFailure = null,
         ResolutionPresetStore? resolutions = null, Action? resolutionsSaved = null,
-        Action<GlobalSettingsEditor>? showBackup = null)
+        Action<GlobalSettingsEditor>? showBackup = null, AppUpdateService? updates = null,
+        Func<Task<string>>? checkUpdates = null)
         : base("アプリ共通設定")
     {
         _store = store;
@@ -165,6 +171,8 @@ internal sealed class GlobalSettingsEditor : EditorForm
         _background.TextChanged += (_, _) => _backgroundPreview.BackColor = TryReadBackground(out int? rgb)
             ? Ui.DesktopBackground(rgb) : SystemColors.Control;
         AddField("接続画面の余白色", Ui.Row(_background, _backgroundPreview, Ui.Label("#RRGGBB も指定可")));
+        if (updates is not null)
+            AddUpdateFields(updates, checkUpdates);
         if (showBackup is not null)
         {
             var backup = Ui.Button("バックアップ・復元", (_, _) => showBackup(this));
@@ -172,6 +180,34 @@ internal sealed class GlobalSettingsEditor : EditorForm
             AddField("データ管理", backup);
         }
         LoadValues(settings);
+    }
+
+    private void AddUpdateFields(AppUpdateService updates, Func<Task<string>>? checkUpdates)
+    {
+        var check = Ui.Button("今すぐ確認", null);
+        check.AccessibleName = "更新を今すぐ確認";
+        check.Enabled = updates.Available && checkUpdates is not null;
+        _checkUpdates.Enabled = updates.Available;
+        _updateStatus.Text = updates.UnavailableReason ?? "";
+        check.Click += async (_, _) =>
+        {
+            check.Enabled = false;
+            _updateStatus.Text = "確認しています。";
+            try
+            {
+                string result = await checkUpdates!();
+                if (!IsDisposed)
+                    _updateStatus.Text = result;
+            }
+            finally
+            {
+                if (!IsDisposed)
+                    check.Enabled = true;
+            }
+        };
+        AddField("アップデート", Ui.Row(Ui.Label(updates.Description), check));
+        AddField("", _checkUpdates);
+        AddField("", _updateStatus);
     }
 
     internal void ReloadRestoredSettings(GlobalPreferences settings)
@@ -193,6 +229,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
         _sourceName.Text = settings.FullScreenSourceName ?? Environment.MachineName;
         _useMachineName = settings.FullScreenSourceName is null;
         _showAccounts.Checked = settings.ShowCatalogAccounts;
+        _checkUpdates.Checked = settings.CheckUpdatesAtStartup;
         _background.Text = BackgroundChoices.FirstOrDefault(choice => choice.Rgb == settings.DesktopBackgroundRgb).Name ??
             $"#{settings.DesktopBackgroundRgb:X6}";
     }
@@ -223,6 +260,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
             LegacyNestedGroups = Settings.LegacyNestedGroups,
             ShowCatalogAccounts = _showAccounts.Checked,
             ConfirmResolutionReconnect = _confirmResolutionReconnect.Checked,
+            CheckUpdatesAtStartup = _checkUpdates.Checked,
             RemoteKeyFavorites = Settings.RemoteKeyFavorites,
             FullScreenSourceName = _useMachineName ? null : _sourceName.Text.Trim()
         };

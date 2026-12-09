@@ -30,8 +30,12 @@ dotnet publish ./src/RdpManager/RdpManager.csproj -c Release -r win-x64 --self-c
 配布対象とする RdpManager および KotorinToys のコミットを確定し、それぞれの作業ツリーの差分を確認します。子のビルドスクリプトは、`-KotorinToysRoot` で指定したソースの共通メンテナンス、Inno テンプレート、配布入力のセキュリティ検査を使います。
 
 ```powershell
-.\tools\Build-ManagedInstaller.ps1 -KotorinToysRoot '<KotorinToys のソースフォルダー>'
+.\tools\Build-ManagedInstaller.ps1 -KotorinToysRoot '<KotorinToys のソースフォルダー>' -Channel Development
 ```
+
+`-Channel` は必須です。アプリの自己アップデートが追う GitHub Releases の区分を決めます。`Stable`（通常版）は通常リリースを、`Development`（開発版）はプレリリースだけを更新先にします。値は EXE のアセンブリメタデータ `ReleaseChannel` に入ります。生成した区分と GitHub での公開区分（`Stable` は通常リリース、`Development` は Pre-release）は必ずそろえます。取り違えると、利用者は本来の区分の更新を受け取れません。`-Channel` を付けずにビルドしたものと ZIP 版は、自己アップデートしません。
+
+自己アップデートは、このリポジトリの Release に添付された `RdpManager-X.Y.Z-setup.exe`・`RdpManager-packages.json`・`SHA256SUMS` がそろった版だけを対象にします。ダウンロードしたセットアップの SHA-256 を、`SHA256SUMS` と配布台帳の両方と照合します。セットアップは `/SILENT /SUPPRESSMSGBOXES /NORESTART` で起動し、終了と再起動は既存の更新手順（`prepare`／`restart`）に任せます。
 
 訂正版は初回の訂正で `vX.Y.Z.1`、以降は第4成分を1つ増やします。第4成分には 1～65535 を使い、製品定義、プロジェクト、タグ、配布台帳、ファイル名、製品表示、管理IPCを揃えます。旧Releaseの本文・区分・資産を控えて取り下げ、Gitタグを保持します。KotorinToysの取り下げ台帳と公開索引を確認してから、同じ区分で訂正版を公開します。KotorinToys 0.1.26 以降の配布スクリプトと共通メンテナンスを使います。[訂正公開の手順](https://github.com/KotorinChunChun/KotorinToys/blob/main/docs/development/corrected-releases.md)
 

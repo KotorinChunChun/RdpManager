@@ -113,7 +113,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private bool _checkingReachability;
 
     internal MainForm(ProfileStore store, ResolutionPresetStore? resolutions = null, bool isTest = false,
-        (Func<string> Read, Action<string> Write)? profileClipboard = null)
+        (Func<string> Read, Action<string> Write)? profileClipboard = null, AppUpdateService? updates = null)
     {
         _store = store;
         _profileClipboard = profileClipboard ?? (() => Clipboard.GetText(TextDataFormat.UnicodeText),
@@ -166,6 +166,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _thumbnailTools = Ui.Row(Ui.Label("サムネの大きさ"), _thumbnailSize);
         _thumbnailTools.Margin = new Padding(0, 4, 10, 6);
 
+        InitializeUpdates(updates);
         BuildUi();
         WireEvents();
         LoadProfiles();
@@ -208,7 +209,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _root.Panel1.Controls.Add(_rail);
         SetSidebarBackground(Ui.DesktopBackground(_global.DesktopBackgroundRgb));
 
-        var workspace = Ui.Vertical(SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize);
+        var workspace = Ui.Vertical(SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize,
+            SizeType.AutoSize);
         var footer = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -237,6 +239,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         workspace.Controls.Add(footer, 0, 2);
         workspace.Controls.Add(CreateGroupMoveNotice(), 0, 3);
         workspace.Controls.Add(_failureBar, 0, 4);
+        workspace.Controls.Add(CreateUpdateNotice(), 0, 5);
         _root.Panel2.Controls.Add(workspace);
         Controls.Add(_root);
         ApplySidebarWidth();
@@ -840,6 +843,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
             _refresh.Dispose();
             _searchDelay.Dispose();
             _failureDismissTimer.Dispose();
+            _updateCheckDelay.Dispose();
+            _updates.Dispose();
             _hotkey?.Dispose();
             _tileMenu?.Dispose();
             _toolbarHint.Dispose();

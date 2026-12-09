@@ -137,6 +137,8 @@ internal static partial class Program
             new("capture-open-app", () => VerifySavedCaptureOpen(directory), Interactive: true),
             new("account-choice", () => VerifyAccountChoice(Catalog()), "An unspecified connection asks for its account and can be cancelled"),
             new("account-persistence", () => VerifyAccountPersistence(directory)),
+            new("self-update", () => VerifySelfUpdate(directory),
+                "Self-update follows the build channel, stays local in tests and can be turned off at startup"),
             new("compact-tree", () => VerifyCompactTree(Catalog()), "Group and device names align and groups can be opened at minimum sidebar width")
         ];
 

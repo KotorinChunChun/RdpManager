@@ -50,7 +50,7 @@ internal sealed partial class MainForm
         {
             foreach (SessionWindow session in _active.Values)
                 session.RefreshResolutionChoices();
-        }, ShowBackupSettings);
+        }, ShowBackupSettings, _updates, () => CheckForUpdatesAsync(manual: true));
         _settingsWindow = editor;
         SettingsWindow.Show(this, editor, result =>
         {

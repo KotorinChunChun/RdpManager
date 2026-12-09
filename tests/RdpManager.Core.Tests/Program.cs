@@ -523,7 +523,74 @@ try
             Throws<InvalidDataException>(() => store.Save([a, a]));
             Throws<InvalidDataException>(() => store.Save([a with { Port = 70000 }]));
             Equal(a, store.Load().Single());
-        })
+        }),
+        ("Release updates follow the build channel and only this repository's complete releases", () =>
+        {
+            string json = "[" + string.Join(",",
+                ReleaseJson("v0.1.6", prerelease: true),
+                ReleaseJson("v0.1.5.3", prerelease: false),
+                ReleaseJson("v0.2.0", prerelease: false, draft: true),
+                ReleaseJson("v0.3.0", prerelease: true, host: "https://example.invalid/RdpManager/releases/download/"),
+                ReleaseJson("v0.3.1", prerelease: true, withSums: false),
+                ReleaseJson("v0.3.2-rc", prerelease: true),
+                ReleaseJson("v0.1.4", prerelease: false)) + "]";
+            var current = new Version(0, 1, 5, 2);
+            var development = ReleaseUpdateClient.FindUpdate(json, current, ReleaseChannel.Development)!;
+            Equal("0.1.6", development.VersionText);
+            Equal(new Version(0, 1, 6, 0), development.Version);
+            Equal("RdpManager-0.1.6-setup.exe", development.Setup.Name);
+            Equal("https://github.com/KotorinChunChun/RdpManager/releases/tag/v0.1.6", development.Page.AbsoluteUri);
+            Equal("0.1.5.3", ReleaseUpdateClient.FindUpdate(json, current, ReleaseChannel.Stable)!.VersionText);
+            Equal(null, ReleaseUpdateClient.FindUpdate(json, new Version(0, 1, 5, 3), ReleaseChannel.Stable));
+            Equal(null, ReleaseUpdateClient.FindUpdate(json, new Version(0, 1, 6), ReleaseChannel.Development));
+            Throws<InvalidDataException>(() => ReleaseUpdateClient.FindUpdate("{\"message\":\"rate limited\"}", current, ReleaseChannel.Stable));
+            Throws<InvalidDataException>(() => ReleaseUpdateClient.FindUpdate("[", current, ReleaseChannel.Stable));
+        }),
+        ("Release update downloads keep only setups whose checksums agree", () =>
+        {
+            var current = new Version(0, 1, 5, 2);
+            byte[] setup = Encoding.ASCII.GetBytes("fictional setup payload for update tests");
+            string hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(setup));
+            var update = ReleaseUpdateClient.FindUpdate("[" + ReleaseJson("v0.1.6", true, size: setup.Length) + "]",
+                current, ReleaseChannel.Development)!;
+            string Ledger(string version, string sha) =>
+                $$"""{"schemaVersion":1,"packages":[{"id":"rdp-manager","version":"{{version}}","appId":"KotorinToys.RdpManager","file":"RdpManager-0.1.6-setup.exe","sha256":"{{sha}}"}]}""";
+            string sums = $"{hash}  RdpManager-0.1.6-setup.exe\r\n";
+            Equal(hash, ReleaseUpdateClient.ExpectedHash(sums, "﻿" == "" ? "" : Ledger("0.1.6", hash.ToUpperInvariant()), update));
+            Throws<InvalidDataException>(() => ReleaseUpdateClient.ExpectedHash(sums, Ledger("0.1.5", hash), update));
+            Throws<InvalidDataException>(() => ReleaseUpdateClient.ExpectedHash(sums, Ledger("0.1.6", new string('0', 64)), update));
+            Throws<InvalidDataException>(() => ReleaseUpdateClient.ExpectedHash("", Ledger("0.1.6", hash), update));
+            Throws<InvalidDataException>(() => ReleaseUpdateClient.ExpectedHash(sums + sums, Ledger("0.1.6", hash), update));
+
+            string Download(byte[] served, string listedHash, out string? userAgent)
+            {
+                var handler = new FixedResponses();
+                handler.Add(update.Checksums.Url, Encoding.ASCII.GetBytes($"{listedHash}  RdpManager-0.1.6-setup.exe\n"));
+                handler.Add(update.Packages.Url, Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(Ledger("0.1.6", listedHash))).ToArray());
+                handler.Add(update.Setup.Url, served);
+                var folder = Directory.CreateDirectory(Path.Combine(testDirectory.FullName, "update-" + Guid.NewGuid().ToString("N")));
+                using var client = new ReleaseUpdateClient(current, handler);
+                try
+                {
+                    return client.DownloadAsync(update, folder.FullName).GetAwaiter().GetResult();
+                }
+                finally
+                {
+                    userAgent = handler.UserAgent;
+                    if (Directory.GetFiles(folder.FullName).Length == 0)
+                        folder.Delete();
+                }
+            }
+            string saved = Download(setup, hash, out string? agent);
+            True(File.ReadAllBytes(saved).SequenceEqual(setup), "The verified setup was not saved as served.");
+            Equal("RdpManager/0.1.5.2", agent);
+            string? ignored = null;
+            Throws<InvalidDataException>(() => Download(setup, new string('a', 64), out ignored));
+            Throws<InvalidDataException>(() => Download([.. setup, 0x20], hash, out ignored));
+            Throws<InvalidDataException>(() => Download(setup[..^1], hash, out ignored));
+            True(Directory.GetDirectories(testDirectory.FullName, "update-*").Length == 1,
+                "A rejected setup was left on disk.");
+        }),
     ];
 
     int passed = 0;
@@ -581,4 +648,36 @@ static void Throws<TException>(Action action) where TException : Exception
         return;
     }
     throw new InvalidOperationException($"Expected {typeof(TException).Name}.");
+}
+
+static string ReleaseJson(string tag, bool prerelease, bool draft = false, string? host = null, bool withSums = true, long size = 4096)
+{
+    string version = tag.TrimStart('v');
+    string download = (host ?? "https://github.com/KotorinChunChun/RdpManager/releases/download/") + tag + "/";
+    string Asset(string name, long length) =>
+        $$"""{"name":"{{name}}","state":"uploaded","size":{{length}},"browser_download_url":"{{download}}{{name}}"}""";
+    var assets = new List<string> { Asset($"RdpManager-{version}-setup.exe", size), Asset("RdpManager-packages.json", 300) };
+    if (withSums)
+        assets.Add(Asset("SHA256SUMS", 96));
+    return $$"""
+        {"tag_name":"{{tag}}","name":"RdpManager {{tag}}","draft":{{(draft ? "true" : "false")}},"prerelease":{{(prerelease ? "true" : "false")}},
+         "html_url":"https://github.com/KotorinChunChun/RdpManager/releases/tag/{{tag}}","published_at":"2026-12-01T00:00:00Z",
+         "assets":[{{string.Join(",", assets)}}]}
+        """;
+}
+
+sealed class FixedResponses : HttpMessageHandler
+{
+    private readonly Dictionary<Uri, byte[]> _responses = [];
+    internal string? UserAgent { get; private set; }
+
+    internal void Add(Uri url, byte[] body) => _responses[url] = body;
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        UserAgent = request.Headers.UserAgent.ToString();
+        if (!_responses.TryGetValue(request.RequestUri!, out var body))
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(body) });
+    }
 }

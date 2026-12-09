@@ -1,5 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$KotorinToysRoot,
+    # Stable は GitHub の通常リリース、Development はプレリリースから自己更新する。公開時の区分と必ずそろえる。
+    [Parameter(Mandatory)][ValidateSet('Stable', 'Development')][string]$Channel,
     [string]$InnoCompiler,
     [switch]$Portable,
     [switch]$Full
@@ -69,7 +71,7 @@ New-Item -ItemType Directory -Path $output,$payload | Out-Null
 
 $publishArgs = @('-c','Release','-r','win-x64','--self-contained','false',
     '-p:DebugType=None','-p:DebugSymbols=false','--nologo','-warnaserror')
-dotnet publish $project @publishArgs -o $payload
+dotnet publish $project @publishArgs "-p:RdpManagerReleaseChannel=$Channel" -o $payload
 if ($LASTEXITCODE -ne 0) { throw 'RdpManager の発行に失敗しました。' }
 dotnet publish $maintenance @publishArgs -p:AppHostDotNetSearch=Global --artifacts-path (Join-Path $output 'build') -o (Join-Path $payload 'maintenance')
 if ($LASTEXITCODE -ne 0) { throw '共通メンテナンスの発行に失敗しました。' }

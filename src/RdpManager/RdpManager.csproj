@@ -22,5 +22,9 @@
     <EmbeddedResource Include="Sharing/Publisher.html" LogicalName="RdpManager.Sharing.Publisher.html" />
     <Content Include="Sharing/rdp-viewer.html" Link="rdp-viewer.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- 配布用セットアップの生成時だけ更新チャンネル（Stable / Development）を埋め込む。未指定のローカルビルドは自己更新しない。 -->
+  <ItemGroup Condition="'$(RdpManagerReleaseChannel)' != ''">
+    <AssemblyMetadata Include="ReleaseChannel" Value="$(RdpManagerReleaseChannel)" />
+  </ItemGroup>
   <Import Project="Sharing/WebView2.WinForms.targets" />
 </Project>
