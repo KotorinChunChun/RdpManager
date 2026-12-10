@@ -167,7 +167,10 @@ internal static partial class Program
             Port = ((IPEndPoint)listener.LocalEndpoint).Port, UserName = @"fixture\configured" };
         var store = new ProfileStore(Path.Combine(directory, "manual-account-info", "profiles.json"));
         store.Save([profile]);
-        using var manager = new MainForm(store, isTest: true);
+        string copied = "";
+        using var manager = new MainForm(store, isTest: true, profileClipboard: (() => "", text => copied = text));
+        var history = new ConnectionHistoryStore(Path.Combine(store.DataDirectory, "connection-history.json"));
+        const string historicalDetail = @"認証の失敗または追加確認が必要（RDP 2055/0）　previous-host.invalid previous-gateway.invalid entered\user";
         manager.Show();
         var open = typeof(MainForm).GetMethod("OpenWithNewCredentialsAsync", flags)!;
         UseModal<DualMonitorPasswordDialog>(() => ((Task)open.Invoke(manager, [profile, manager])!).GetAwaiter().GetResult(), dialog =>
@@ -195,6 +198,15 @@ internal static partial class Program
                     Require(details.Visible && details.Text.Contains($@"登録アカウント　{profile.UserName}", StringComparison.Ordinal) &&
                         details.Text.Contains(@"今回RDPに指定したアカウント　entered\user", StringComparison.Ordinal) &&
                         !details.Text.Contains("dummy-password", StringComparison.Ordinal), "The connection info mixed identities or exposed the password.");
+                    history.Add(new(profile.Id, DateTimeOffset.UtcNow, "接続失敗", historicalDetail));
+                    ButtonNamed(dialog, "AI用にコピー").PerformClick();
+                    Require(copied.Contains("接続失敗　認証の失敗または追加確認が必要（RDP 2055/0）"),
+                        "The connection-info copy lost the stored RDP code.");
+                    Require(!copied.Contains("previous-host.invalid") && !copied.Contains("previous-gateway.invalid") &&
+                        !copied.Contains("entered") && !copied.Contains("configured") && !copied.Contains("127.0.0.1"),
+                        "The connection-info copy exposed an old target or temporary account.");
+                    Require(history.LatestFailure(profile.Id)?.Detail == historicalDetail,
+                        "Copying the safe report changed the detail available in local history.");
                     ButtonNamed(dialog, "閉じる").PerformClick();
                 });
         }

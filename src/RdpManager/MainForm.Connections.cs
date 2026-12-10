@@ -46,22 +46,25 @@ internal sealed partial class MainForm
             await ActivateEntryAsync(entry);
     }
 
-    private string LatestFailureText(Guid id)
+    private ConnectionHistoryEntry? ReadLatestFailure(Guid id, out bool unavailable)
     {
+        unavailable = false;
         try
         {
-            var entry = _history.LatestFailure(id);
-            return entry is null ? "失敗の履歴なし" : $"{entry.When.ToLocalTime():yyyy/MM/dd HH:mm}　{entry.Action}　{entry.Detail}";
+            return _history.LatestFailure(id);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            return "接続履歴を読み込めません。";
+            unavailable = true;
+            return null;
         }
     }
 
     private void Diagnose(Profile profile)
     {
-        string failure = LatestFailureText(profile.Id);
+        var entry = ReadLatestFailure(profile.Id, out bool unavailable);
+        string failure = unavailable ? "接続履歴を読み込めません。" : entry is null ? "失敗の履歴なし" :
+            $"{entry.When.ToLocalTime():yyyy/MM/dd HH:mm}　{entry.Action}　{entry.Detail}";
         using var dialog = new ConnectionDiagnosticsDialog(profile, owner => ShowHistory(profile, owner),
             detail => RecordHistory(profile.Id, "接続診断", detail), failure);
         dialog.ShowDialog(this);
@@ -460,11 +463,12 @@ internal sealed partial class MainForm
             managed.HasConnection ? "アプリ内1画面（Windows RDPコントロール）" : "アプリ内（未接続）";
         Button? copy = null;
         copy = dialog.AddAction("AI用にコピー",
-            "不具合の相談用に、接続方式・設定・切断理由・手元の環境をコピーします。接続先名・PC名・アカウント名は伏せます。", () =>
+            "不具合の相談用に、接続方式・設定・切断理由・手元の環境をコピーします。アドレスやアカウントは種別のみをコピーします。", () =>
             {
+                var latest = ReadLatestFailure(registered.Id, out bool unavailable);
                 string text = AiDiagnosticReport.Create(new(target, mode, transport,
-                    managed is { HasConnection: true } ? managed.DesktopSize : null, FullScreenDestinationEditor.Describe(monitors),
-                    TemplateDetails(options), managed?.DisconnectDetail, LatestFailureText(registered.Id)));
+                    managed is { HasConnection: true } ? managed.DesktopSize : null, monitors, options,
+                    managed?.DisconnectDetail, latest, unavailable));
                 try
                 {
                     _profileClipboard.Write(text);

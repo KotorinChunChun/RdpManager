@@ -27,6 +27,7 @@ internal static class Program
             ("RD Gateway uses explicit transport without a direct fallback", GatewayConfiguration),
             ("Native clipboard modes and helper text framing", ClipboardModes),
             ("RDP shortcuts keep the intended virtual keys and scans", ShortcutInput),
+            ("AI diagnostic copy keeps only shareable connection facts", DiagnosticCopyPrivacy),
             ("Installed RDP ActiveX accepts smart-sizing enlargement", DisplayZoom),
             ("Windows audio endpoints and RDP selection", AudioChoices),
             ("RDP plays on the remote computer without redirecting microphone", RemoteAudioWithoutRecording),
@@ -214,24 +215,61 @@ internal static class Program
         Check(System.Text.RegularExpressions.Regex.IsMatch(NativeInput.KeyboardDescription(), "^[0-9]+,[0-9]+,[0-9]+,[0-9a-f]{8}$"),
             $"Unexpected keyboard description: {NativeInput.KeyboardDescription()}");
 
-        var target = new Profile
-        {
-            Name = "試験用端末", Host = "pc-a.example.invalid", Port = 3390, GatewayHost = "gw.example.invalid", UserName = @"QA\demo"
-        };
-        string report = RdpManager.AiDiagnosticReport.Format(new(target, "試験用端末 で失敗", "テスト方式", new Size(1280, 720),
-            "主モニター", "解像度 1280×720\nキーを接続先へ オン", "pc-a.example.invalid への接続が QA\\demo で拒否されました",
-            "demo gw.example.invalid 試験用端末"), ["環境A"]);
-        Check(!report.Contains("example.invalid") && !report.Contains("demo") && !report.Contains("QA\\") &&
-            !report.Contains("試験用端末"), $"The AI diagnostic text leaked a registered identifier.\n{report}");
-        Check(report.Contains("名前（FQDN）、ポート 3390") && report.Contains("RD Gateway: あり") &&
-            report.Contains("登録あり（ドメイン指定）") && report.Contains("1280×720") && report.Contains("- キーを接続先へ オン") &&
-            report.Contains("- 環境A"), $"The AI diagnostic text lost connection details.\n{report}");
         Check(RdpManager.AiDiagnosticReport.DescribeHost("192.168.0.5") == "IPv4（LAN）" &&
             RdpManager.AiDiagnosticReport.DescribeHost("[::1]") == "IPv6（ループバック）" &&
             RdpManager.AiDiagnosticReport.DescribeHost("203.0.113.9") == "IPv4（グローバル）" &&
             RdpManager.AiDiagnosticReport.LockKeys(2) == "NumLock がオン", "Host or lock key descriptions changed.");
         Check(!view.IsConnected, "The offline input check must not initiate a session.");
     }
+
+    private static void DiagnosticCopyPrivacy()
+    {
+        var target = new Profile
+        {
+            Name = "一", Host = "current-host.example.invalid", Port = 3390,
+            GatewayHost = "current-gateway.example.invalid", UserName = "registered@current-domain.example.invalid"
+        };
+        var when = new DateTimeOffset(2026, 12, 9, 12, 34, 0, TimeSpan.Zero);
+        var failure = new ConnectionHistoryEntry(target.Id, when, "接続失敗",
+            "接続先への接続を確立できません（RDP 516/0）　old-host.example.invalid old-gateway.example.invalid");
+        var monitors = new MonitorSelection(MonitorMode.EmbeddedDual, Layout: new(
+            [new(0, 0, new(1280, 720)), new(1280, 0, new(1024, 768))], ["private-display-A", "private-display-B"]));
+        var options = SessionOptions.Default with
+        {
+            Microphone = new("private-mic-id", "private-mic-name"),
+            Speaker = AudioChoice.RemotePlayback,
+            RemoteSpeaker = new("private-speaker-id", "private-speaker-name")
+        };
+        var connection = new RdpManager.AiDiagnosticReport.Connection(target, "資格情報の確認が必要", "テスト方式",
+            new Size(1280, 720), monitors, options,
+            @"認証の失敗または追加確認が必要（RDP 2055/0）　旧表示名　一　MANUAL\operator user@old-domain.example.invalid", failure);
+        string report = RdpManager.AiDiagnosticReport.Format(connection, ["環境A"]);
+        foreach (string identifier in new[] { "一", "旧表示名", "example.invalid", "MANUAL", "operator", "registered", "private-" })
+            Check(!report.Contains(identifier, StringComparison.OrdinalIgnoreCase), "The AI diagnostic copy exposed a fixture identifier.");
+        Check(report.Contains("名前（FQDN）、ポート 3390") && report.Contains("RD Gateway: あり") &&
+            report.Contains("登録あり（UPN形式）") && report.Contains("資格情報の確認が必要") &&
+            report.Contains("認証の失敗または追加確認が必要（RDP 2055/0）") && report.Contains("接続失敗　接続先への接続を確立できません（RDP 516/0）") &&
+            report.Contains(FormattableString.Invariant($"{when.ToLocalTime():yyyy/MM/dd HH:mm}")) &&
+            report.Contains("画面 2 1024×768") && report.Contains("手元のマイクを指定・接続先の再生機器を指定") &&
+            report.Contains("キーを接続先へ オン") && report.Contains("- 環境A"), "The AI diagnostic copy lost shareable connection facts.");
+
+        string unknown = RdpManager.AiDiagnosticReport.Format(connection with
+        {
+            DisconnectDetail = "private-host（RDP 516/0）　説明", LatestFailure = null, HistoryUnavailable = true
+        }, []);
+        Check(unknown.Contains("詳細は接続診断で確認できます") && unknown.Contains("接続履歴を読み込めません") &&
+            !unknown.Contains("RDP 516/0") && !unknown.Contains("private-host"), "Unexpected text was treated as a trusted failure summary.");
+
+        string start = RdpManager.AiDiagnosticReport.Format(connection with
+        {
+            Target = target with { Host = "[::1]", UserName = @"Z\x" }, DisconnectDetail = "RDPの開始に失敗（0x80004005）",
+            LatestFailure = null
+        }, []);
+        Check(start.Contains("IPv6（ループバック）") && start.Contains("登録あり（ドメイン指定）") &&
+            start.Contains("RDPの開始に失敗（0x80004005）") && start.Contains("直近の失敗履歴: なし"),
+            "An initialization HRESULT or the empty history was lost.");
+    }
+
 
     private static void DisplayZoom()
     {

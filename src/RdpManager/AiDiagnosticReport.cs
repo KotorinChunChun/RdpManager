@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using RdpManager.Core;
 using RdpManager.RemoteDesktop;
 using RdpManager.Windows;
@@ -12,10 +13,10 @@ using RdpManager.Windows;
 namespace RdpManager;
 
 // Text for pasting into an AI assistant when reporting a problem. Names, hosts and accounts are masked.
-internal static class AiDiagnosticReport
+internal static partial class AiDiagnosticReport
 {
-    internal sealed record Connection(Profile Target, string Mode, string Transport, Size? DesktopSize, string Monitors,
-        string Settings, string? DisconnectDetail, string? LatestFailure);
+    internal sealed record Connection(Profile Target, string Mode, string Transport, Size? DesktopSize, MonitorSelection Monitors,
+        SessionOptions Options, string? DisconnectDetail, ConnectionHistoryEntry? LatestFailure, bool HistoryUnavailable = false);
 
     internal static string Create(Connection connection) => Format(connection, LocalEnvironment());
 
@@ -24,45 +25,105 @@ internal static class AiDiagnosticReport
         Profile target = connection.Target;
         var text = new StringBuilder();
         text.AppendLine("# RdpManager 接続診断情報");
-        text.AppendLine("接続先名・PC名・アカウント名・RD Gateway名は伏せています。");
+        text.AppendLine("アドレスやアカウントは種別のみを表示します。");
         text.AppendLine();
         text.AppendLine("## 接続");
-        text.AppendLine($"- 状態: {Mask(connection.Mode, target)}");
+        text.AppendLine($"- 状態: {connection.Mode}");
         text.AppendLine($"- 接続方式: {connection.Transport}");
         text.AppendLine($"- 接続先: {DescribeHost(target.Host)}、ポート {target.Port.ToString(CultureInfo.InvariantCulture)}");
         text.AppendLine($"- RD Gateway: {(target.GatewayHost.Length == 0 ? "なし" : "あり")}");
         text.AppendLine($"- アカウント: {DescribeAccount(target.UserName)}");
         if (connection.DesktopSize is { } size)
             text.AppendLine(FormattableString.Invariant($"- 接続中の解像度: {size.Width}×{size.Height}"));
-        text.AppendLine($"- モニター: {Mask(connection.Monitors, target)}");
-        text.AppendLine($"- 切断・失敗の詳細: {Mask(connection.DisconnectDetail ?? "なし", target)}");
-        text.AppendLine($"- 直近の失敗履歴: {Mask(connection.LatestFailure ?? "なし", target)}");
+        text.AppendLine($"- モニター: {DescribeMonitors(connection.Monitors)}");
+        text.AppendLine($"- 切断・失敗の詳細: {(connection.DisconnectDetail is { } detail ? DescribeFailure(detail) : "なし")}");
+        text.AppendLine($"- 直近の失敗履歴: {DescribeLatestFailure(connection)}");
         text.AppendLine();
         text.AppendLine("## 接続設定");
-        foreach (string line in Mask(connection.Settings, target).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            text.AppendLine($"- {line}");
+        SessionOptions options = connection.Options;
+        text.AppendLine(FormattableString.Invariant($"- 解像度: {options.Width} × {options.Height}"));
+        text.AppendLine($"- 音声: {DescribeMicrophone(options.Microphone)}・{DescribeSpeaker(options)}");
+        text.AppendLine($"- 縮小 {State(options.ShrinkToFit)}　拡大 {State(options.EnlargeToFit)}　キーを接続先へ {State(options.ShortcutsToRemote)}");
         text.AppendLine();
         text.AppendLine("## 手元の環境");
         foreach (string line in environment)
             text.AppendLine($"- {line}");
         return text.ToString();
+
+        static string State(bool on) => on ? "オン" : "オフ";
     }
 
-    // Status and failure texts can quote the host or account, so remove the registered identifiers from them.
-    private static string Mask(string text, Profile target)
+    private static string DescribeFailure(string detail)
     {
-        string account = target.UserName;
-        int separator = account.IndexOf('\\');
-        var values = new (string Value, string Label)[]
+        var disconnect = DisconnectCode().Match(detail);
+        if (disconnect.Success &&
+            int.TryParse(disconnect.Groups[1].ValueSpan, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int reason) &&
+            int.TryParse(disconnect.Groups[2].ValueSpan, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int extended))
         {
-            (target.GatewayHost, "（RD Gateway名）"), (target.Host, "（PC名）"), (account, "（アカウント）"),
-            (separator < 0 ? "" : account[(separator + 1)..], "（アカウント）"),
-            (separator < 0 ? "" : account[..separator], "（ドメイン）"), (target.Name, "（接続先名）")
-        };
-        foreach (var (value, label) in values.Where(item => item.Value.Trim().Length >= 2).OrderByDescending(item => item.Value.Length))
-            text = text.Replace(value.Trim(), label, StringComparison.OrdinalIgnoreCase);
-        return text;
+            // Verify the prefix this app writes, then rebuild it from the numeric fields.
+            string summary = new RdpDisconnectInfo(reason, extended, null).Detail;
+            if (detail.Equals(summary, StringComparison.Ordinal) || detail.StartsWith(summary + "　", StringComparison.Ordinal))
+                return summary;
+        }
+
+        var start = StartErrorCode().Match(detail);
+        if (start.Success && uint.TryParse(start.Groups[1].ValueSpan, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint error))
+            return $"RDPの開始に失敗（0x{error:X8}）";
+
+        return "詳細は接続診断で確認できます";
     }
+
+    private static string DescribeLatestFailure(Connection connection)
+    {
+        if (connection.HistoryUnavailable)
+            return "接続履歴を読み込めません";
+        if (connection.LatestFailure is not { } entry)
+            return "なし";
+
+        string action = entry.Action == "接続中断" ? "接続中断" : "接続失敗";
+        return FormattableString.Invariant($"{entry.When.ToLocalTime():yyyy/MM/dd HH:mm}　{action}　{DescribeFailure(entry.Detail)}");
+    }
+
+    private static string DescribeMonitors(MonitorSelection monitors)
+    {
+        if (monitors.Mode == MonitorMode.All)
+            return "標準RDP・全モニター";
+        if (monitors.Mode == MonitorMode.Selected)
+        {
+            int selected = monitors.Displays?.Length ?? monitors.Ids?.Split(',').Length ?? 0;
+            return $"標準RDP・{selected}枚を指定";
+        }
+
+        int count = monitors.Layout?.Screens.Length ?? monitors.Displays?.Length ??
+            (monitors.Mode == MonitorMode.EmbeddedDual ? 2 : 1);
+        var resolutions = monitors.Layout?.Screens.Select(screen => (ResolutionPreset?)screen.Resolution) ??
+            monitors.Displays?.Select(display => display.Resolution);
+        var sizes = resolutions?.Select((size, index) => size is { } resolution ?
+            FormattableString.Invariant($"画面 {index + 1} {resolution.Width}×{resolution.Height}") : $"画面 {index + 1} 既定") ?? [];
+        return string.Join("・", new[] { $"アプリ内・{count}画面" }.Concat(sizes));
+    }
+
+    private static string DescribeMicrophone(AudioChoice microphone) => microphone.Id switch
+    {
+        "none" => "録音なし",
+        "default" => "既定マイク",
+        _ => "手元のマイクを指定"
+    };
+
+    private static string DescribeSpeaker(SessionOptions options) => options.Speaker.Id switch
+    {
+        "none" => "再生なし",
+        "default" => "既定スピーカー",
+        "remote" => options.RemoteSpeaker is null ? "接続先で再生" : "接続先の再生機器を指定",
+        _ => "手元の再生機器を指定"
+    };
+
+    [GeneratedRegex(@"\A[^（\r\n]+（RDP (-?[0-9]{1,10})/(-?[0-9]{1,10})）(?:　|\z)")]
+    private static partial Regex DisconnectCode();
+
+    [GeneratedRegex(@"\ARDPの開始に失敗（0x([0-9A-Fa-f]{8})）\z")]
+    private static partial Regex StartErrorCode();
+
 
     internal static string DescribeHost(string host)
     {
