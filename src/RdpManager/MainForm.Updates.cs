@@ -15,6 +15,7 @@ internal sealed partial class MainForm
 
     internal AppUpdateService Updates => _updates;
     internal AvailableUpdate? AvailableUpdate => _availableUpdate;
+    internal string? PendingUpdateSetup { get; private set; }
 
     private void InitializeUpdates(AppUpdateService? updates)
     {
@@ -77,6 +78,20 @@ internal sealed partial class MainForm
             Process.Start(new ProcessStartInfo(page.AbsoluteUri) { UseShellExecute = true })?.Dispose();
     }
 
+    internal string? RequestUpdateInstallation(string setup)
+    {
+        if (ManagementStopBlockReason() is { } reason)
+            return reason;
+
+        PendingUpdateSetup = setup;
+        Close();
+        if (IsDisposed)
+            return null;
+
+        PendingUpdateSetup = null;
+        return "RdpManager の終了が取り消されました。";
+    }
+
     private async Task StartUpdateAsync()
     {
         if (_availableUpdate is not { } update || _updateRunning)
@@ -89,7 +104,7 @@ internal sealed partial class MainForm
         using (var confirm = new NoticeDialog(
             $"RdpManager {_updates.Current} を {update.VersionText} に更新しますか？\n\n" +
             "GitHub からセットアップをダウンロードし、公開されたチェックサムで確認してから実行します。" +
-            "セットアップが RdpManager を終了し、更新後に起動し直します。接続先の一覧と設定は引き継がれます。",
+            "確認後に RdpManager を終了し、インストーラーを開きます。接続先の一覧と設定は引き継がれます。",
             confirm: true, confirmText: "更新する", workingArea: Screen.FromControl(this).WorkingArea))
         {
             if (confirm.ShowDialog(this) != DialogResult.OK)
@@ -103,25 +118,11 @@ internal sealed partial class MainForm
             var progress = new Progress<long>(received =>
                 _status.Text = $"更新をダウンロードしています（{received * 100 / Math.Max(1, update.Setup.Size)}%）。");
             string setup = await _updates.DownloadAsync(update, progress);
-            if (ManagementStopBlockReason() is string reason)
-            {
+            if (!IsDisposed && RequestUpdateInstallation(setup) is string reason)
                 ShowFailure("更新を中止しました。" + reason);
-                return;
-            }
-            _status.Text = $"RdpManager {update.VersionText} のセットアップを実行しています。";
-            using var process = AppUpdateService.Launch(setup);
-            await process.WaitForExitAsync();
-            // Normally the setup stops this instance first. Reaching here means it ended without replacing it.
-            if (IsDisposed)
-                return;
-            if (process.ExitCode == 0)
-                ShowFailure("セットアップは完了しましたが、この RdpManager は終了していません。終了して起動し直してください。");
-            else
-                ShowFailure($"更新を完了できませんでした（終了コード {process.ExitCode}）。\n" +
-                    $"セットアップの記録: {AppUpdateService.LogPath(setup)}");
         }
         catch (Exception error) when (error is HttpRequestException or InvalidDataException or TaskCanceledException or
-            IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ObjectDisposedException)
+            IOException or UnauthorizedAccessException or ObjectDisposedException)
         {
             if (!IsDisposed)
                 ShowFailure("更新をダウンロードできませんでした。\n" + error.Message);

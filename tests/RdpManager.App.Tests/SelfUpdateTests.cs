@@ -59,6 +59,15 @@ internal static partial class Program
         Require(!new GlobalPreferenceStore(Path.Combine(store.DataDirectory, "application-settings.json")).Load().CheckUpdatesAtStartup,
             "Turning off the startup update check was not saved.");
         Require(new GlobalPreferences().CheckUpdatesAtStartup, "The startup update check must default to on.");
+
+        string setup = Path.Combine(directory, "self-update", "verified-setup.exe");
+        FormClosingEventHandler cancel = (_, args) => args.Cancel = true;
+        manager.FormClosing += cancel;
+        Require(manager.RequestUpdateInstallation(setup) is not null && manager.PendingUpdateSetup is null && !manager.IsDisposed,
+            "Canceling app closure must leave no pending installer.");
+        manager.FormClosing -= cancel;
+        Require(manager.RequestUpdateInstallation(setup) is null && manager.IsDisposed && manager.PendingUpdateSetup == setup,
+            "A verified setup must be handed off only after the app closes.");
     }
 
     private static T Pump<T>(Task<T> task)

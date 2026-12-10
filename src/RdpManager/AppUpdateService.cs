@@ -77,10 +77,7 @@ internal sealed class AppUpdateService : IDisposable
         }
     }
 
-    /// <summary>
-    /// Starts the verified setup. Its prepare step asks this instance to stop through the management endpoint and
-    /// starts the updated version afterwards, restoring whether the window was shown.
-    /// </summary>
+    /// <summary>Opens the verified installer after the app has closed and released its instance mutex.</summary>
     internal static Process Launch(string setup)
     {
         var start = new ProcessStartInfo(setup)
@@ -88,7 +85,7 @@ internal sealed class AppUpdateService : IDisposable
             UseShellExecute = false,
             WorkingDirectory = Path.GetDirectoryName(setup)!
         };
-        foreach (string argument in new[] { "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=" + LogPath(setup) })
+        foreach (string argument in new[] { "/NORESTART", "/LOG=" + LogPath(setup) })
             start.ArgumentList.Add(argument);
         return Process.Start(start) ?? throw new IOException("セットアップを開始できません。");
     }

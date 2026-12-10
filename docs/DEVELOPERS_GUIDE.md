@@ -35,11 +35,11 @@ dotnet publish ./src/RdpManager/RdpManager.csproj -c Release -r win-x64 --self-c
 
 `-Channel` は必須です。アプリの自己アップデートが追う GitHub Releases の区分を決めます。`Stable`（通常版）は通常リリースを、`Development`（開発版）はプレリリースだけを更新先にします。値は EXE のアセンブリメタデータ `ReleaseChannel` に入ります。生成した区分と GitHub での公開区分（`Stable` は通常リリース、`Development` は Pre-release）は必ずそろえます。取り違えると、利用者は本来の区分の更新を受け取れません。`-Channel` を付けずにビルドしたものと ZIP 版は、自己アップデートしません。
 
-自己アップデートは、このリポジトリの Release に添付された `RdpManager-X.Y.Z-setup.exe`・`RdpManager-packages.json`・`SHA256SUMS` がそろった版だけを対象にします。ダウンロードしたセットアップの SHA-256 を、`SHA256SUMS` と配布台帳の両方と照合します。セットアップは `/SILENT /SUPPRESSMSGBOXES /NORESTART` で起動し、終了と再起動は既存の更新手順（`prepare`／`restart`）に任せます。
+自己アップデートは、このリポジトリの Release に添付された `RdpManager-X.Y.Z-setup.exe`・`RdpManager-packages.json`・`SHA256SUMS` がそろった版だけを対象にします。ダウンロードしたセットアップの SHA-256 を、`SHA256SUMS` と配布台帳の両方と照合します。アプリは自身の正常終了とミューテックスの解放後に、照合済みのセットアップを画面付きで開きます。
 
 訂正版は初回の訂正で `vX.Y.Z.1`、以降は第4成分を1つ増やします。第4成分には 1～65535 を使い、製品定義、プロジェクト、タグ、配布台帳、ファイル名、製品表示、管理IPCを揃えます。旧Releaseの本文・区分・資産を控えて取り下げ、Gitタグを保持します。KotorinToysの取り下げ台帳と公開索引を確認してから、同じ区分で訂正版を公開します。KotorinToys 0.1.26 以降の配布スクリプトと共通メンテナンスを使います。[訂正公開の手順](https://github.com/KotorinChunChun/KotorinToys/blob/main/docs/development/corrected-releases.md)
 
-Inno Setup 7.1.0 のコンパイラーは固定 SHA-256 で確認されます。RdpManager と共通メンテナンスはフレームワーク依存で発行し、標準セットアップは開始前に x64 の `Microsoft.NETCore.App` と `Microsoft.WindowsDesktop.App` の 10.0 系を確認します。候補には本体、音声補助、2画面接続の補助プログラム、`tool.json`、説明書、各ライセンス表記が入ります。
+Inno Setup 7.1.0 のコンパイラーは固定 SHA-256 で確認されます。RdpManager はフレームワーク依存で発行し、標準セットアップは開始前に x64 の `Microsoft.NETCore.App` と `Microsoft.WindowsDesktop.App` の 10.0 系を確認します。候補には本体、音声補助、2画面接続の補助プログラム、`tool.json`、説明書、各ライセンス表記が入ります。
 
 通常は標準セットアップを生成します。ZIP 版が必要な場合は `-Portable` を指定します。ランタイム同梱版の依頼があった場合は `-Full` を指定します。Full は Microsoft 公式の Desktop Runtime x64 インストーラーを同梱し、生成時に公式メタデータの SHA-512 と Microsoft の Authenticode 署名を照合します。実行時は同梱ファイルの SHA-256 を確認し、必要な場合に共有ランタイムを導入します。続く標準セットアップは元のユーザーで実行します。
 
@@ -53,11 +53,9 @@ Inno Setup 7.1.0 のコンパイラーは固定 SHA-256 で確認されます。
 
 ## 既存導入の更新
 
-標準セットアップは登録済みの導入先を照合し、共通メンテナンスを通じて現在のユーザー・セッションにある対象PIDに正常終了を要求します。IPCが拒否した場合は返された理由を表示します。終了を受理しても、対象プロセスが実際に終了するまでは置き換えを進めません。旧版が保存や終了確認で処理を続けた場合は、終了を確認できなかった旨をログと準備画面へ出します。
+標準セットアップは登録済みの導入先を照合します。アプリが起動中であれば利用者に終了を求めます。KotorinToys から更新するときは管理側が先に停止し、必要に応じて更新後に起動します。単体セットアップから起動するには、完了画面で利用者が選びます。
 
-単体起動のセットアップは、実行中だったアプリを更新成功後に一度だけ起動し、画面表示・無表示の状態を復元します。停止中だった場合や更新に失敗した場合はセットアップから起動しません。管理側が再起動を担当する場合は、標準版とFull版は、管理側が渡す /NORESTARTAPPLICATIONS と従来の /KOTORINTOYS_MANAGED_UPDATE=1 の両方に対応します。Full版はこれらの指定を標準セットアップへ引き継ぎます。この指定でも対象照合と正常終了は実行します。既存のKotorinToysが先に停止した場合も、単体セットアップからは起動しません。
-
-旧版の管理IPCを使う隔離試験は、Inno Setup 7.1.0 と .NET 10 SDK がある Windows で tests/Run-SetupLifecycle.ps1 に -KotorinToysRoot と -InnoCompiler を指定して実行します。試験用の製品ID・導入先・保存データを使用します。
+実製品IDでの上書きは、.NET 10 Desktop Runtime x64 を用意した Windows 11 の隔離環境で `tests/Run-SetupLifecycle.ps1` を実行して確認します。旧版・候補版の実際のセットアップとその SHA-256、ログの保存先を指定します。架空の接続先・設定・履歴を使います。
 
 ## 公開前後の確認
 

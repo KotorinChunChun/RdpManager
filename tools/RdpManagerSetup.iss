@@ -1,31 +1,73 @@
-#include SharedProductInstaller
+#define ProductMutexes "Local\" + ProductName + ".Catalog,Local\" + ProductName + ".Catalog.Test"
 
 [Setup]
+AppId={#ProductAppId}
+AppName={#ProductName}
+AppVersion={#ProductVersion}
+DefaultDirName={localappdata}\Programs\{#ProductName}
+DefaultGroupName={#ProductName}
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
+MinVersion=10.0.22000
+AppMutex={#ProductMutexes}
+CloseApplications=no
+RestartApplications=no
+SetupLogging=yes
+AllowNoIcons=yes
+DisableProgramGroupPage=yes
+OutputDir={#OutputDirectory}
+OutputBaseFilename={#ProductName}-{#ProductVersion}-setup
 VersionInfoVersion={#ProductVersion}
 VersionInfoTextVersion={#ProductVersion}
 VersionInfoProductTextVersion={#ProductVersion}
+Compression=lzma2/fast
+SolidCompression=yes
+WizardStyle=modern
+UninstallDisplayIcon={app}\{#ProductName}.exe,0
+
+[Languages]
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
+
+[Files]
+Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb"
+
+[Icons]
+Name: "{userprograms}\{#ProductName}"; Filename: "{app}\{#ProductName}.exe"; IconFilename: "{app}\{#ProductName}.exe"; IconIndex: 0
+
+[Run]
+Filename: "{app}\{#ProductName}.exe"; Description: "RdpManager を起動する"; Flags: nowait postinstall skipifsilent unchecked
 
 [Code]
 #include "DesktopRuntime.iss"
 #include "LegacyMsi.iss"
-#include "RdpManagerSetupLifecycle.iss"
 
-<event('PrepareToInstall')>
-function CheckPreviousInstallation(var NeedsRestart: Boolean): String;
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var InstallDir, RegisteredDir: String; HasRegistration: Boolean;
 begin
-  Result := LegacyMsiMigrationNotice;
-  if (Result = '') and FileExists(ExpandConstant('{app}\{#ProductName}.exe')) and
-     ((not FileExists(ExpandConstant('{app}\tool.json'))) or
-      (not RegKeyExists(HKCU64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductAppId}_is1'))) then
-    Result := '導入先の RdpManager が管理版として登録されていないため更新を中止しました。' + #13#10 +
-      'ZIP 版などが入っている場合は別の導入先を選ぶか、既存の導入状態を確認してください。';
-  if (Result = '') and FileExists(ExpandConstant('{app}\{#ProductName}.exe')) then
-    Result := PrepareRdpManagerUpdate;
+  if CheckForMutexes('{#ProductMutexes}') then
+    Result := 'RdpManager が実行中です。アプリを終了してからやり直してください。'
+  else
+    Result := LegacyMsiMigrationNotice;
+  if Result = '' then
+  begin
+    InstallDir := ExpandConstant('{app}');
+    HasRegistration := RegQueryStringValue(HKCU64,
+      'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductAppId}_is1',
+      'InstallLocation', RegisteredDir);
+    if HasRegistration and
+       (CompareText(RemoveBackslashUnlessRoot(InstallDir), RemoveBackslashUnlessRoot(RegisteredDir)) <> 0) then
+      Result := '標準版が別の場所に導入されています。登録済みの導入先を指定してください。' + #13#10 +
+        RegisteredDir
+    else if FileExists(AddBackslash(InstallDir) + '{#ProductName}.exe') and
+       ((not HasRegistration) or (not FileExists(AddBackslash(InstallDir) + 'tool.json'))) then
+      Result := '導入先の RdpManager が管理版として登録されていないため更新を中止しました。' + #13#10 +
+        'ZIP 版などが入っている場合は別の導入先を選ぶか、既存の導入状態を確認してください。';
+  end;
   if Result <> '' then Log(Result);
 end;
 
-<event('InitializeSetup')>
-function CheckDesktopRuntime: Boolean;
+function InitializeSetup: Boolean;
 var MessageText: String;
 begin
   Result := DesktopRuntimeReady;

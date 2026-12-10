@@ -67,30 +67,16 @@ if ((Get-FileHash -LiteralPath $compiler).Hash -ne 'D06EBD38F38E3CEE60A3C50CC45B
 $runId = 'rdpmanager-' + [Guid]::NewGuid().ToString('N')
 $output = Join-Path $root "dev/history/v$projectVersion/logs/$runId"
 $payload = Join-Path $hostRoot "artifacts/packages/$runId"
-$lifecycle = Join-Path $root 'src/RdpManager.SetupLifecycle/RdpManager.SetupLifecycle.csproj'
-$maintenance = Join-Path $hostRoot 'src/KotorinToys.Maintenance/KotorinToys.Maintenance.csproj'
 New-Item -ItemType Directory -Path $output,$payload | Out-Null
 
 $publishArgs = @('-c','Release','-r','win-x64','--self-contained','false',
     '-p:DebugType=None','-p:DebugSymbols=false','--nologo','-warnaserror')
 dotnet publish $project @publishArgs "-p:RdpManagerReleaseChannel=$Channel" -o $payload
 if ($LASTEXITCODE -ne 0) { throw 'RdpManager の発行に失敗しました。' }
-$runtimeTargets = @(@{ File = 'RdpManager.runtimeconfig.json'; Framework = 'Microsoft.WindowsDesktop.App' })
-if (!$Lite) {
-    dotnet publish $maintenance @publishArgs -p:AppHostDotNetSearch=Global --artifacts-path (Join-Path $output 'build') -o (Join-Path $payload 'maintenance')
-    if ($LASTEXITCODE -ne 0) { throw '共通メンテナンスの発行に失敗しました。' }
-    dotnet publish $lifecycle @publishArgs --artifacts-path (Join-Path $output 'build') -o (Join-Path $payload 'maintenance')
-    if ($LASTEXITCODE -ne 0) { throw '単体セットアップの更新補助の発行に失敗しました。' }
-    $runtimeTargets += @{ File = 'maintenance/KotorinToys.Maintenance.runtimeconfig.json'; Framework = 'Microsoft.NETCore.App' },
-        @{ File = 'maintenance/RdpManager.SetupLifecycle.runtimeconfig.json'; Framework = 'Microsoft.NETCore.App' }
-}
-foreach ($target in $runtimeTargets) {
-    $options = (Get-Content -LiteralPath (Join-Path $payload $target.File) -Raw | ConvertFrom-Json).runtimeOptions
-    $frameworks = @($options.framework) + @($options.frameworks)
-    if ($options.includedFrameworks -or $options.tfm -ne 'net10.0' -or
-        !($frameworks | Where-Object { $_.name -eq $target.Framework -and $_.version -eq '10.0.0' })) {
-        throw ".NET 10 のフレームワーク依存発行を確認できません。$($target.File)"
-    }
+$options = (Get-Content -LiteralPath (Join-Path $payload 'RdpManager.runtimeconfig.json') -Raw | ConvertFrom-Json).runtimeOptions
+$desktop = @($options.framework) + @($options.frameworks) | Where-Object { $_.name -eq 'Microsoft.WindowsDesktop.App' }
+if ($options.includedFrameworks -or $options.tfm -ne 'net10.0' -or $desktop.version -ne '10.0.0') {
+    throw '.NET 10 のフレームワーク依存発行を確認できません。'
 }
 $runtimeFiles = 'dotnet.exe','hostfxr.dll','hostpolicy.dll','coreclr.dll','clrjit.dll',
     'System.Private.CoreLib.dll','System.Windows.Forms.dll','PresentationFramework.dll'
@@ -123,7 +109,6 @@ if ($Lite) {
 else {
     $file = "RdpManager-$projectVersion-setup.exe"
     & $compiler @installerArgs '--define=ProductName=RdpManager' "--define=ProductAppId=$($definition.appId)" `
-        "--define=SharedProductInstaller=$(Join-Path $hostRoot 'installers/product.iss')" `
         (Join-Path $PSScriptRoot 'RdpManagerSetup.iss')
 }
 if ($LASTEXITCODE -ne 0) { throw 'セットアップの生成に失敗しました。' }
@@ -132,7 +117,7 @@ $hash = (Get-FileHash -LiteralPath $standard).Hash.ToLowerInvariant()
 $packageFiles = @($file)
 if ($Portable) {
     $zip = "RdpManager-$projectVersion-win-x64.zip"
-    $portableFiles = Get-ChildItem -LiteralPath $payload | Where-Object Name -ne 'maintenance'
+    $portableFiles = Get-ChildItem -LiteralPath $payload
     Compress-Archive -LiteralPath $portableFiles.FullName -DestinationPath (Join-Path $output $zip)
     $packageFiles += $zip
 }
