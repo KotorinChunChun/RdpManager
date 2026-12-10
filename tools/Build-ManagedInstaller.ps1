@@ -1,10 +1,12 @@
+[CmdletBinding(DefaultParameterSetName = 'Managed')]
 param(
     [Parameter(Mandatory)][string]$KotorinToysRoot,
     # Stable は GitHub の通常リリース、Development はプレリリースから自己更新する。公開時の区分と必ずそろえる。
-    [Parameter(Mandatory)][ValidateSet('Stable', 'Development')][string]$Channel,
+    [Parameter(Mandatory, ParameterSetName = 'Managed')][ValidateSet('Stable', 'Development')][string]$Channel,
     [string]$InnoCompiler,
-    [switch]$Portable,
-    [switch]$Full
+    [Parameter(ParameterSetName = 'Managed')][switch]$Portable,
+    [Parameter(ParameterSetName = 'Managed')][switch]$Full,
+    [Parameter(Mandatory, ParameterSetName = 'Lite')][switch]$Lite
 )
 
 $ErrorActionPreference = 'Stop'
@@ -73,15 +75,16 @@ $publishArgs = @('-c','Release','-r','win-x64','--self-contained','false',
     '-p:DebugType=None','-p:DebugSymbols=false','--nologo','-warnaserror')
 dotnet publish $project @publishArgs "-p:RdpManagerReleaseChannel=$Channel" -o $payload
 if ($LASTEXITCODE -ne 0) { throw 'RdpManager の発行に失敗しました。' }
-dotnet publish $maintenance @publishArgs -p:AppHostDotNetSearch=Global --artifacts-path (Join-Path $output 'build') -o (Join-Path $payload 'maintenance')
-if ($LASTEXITCODE -ne 0) { throw '共通メンテナンスの発行に失敗しました。' }
-dotnet publish $lifecycle @publishArgs --artifacts-path (Join-Path $output 'build') -o (Join-Path $payload 'maintenance')
-if ($LASTEXITCODE -ne 0) { throw '単体セットアップの更新補助の発行に失敗しました。' }
-foreach ($target in @(
-    @{ File = 'RdpManager.runtimeconfig.json'; Framework = 'Microsoft.WindowsDesktop.App' },
-    @{ File = 'maintenance/KotorinToys.Maintenance.runtimeconfig.json'; Framework = 'Microsoft.NETCore.App' },
-    @{ File = 'maintenance/RdpManager.SetupLifecycle.runtimeconfig.json'; Framework = 'Microsoft.NETCore.App' }
-)) {
+$runtimeTargets = @(@{ File = 'RdpManager.runtimeconfig.json'; Framework = 'Microsoft.WindowsDesktop.App' })
+if (!$Lite) {
+    dotnet publish $maintenance @publishArgs -p:AppHostDotNetSearch=Global --artifacts-path (Join-Path $output 'build') -o (Join-Path $payload 'maintenance')
+    if ($LASTEXITCODE -ne 0) { throw '共通メンテナンスの発行に失敗しました。' }
+    dotnet publish $lifecycle @publishArgs --artifacts-path (Join-Path $output 'build') -o (Join-Path $payload 'maintenance')
+    if ($LASTEXITCODE -ne 0) { throw '単体セットアップの更新補助の発行に失敗しました。' }
+    $runtimeTargets += @{ File = 'maintenance/KotorinToys.Maintenance.runtimeconfig.json'; Framework = 'Microsoft.NETCore.App' },
+        @{ File = 'maintenance/RdpManager.SetupLifecycle.runtimeconfig.json'; Framework = 'Microsoft.NETCore.App' }
+}
+foreach ($target in $runtimeTargets) {
     $options = (Get-Content -LiteralPath (Join-Path $payload $target.File) -Raw | ConvertFrom-Json).runtimeOptions
     $frameworks = @($options.framework) + @($options.frameworks)
     if ($options.includedFrameworks -or $options.tfm -ne 'net10.0' -or
@@ -96,7 +99,10 @@ if (Get-ChildItem -LiteralPath $payload -File -Recurse | Where-Object Name -In $
 }
 & (Join-Path $PSScriptRoot 'Build-RemoteAudio.ps1') -OutputDirectory $payload | Out-Null
 & (Join-Path $PSScriptRoot 'Build-DualMonitor.ps1') -OutputDirectory $payload
-Copy-Item -LiteralPath (Join-Path $root 'tool.json'),(Join-Path $root 'README.md'),(Join-Path $root 'LICENSE'),
+if (!$Lite) {
+    Copy-Item -LiteralPath (Join-Path $root 'tool.json') -Destination $payload
+}
+Copy-Item -LiteralPath (Join-Path $root 'README.md'),(Join-Path $root 'LICENSE'),
     (Join-Path $root 'src/RdpManager/Integration/KotorinToys-LICENSE') -Destination $payload
 New-Item -ItemType Directory -Path (Join-Path $payload 'docs') | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'docs/user-guide.md') -Destination (Join-Path $payload 'docs')
@@ -108,13 +114,19 @@ if ($version.ProductName -cne 'RdpManager' -or (Get-ToolFileVersionText $version
 }
 & (Join-Path $hostRoot 'dev/scripts/test-public-payload-security.ps1') -Payload $payload `
     -ReportDirectory (Join-Path $hostRoot "dev/history/v$projectVersion/logs/$runId")
-& $compiler '--quiet-progress' '--define=ProductName=RdpManager' "--define=ProductAppId=$($definition.appId)" `
-    "--define=ProductVersion=$projectVersion" "--define=Payload=$payload" "--define=OutputDirectory=$output" `
-    "--define=SharedProductInstaller=$(Join-Path $hostRoot 'installers/product.iss')" `
-    (Join-Path $PSScriptRoot 'RdpManagerSetup.iss')
+$installerArgs = @('--quiet-progress', "--define=ProductVersion=$projectVersion",
+    "--define=Payload=$payload", "--define=OutputDirectory=$output")
+if ($Lite) {
+    $file = "RdpManager-$projectVersion-setup-lite.exe"
+    & $compiler @installerArgs (Join-Path $PSScriptRoot 'RdpManagerLiteSetup.iss')
+}
+else {
+    $file = "RdpManager-$projectVersion-setup.exe"
+    & $compiler @installerArgs '--define=ProductName=RdpManager' "--define=ProductAppId=$($definition.appId)" `
+        "--define=SharedProductInstaller=$(Join-Path $hostRoot 'installers/product.iss')" `
+        (Join-Path $PSScriptRoot 'RdpManagerSetup.iss')
+}
 if ($LASTEXITCODE -ne 0) { throw 'セットアップの生成に失敗しました。' }
-
-$file = "RdpManager-$projectVersion-setup.exe"
 $standard = Join-Path $output $file
 $hash = (Get-FileHash -LiteralPath $standard).Hash.ToLowerInvariant()
 $packageFiles = @($file)
@@ -147,17 +159,19 @@ foreach ($name in $packageFiles | Where-Object { $_ -like '*.exe' }) {
     }
 }
 
-$package = [ordered]@{
-    id = $definition.id
-    name = $definition.name
-    version = $projectVersion
-    appId = $definition.appId
-    file = $file
-    sha256 = $hash
-    signature = 'unsigned-public-build'
+if (!$Lite) {
+    $package = [ordered]@{
+        id = $definition.id
+        name = $definition.name
+        version = $projectVersion
+        appId = $definition.appId
+        file = $file
+        sha256 = $hash
+        signature = 'unsigned-public-build'
+    }
+    [ordered]@{schemaVersion=1;distributionStatus='published';packages=@($package)} |
+        ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $output 'RdpManager-packages.json') -Encoding utf8
 }
-[ordered]@{schemaVersion=1;distributionStatus='published';packages=@($package)} |
-    ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $output 'RdpManager-packages.json') -Encoding utf8
 $checksums = foreach ($name in $packageFiles) {
     $checksum = (Get-FileHash -LiteralPath (Join-Path $output $name)).Hash.ToLowerInvariant()
     "$checksum  $name"
