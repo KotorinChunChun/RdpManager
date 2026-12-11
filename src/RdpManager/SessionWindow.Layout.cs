@@ -182,7 +182,7 @@ internal sealed partial class SessionWindow
             _surface.Margin = new Padding(_surface.LogicalToDeviceUnits(WindowedDesktopMargin));
             FormBorderStyle = FormBorderStyle.Sizable;
             Bounds = _windowedBounds;
-            _detail.Visible = _detail.Text.Length != 0;
+            UpdateDetailRow();
             if (_tabHost is not null)
             {
                 _tabHost.Controls.Add(_presentation);
@@ -206,7 +206,7 @@ internal sealed partial class SessionWindow
             _fullScreen = true;
             _surface.Margin = Padding.Empty;
             Controls.Add(_presentation);
-            _detail.Visible = false;
+            UpdateDetailRow();
             WindowState = FormWindowState.Normal;
             MinimumSize = Size.Empty;
             FormBorderStyle = FormBorderStyle.None;

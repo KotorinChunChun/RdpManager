@@ -53,6 +53,34 @@ internal static partial class Program
         Require(failed.HasConnectionFailure && page.ToolTipText.Contains("接続先の名前解決に失敗（RDP 260/0）") &&
             (SystemInformation.HighContrast || pixels.GetPixel(4, 4) == Color.FromArgb(255, 185, 185)),
             "An RDP 260 failure did not keep a red tab and a readable reason.");
+        Size initialSize = manager.Size;
+        Size initialMinimum = manager.MinimumSize;
+        try
+        {
+            manager.MinimumSize = Size.Empty;
+            manager.Size = new Size(520, initialSize.Height);
+            Application.DoEvents();
+
+            var message = ControlOf<Label>(page, label => label.AccessibleName == "接続状態のメッセージ");
+            var retry = ControlOf<Button>(page, button => button.Text == "再接続");
+            Rectangle messageBounds = message.RectangleToScreen(message.ClientRectangle);
+            Rectangle retryBounds = retry.RectangleToScreen(retry.ClientRectangle);
+            Require(retry.Visible && retry.Enabled && retry.Width >= 76 && retry.Height >= 34 &&
+                messageBounds.Width >= 160 && messageBounds.Right <= retryBounds.Left &&
+                messageBounds.Top < retryBounds.Bottom && retryBounds.Top < messageBounds.Bottom &&
+                page.RectangleToScreen(page.ClientRectangle).Contains(retryBounds),
+                $"The inline retry is obscured in a narrow tab. Message: {messageBounds}. Retry: {retryBounds}.");
+
+            int started = history.ForProfile(dns.Id).Count(entry => entry.Action == "接続を開始");
+            retry.PerformClick();
+            Require(history.ForProfile(dns.Id).Count(entry => entry.Action == "接続を開始") == started + 1 &&
+                pages[failed] == page, "Clicking the inline retry did not start one connection in the same tab.");
+        }
+        finally
+        {
+            manager.MinimumSize = initialMinimum;
+            manager.Size = initialSize;
+        }
         failed.DisconnectAndClose();
         ButtonNamed(manager, "通知を閉じる").PerformClick();
     }
@@ -154,7 +182,10 @@ internal static partial class Program
             deadline.SetValue(window, Environment.TickCount64 - 1);
             tick.Invoke(window, null);
             Require(window.IsAwaitingCredentials && pages[window] == page, "Credential wait expired with the previous deadline.");
-            UseModal<DualMonitorPasswordDialog>(window.ReconnectFromMenu, dialog =>
+            var retryCredentials = ControlOf<Button>(page, button => button.Text == SessionWindow.CredentialRetryCommand);
+            Require(retryCredentials.Visible && ControlOf<Button>(page, button => button.Text == "中止").Visible,
+                "The authentication error does not offer inline credential entry and cancellation.");
+            UseModal<DualMonitorPasswordDialog>(retryCredentials.PerformClick, dialog =>
             {
                 Require(Children(dialog).OfType<TextBox>().Single(box => !box.UseSystemPasswordChar).Text == profile.UserName &&
                     Children(dialog).OfType<TextBox>().Count(box => box.UseSystemPasswordChar) == 1,
