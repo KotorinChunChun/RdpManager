@@ -605,8 +605,20 @@ internal static class DualMonitorTest
                 () => accepted.TrySetResult());
             if (await Task.WhenAny(accepted.Task, connection).WaitAsync(deadline.Token) == connection)
                 throw new InvalidOperationException((await connection)?.Detail ?? $"{count}-screen fixture disconnected.");
-            using (Bitmap frame = view.CopyDisplayedFrame())
+            Point[] centers = Enumerable.Range(0, count).Select(index => Center(layout.Source(index))).ToArray();
+            Color left = Color.FromArgb(0x14, 0x68, 0x70);
+            Color right = Color.FromArgb(0x92, 0x36, 0x7b);
+            while (true)
+            {
+                using Bitmap frame = view.CopyDisplayedFrame();
                 Ensure(frame.Size == new Size(800 * count, 600), "The server did not accept the new desktop size.");
+                if (centers.Select((point, index) => CloseColor(frame.GetPixel(point.X, point.Y), index % 2 == 0 ? left : right))
+                    .All(matches => matches))
+                    break;
+                if (connection.IsCompleted)
+                    throw new InvalidOperationException((await connection)?.Detail ?? $"{count}-screen fixture disconnected before rendering all screens.");
+                await Task.Delay(50, deadline.Token);
+            }
             view.SelectMonitor(count - 1);
             var projection = view.Projections().Single();
             Click(view, Center(projection.Destination));
@@ -614,7 +626,9 @@ internal static class DualMonitorTest
             view.Dispose();
             await connection.WaitAsync(deadline.Token);
             await fixture.WaitForExitAsync(deadline.Token);
-            Ensure(fixture.ExitCode == 0, $"The {count}-screen fixture rejected the connection.");
+            if (fixture.ExitCode != 0)
+                throw new InvalidOperationException($"The {count}-screen fixture exited with code {fixture.ExitCode}: " +
+                    await fixture.StandardError.ReadToEndAsync(deadline.Token));
             Console.WriteLine($"PASS {count}-screen RDP negotiation and last-screen pointer coordinates");
         }
         finally

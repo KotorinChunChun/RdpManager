@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path -Parent $PSScriptRoot
-$scratch = if ($WorkspaceDirectory) { $WorkspaceDirectory } else { Join-Path $root '.scratch/dual-monitor' }
+$scratch = if ($WorkspaceDirectory) { $WorkspaceDirectory } else { Join-Path $root '.scratch/dual-monitor-build' }
 $source = Join-Path $root 'src/RdpManager.DualMonitor'
 $vendor = Join-Path $scratch 'IronRDP'
 # The vendored checkout can be owned by another local account (for example a sandbox). Trust only that folder,
@@ -38,7 +38,8 @@ $package = Join-Path $vendor 'crates/rdpmanager-dual-monitor'
 New-Item -ItemType Directory -Force -Path (Join-Path $package 'src'),$OutputDirectory | Out-Null
 Copy-Item -LiteralPath (Join-Path $source 'Cargo.toml') -Destination $package
 Copy-Item -LiteralPath (Join-Path $source 'main.rs'),(Join-Path $source 'clipboard.rs') -Destination (Join-Path $package 'src')
-$flags = @()
+Copy-Item -LiteralPath (Join-Path $source 'Cargo.lock') -Destination $vendor
+$flags = @('--locked')
 $profile = 'debug'
 if (!$DebugBuild) {
     $flags += '--release'
