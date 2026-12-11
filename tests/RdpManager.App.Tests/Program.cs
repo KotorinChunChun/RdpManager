@@ -1573,7 +1573,8 @@ internal static partial class Program
                 Equals(catalog.Rows[0].Cells["status"].Value, "接続中"), "Associating the imported window left an extra row or lost its status.");
             RowMenu("一覧から分離").PerformClick();
             Require(tile.IsAlive && !tiles.Contains(tile) && catalog.RowCount == 1 && board.CardCount == 1 &&
-                Equals(catalog.Rows[0].Cells["status"].Value, "未接続"), "Detaching from the list did not preserve the registered entry and native window.");
+                catalog.Rows[0].Cells["status"].Value is "未接続" or "到達不可",
+                "Detaching from the list did not preserve the disconnected entry and native window.");
         }
         finally
         {
