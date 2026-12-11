@@ -3,14 +3,13 @@ namespace RdpManager;
 internal sealed class SessionGroupWindow : Form
 {
     private readonly bool _isTest;
-    private readonly Func<bool> _fullScreenOnMaximize;
     private readonly Action<SessionGroupWindow>? _closeDetached;
     private readonly Panel _workspace = new() { Dock = DockStyle.Fill };
     private readonly Panel _fullScreenTools = new();
     private readonly FullScreenBar _fullScreenBar;
     private Rectangle _normalBounds;
     private bool _fullScreen;
-    private bool _maximizeQueued;
+    private bool _wasMaximized;
     internal TabControl Tabs { get; } = new SessionTabs { Dock = DockStyle.Fill, AccessibleName = "結合した接続" };
     internal SessionPanes Panes { get; }
     internal bool IsFullScreen => _fullScreen;
@@ -28,11 +27,9 @@ internal sealed class SessionGroupWindow : Form
         }
     }
 
-    internal SessionGroupWindow(bool isTest, Func<bool>? fullScreenOnMaximize = null,
-        Action<SessionGroupWindow>? closeDetached = null)
+    internal SessionGroupWindow(bool isTest, Action<SessionGroupWindow>? closeDetached = null)
     {
         _isTest = isTest;
-        _fullScreenOnMaximize = fullScreenOnMaximize ?? (() => false);
         _closeDetached = closeDetached;
         Icon = Ui.AppIcon;
         Font = Ui.Body;
@@ -50,26 +47,11 @@ internal sealed class SessionGroupWindow : Form
         RefreshTitle();
     }
 
-    protected override void OnResize(EventArgs e)
-    {
-        base.OnResize(e);
-        if (_fullScreen || _maximizeQueued || !IsHandleCreated || WindowState != FormWindowState.Maximized ||
-            _fullScreenOnMaximize?.Invoke() != true)
-            return;
-        _maximizeQueued = true;
-        BeginInvoke(() =>
-        {
-            _maximizeQueued = false;
-            if (!IsDisposed && Visible && WindowState == FormWindowState.Maximized &&
-                !(Panes.ActiveTabs.SelectedTab?.Tag is SessionWindow session && session.TryMaximizeOnMonitor(Screen.FromControl(this).DeviceName)))
-                EnterFullScreen(Screen.FromControl(this).Bounds);
-        });
-    }
-
     internal void EnterFullScreen(Rectangle screen)
     {
         if (_fullScreen)
             return;
+        _wasMaximized = WindowState == FormWindowState.Maximized;
         _normalBounds = WorkspaceBounds;
         _fullScreen = true;
         WindowState = FormWindowState.Normal;
@@ -88,6 +70,7 @@ internal sealed class SessionGroupWindow : Form
         _fullScreen = false;
         FormBorderStyle = FormBorderStyle.Sizable;
         Bounds = _normalBounds;
+        if (_wasMaximized) WindowState = FormWindowState.Maximized;
         Panes.HideSingleTabHeader = false;
         Panes.RefreshPanes();
     }

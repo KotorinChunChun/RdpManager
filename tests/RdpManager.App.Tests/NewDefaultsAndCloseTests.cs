@@ -35,7 +35,7 @@ internal static partial class Program
         {
             var preferences = new GlobalPreferenceStore(Path.Combine(directory, "application-settings.json"));
             var initial = preferences.Load();
-            Require(initial.FullScreenOnMaximize && initial.Clipboard == ClipboardMode.AutomaticAll && initial.ConfirmReconnect,
+            Require(!initial.FullScreenOnMaximize && initial.Clipboard == ClipboardMode.AutomaticAll && initial.ConfirmReconnect,
                 "The application defaults did not enable maximize, full clipboard and reconnect confirmation.");
             string legacy = Path.Combine(directory, "legacy-settings.json");
             File.WriteAllText(legacy, """{"clipboard":0,"fullScreenOnMaximize":false}""");
@@ -128,10 +128,14 @@ internal static partial class Program
                 "クリップボード　常時双方向同期（テキスト・画像・ファイル） → ボタンで同期");
             Require(clipboardSaves == 0 && clipboardToggle.AccessibleDescription == "オン",
                 "Cancelling the clipboard change saved it or toggled its current state.");
-            UseModal<SessionCloseDialog>(() => detached.Close(), dialog => ButtonNamed(dialog, "メインウィンドウに格納").PerformClick());
+            detached.RefreshPlacementTools();
+            var endSession = ButtonNamed(detached, "格納または切断");
+            UseModal<SessionCloseDialog>(endSession.PerformClick, dialog => ButtonNamed(dialog, "キャンセル").PerformClick());
+            Require(detached.Visible && detached.HasConnection, "Cancelling the toolbar close changed the session.");
+            UseModal<SessionCloseDialog>(endSession.PerformClick, dialog => ButtonNamed(dialog, "メインウィンドウに格納").PerformClick());
             Application.DoEvents();
             Require(!detached.Visible && detached.HasConnection && ControlOf<SessionPanes>(manager).LeftTabs.SelectedTab?.Tag == detached,
-                "The X did not move the same live session to the main window.");
+                "The toolbar close did not move the same live session to the main window.");
             connected.SetValue(detached, false);
             detached.DisconnectAndClose();
             manager.Close();

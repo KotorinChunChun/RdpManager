@@ -21,6 +21,14 @@ internal sealed partial class SessionWindow
             Reconnect(_request with { Options = CurrentOptions, SaveDefault = false, MatchWindow = false });
     }
 
+    private void RequestToolbarClose()
+    {
+        if (!_closing && !IsDisposed && CanStoreFromToolbar && _closeDetached is not null)
+            _closeDetached(this);
+        else
+            RequestDisconnect();
+    }
+
     internal void RequestDisconnect(Form? owner = null)
     {
         if (_closing || IsDisposed)
@@ -344,16 +352,12 @@ internal sealed partial class SessionWindow
         {
             _retryAttempt = 0;
             ReleaseView();
+            if (_fullScreen) LeaveFullScreen();
             SetStatus("切断済み", $"自動再接続を終了しました。{detail}");
             return;
         }
-        if (wasConnected)
-        {
-            DisconnectDetail = detail;
-            DisconnectAndClose();
-            return;
-        }
         ReleaseView();
+        if (_fullScreen) LeaveFullScreen();
         SetStatus("切断済み", detail);
     }
 

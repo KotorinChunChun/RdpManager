@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using RdpManager.Core;
 
 namespace RdpManager;
 
@@ -16,23 +17,39 @@ internal static class ConnectionBorder
         connected ? Color.ForestGreen : reachability == Reachability.Unreachable ? Color.Firebrick : Color.Empty;
 }
 
+internal sealed record ProbeLog(DateTimeOffset Time, ConnectionDiagnosticsResult Result, bool Retry);
+
 internal sealed class ReachabilityMonitor : IDisposable
 {
     private const int MaximumConcurrentProbes = 16;
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(1);
     private readonly object _gate = new();
-    private readonly Dictionary<(string Host, int Port), Reachability> _states = [];
+    private static readonly TimeSpan ObservationTimeout = TimeSpan.FromMilliseconds(1500);
+    private static readonly TimeSpan QuickRetryDelay = TimeSpan.FromSeconds(1);
+    private readonly Dictionary<(string Host, int Port), ConnectionDiagnosticsResult> _states = [];
+    private readonly Dictionary<(string Host, int Port), Queue<ProbeLog>> _log = [];
     private readonly CancellationTokenSource _stop = new();
     private bool _refreshing;
     private bool _disposed;
     private bool _cancellationCompleted;
 
-    internal Reachability Get(string host, int port)
+    internal Reachability Get(string host, int port) => GetResult((host, port))?.TcpReachable switch
+    {
+        true => Reachability.Reachable,
+        false => Reachability.Unreachable,
+        _ => Reachability.Unknown
+    };
+
+    internal ConnectionDiagnosticsResult? GetResult((string Host, int Port) endpoint)
     {
         lock (_gate)
-        {
-            return _states.GetValueOrDefault(Normalize((host, port)));
-        }
+            return _states.GetValueOrDefault(Normalize(endpoint));
+    }
+
+    internal ProbeLog[] GetLog((string Host, int Port) endpoint)
+    {
+        lock (_gate)
+            return _log.GetValueOrDefault(Normalize(endpoint))?.ToArray() ?? [];
     }
 
     internal async Task RefreshAsync(IEnumerable<(string Host, int Port)> endpoints)
@@ -48,7 +65,10 @@ internal sealed class ReachabilityMonitor : IDisposable
             _refreshing = true;
             stopToken = _stop.Token;
             foreach (var endpoint in _states.Keys.Where(endpoint => !targets.Contains(endpoint)).ToArray())
+            {
                 _states.Remove(endpoint);
+                _log.Remove(endpoint);
+            }
         }
 
         try
@@ -57,12 +77,15 @@ internal sealed class ReachabilityMonitor : IDisposable
                 new ParallelOptions { MaxDegreeOfParallelism = MaximumConcurrentProbes, CancellationToken = stopToken },
                 async (endpoint, cancellationToken) =>
                 {
-                    Reachability state = await ProbeAsync(endpoint, cancellationToken).ConfigureAwait(false);
-                    lock (_gate)
+                    bool wasReachable = GetResult(endpoint)?.TcpReachable == true;
+                    var result = await ObserveAsync(endpoint, retry: false, cancellationToken).ConfigureAwait(false);
+                    if (wasReachable && !result.TcpReachable)
                     {
-                        if (!_disposed)
-                            _states[endpoint] = state;
+                        await Task.Delay(QuickRetryDelay, cancellationToken).ConfigureAwait(false);
+                        result = await ObserveAsync(endpoint, retry: true, cancellationToken).ConfigureAwait(false);
                     }
+                    lock (_gate)
+                        if (!_disposed) _states[endpoint] = result;
                 }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
@@ -88,6 +111,7 @@ internal sealed class ReachabilityMonitor : IDisposable
                 return;
             _disposed = true;
             _states.Clear();
+            _log.Clear();
         }
         try
         {
@@ -102,6 +126,21 @@ internal sealed class ReachabilityMonitor : IDisposable
                     _stop.Dispose();
             }
         }
+    }
+
+    private async Task<ConnectionDiagnosticsResult> ObserveAsync((string Host, int Port) endpoint, bool retry,
+        CancellationToken cancellationToken)
+    {
+        var result = await ConnectionDiagnostics.ObserveAsync(endpoint.Host, endpoint.Port, ObservationTimeout, cancellationToken)
+            .ConfigureAwait(false);
+        lock (_gate)
+        {
+            if (_disposed) return result;
+            if (!_log.TryGetValue(endpoint, out var items)) _log.Add(endpoint, items = new());
+            if (items.Count == 24) items.Dequeue();
+            items.Enqueue(new(DateTimeOffset.Now, result, retry));
+        }
+        return result;
     }
 
     private static (string Host, int Port) Normalize((string Host, int Port) endpoint)

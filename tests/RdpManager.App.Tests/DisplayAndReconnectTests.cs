@@ -22,18 +22,39 @@ internal static partial class Program
             typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(window, true);
             loginState.SetValue(window, true);
             disconnect.Invoke(window, [new RdpDisconnectInfo(2, code, "内部エラーが発生しました。")]);
-            Require(window.IsDisposed && !active.ContainsKey(profile.Id), "A completed disconnect left its tab open.");
             if (expected.Length > 0)
             {
+                Require(window.IsDisposed && !active.ContainsKey(profile.Id), "A normal disconnect left its tab open.");
                 Require(!notice.Visible && history.ForProfile(profile.Id).Single().Detail == $"{expected}（RDP 2/{code}）",
                     "A normal disconnect showed a failure or its history was misleading.");
             }
             else
             {
-                Require(notice.Visible, "An unexpected server disconnect was silently discarded.");
+                Require(notice.Visible && !window.IsDisposed && window.HasConnectionFailure &&
+                    window.TabCaption.EndsWith("（接続失敗）", StringComparison.Ordinal),
+                    "An unexpected disconnect did not keep a failure notification and red tab.");
                 ButtonNamed(manager, "通知を閉じる").PerformClick();
+                window.DisconnectAndClose();
             }
         }
+        var dns = new Profile { Name = "名前解決試験", Host = "unknown.invalid" };
+        show.Invoke(manager, [dns, dns.Options, false]);
+        using SessionWindow failed = active[dns.Id];
+        typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(failed, true);
+        disconnect.Invoke(failed, [new RdpDisconnectInfo(260, 0, null)]);
+        var pages = (Dictionary<SessionWindow, TabPage>)typeof(MainForm).GetField("_pages", flags)!.GetValue(manager)!;
+        var page = pages[failed];
+        var tabs = (TabControl)page.Parent!;
+        using var pixels = new Bitmap(200, 32);
+        using var canvas = Graphics.FromImage(pixels);
+        typeof(MainForm).GetMethod("DrawSessionTab", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [tabs, new DrawItemEventArgs(canvas, tabs.Font, new Rectangle(Point.Empty, pixels.Size),
+                tabs.TabPages.IndexOf(page), DrawItemState.Selected)]);
+        Require(failed.HasConnectionFailure && page.ToolTipText.Contains("接続先の名前解決に失敗（RDP 260/0）") &&
+            (SystemInformation.HighContrast || pixels.GetPixel(4, 4) == Color.FromArgb(255, 185, 185)),
+            "An RDP 260 failure did not keep a red tab and a readable reason.");
+        failed.DisconnectAndClose();
+        ButtonNamed(manager, "通知を閉じる").PerformClick();
     }
 
     private static void VerifyServerRestartTab(MainForm manager)
@@ -226,7 +247,10 @@ internal static partial class Program
             typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(window, true);
             connected.SetValue(window, true);
             typeof(MainForm).GetMethod("SeparateSession", flags)!.Invoke(manager, [window, null]);
-            ButtonNamed(window, "メインウィンドウに格納").PerformClick();
+            typeof(SessionWindow).GetMethod("RefreshPlacementTools", flags)!.Invoke(window, null);
+            UseModal<SessionCloseDialog>(ButtonNamed(window, "格納または切断").PerformClick,
+                dialog => ButtonNamed(dialog, "メインウィンドウに格納").PerformClick());
+            Application.DoEvents();
             Require(window.IsInMainWindow && window.HasConnection && pages.ContainsKey(window),
                 "Storing a detached connection in the main window lost its session.");
             disconnected.Invoke(window, [new RdpDisconnectInfo(1028, 0, null)]);

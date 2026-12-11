@@ -77,6 +77,8 @@ internal static partial class Program
             new("add-menu", () => VerifyAddMenu(Catalog()), "Both views offer RDP attachment and import in the same toolbar menu"),
             new("profile-editor", () => VerifyProfileEditor(Catalog(), store), "Add and persist a profile through the editor"),
             new("profile-fit", () => VerifyProfileEditorFit(Catalog(), directory)),
+            new("remember-connection", () => VerifyRememberConnection(directory),
+                "Applied profile settings survive reopening and can be opted out"),
             new("storage-settings", () => VerifyStorageInformationAndFailedSave(directory), "Storage info identifies the edition and a failed save preserves input for retry"),
             new("failure-notice", () => VerifyFailureNoticeTimeout(directory), "Failure notice expires, renews for new errors and can be dismissed manually"),
             new("global-settings-error", () => VerifyGlobalSettingsLoadFailure(directory), "Global settings reports its file and error"),
@@ -96,7 +98,7 @@ internal static partial class Program
             {
                 VerifySplitAndGlobalSettings(Catalog(), directory);
                 VerifyDesktopBackgroundSettings();
-            }, "Split panes, added resolutions, global settings and maximum-to-full-screen"),
+            }, "Split panes, added resolutions and independent maximize and full screen"),
             new("window-merging", () => VerifyWindowMerging(Catalog()), "The destination menu merges sessions into existing and new windows without replacing pages"),
             new("native-window-merging", () => VerifyNativeWindowMerging(Catalog()), "A docked native window keeps its handle when moved and restores its original parent"),
             new("desktop-focus", VerifyDesktopFocusGate, "Only Enter and a left click request remote focus from the local surface"),

@@ -220,7 +220,8 @@ internal sealed partial class MainForm
             !Guid.TryParseExact(payload, "D", out Guid dragged) || dragged != id)
             return null;
         Point point = _groups.PointToClient(new Point(e.X, e.Y));
-        if (!_groups.ClientRectangle.Contains(point) || _groups.GetNodeAt(point) is not TreeNode { Tag: string group } node ||
+        if (!_groups.ClientRectangle.Contains(point) || _groups.GetNodeAt(point) is not TreeNode node ||
+            DropGroup(node) is not string group ||
             !_profileNodes.TryGetValue(id, out TreeNode? source) || source.Tag is not Profile profile ||
             (group.Equals(profile.Group, StringComparison.OrdinalIgnoreCase) &&
                 (!_treeSelection.Contains(id) || _treeSelection.All(selected => _profiles.Any(item => item.Id == selected &&
@@ -228,6 +229,13 @@ internal sealed partial class MainForm
             return null;
         return node;
     }
+
+    private static string? DropGroup(TreeNode? node) => node?.Tag switch
+    {
+        string group => group,
+        Profile profile => profile.Group,
+        _ => null
+    };
 
     private void PreviewGroupDrop(object? sender, DragEventArgs e)
     {
@@ -241,7 +249,7 @@ internal sealed partial class MainForm
         TreeNode? target = GetGroupDropTarget(e);
         HighlightGroupDrop(null);
         e.Effect = DragDropEffects.None;
-        if (target?.Tag is not string group || _draggedProfileId is not Guid id ||
+        if (DropGroup(target) is not string group || _draggedProfileId is not Guid id ||
             _profiles.Find(profile => profile.Id == id) is not Profile profile)
             return;
         HashSet<Guid> ids = _treeSelection.Contains(id) ? [.. _treeSelection] : [id];
@@ -353,27 +361,24 @@ internal sealed partial class MainForm
         finally { _synchronizingSelection = synchronizing; }
     }
 
-    private void SelectTreeProfile(Profile profile)
+    private void SelectTreeProfile(TreeNode node, Profile profile)
     {
-        if (!_entries.Any(entry => entry.Profile?.Id == profile.Id))
+        bool previous = _synchronizingSelection;
+        _synchronizingSelection = true;
+        try
         {
-            _synchronizingSelection = true;
-            try
+            SelectedGroup = node.Parent == _allGroupNode ? null : profile.Group;
+            bool matches = BuildEntries().Any(entry => entry.Profile?.Id == profile.Id);
+            if (!matches)
             {
-                if (!MatchesCatalogGroup(profile.Group, SelectedGroup))
-                    SelectedGroup = profile.Group;
-                if (!BuildEntries().Any(entry => entry.Profile?.Id == profile.Id))
-                {
-                    _query.Clear();
-                    _searchDelay.Stop();
-                    _filters.SelectedIndex = 0;
-                }
-                RefreshCatalog(profile.Id);
+                _query.Clear();
+                _searchDelay.Stop();
+                _filters.SelectedIndex = 0;
             }
-            finally { _synchronizingSelection = false; }
+            RefreshCatalog(profile.Id);
+            if (_showingTabs) ShowBoard(_browseView == WorkspaceView.Board);
         }
-        if (_showingTabs)
-            ShowBoard(_browseView == WorkspaceView.Board);
+        finally { _synchronizingSelection = previous; }
         _selectingFromTree = true;
         try { SynchronizeSelection(_entries.FirstOrDefault(entry => entry.Profile?.Id == profile.Id)); }
         finally { _selectingFromTree = false; }
@@ -425,7 +430,9 @@ internal sealed partial class MainForm
                 if (!entry.SameTarget(_board.Selection))
                     _board.SelectEntry(entry);
             }
-            if (entry?.Profile is { } profile && _profileNodes.TryGetValue(profile.Id, out TreeNode? node))
+            var treeProfiles = _groups.SelectedNode == _allGroupNode || _groups.SelectedNode?.Parent == _allGroupNode
+                ? _allProfileNodes : _profileNodes;
+            if (entry?.Profile is { } profile && treeProfiles.TryGetValue(profile.Id, out TreeNode? node))
             {
                 if (_groups.SelectedNode?.Tag is not Profile current || current.Id != profile.Id)
                 {
@@ -471,7 +478,7 @@ internal sealed partial class MainForm
                         tile.Managed?.Target.UserName.Contains(term, StringComparison.OrdinalIgnoreCase) == true))
                 .Select(tile => new ConnectionEntry(null, tile)));
         }
-        return entries;
+        return SortEntries(entries);
     }
 
     private async Task RefreshReachabilityAsync()
@@ -483,7 +490,10 @@ internal sealed partial class MainForm
         {
             await _reachability.RefreshAsync(_profiles.Select(profile => profile.ProbeEndpoint).ToArray());
             if (!_closing && !IsDisposed)
+            {
+                if (_catalogSortColumn is "ip" or "ping" or "status") RefreshCatalog();
                 UpdateConnectionBorders();
+            }
         }
         finally
         {

@@ -59,7 +59,8 @@ internal sealed partial class MainForm
         if (e.Index < 0 || e.Index >= tabs.TabCount)
             return;
         TabPage page = tabs.TabPages[e.Index];
-        bool restarting = page.Tag is SessionWindow { IsRestarting: true } or SessionWindow { IsAwaitingCredentials: true };
+        bool failed = page.Tag is SessionWindow { HasConnectionFailure: true };
+        bool restarting = page.Tag is SessionWindow { IsRestarting: true };
         bool selected = (e.State & DrawItemState.Selected) != 0;
         if (TabRenderer.IsSupported)
             TabRenderer.DrawTabItem(e.Graphics, e.Bounds, selected ? TabItemState.Selected : TabItemState.Normal);
@@ -67,15 +68,17 @@ internal sealed partial class MainForm
             e.DrawBackground();
         var labelBounds = Rectangle.Inflate(e.Bounds, -2, -2);
         bool highContrast = SystemInformation.HighContrast;
-        if (restarting || selected)
+        if (failed || restarting || selected)
         {
             Color background = highContrast ? (selected ? SystemColors.Highlight : SystemColors.Window) :
+                failed ? (selected ? Color.FromArgb(255, 185, 185) : Color.MistyRose) :
                 restarting ? (selected ? Color.FromArgb(255, 206, 108) : Color.FromArgb(255, 233, 174)) :
                 Color.FromArgb(218, 231, 255);
             using var brush = new SolidBrush(background);
             e.Graphics.FillRectangle(brush, labelBounds);
         }
-        Color foreground = highContrast ? (selected ? SystemColors.HighlightText : SystemColors.WindowText) : Ui.Ink;
+        Color foreground = highContrast ? (selected ? SystemColors.HighlightText : SystemColors.WindowText) :
+            failed ? Color.DarkRed : Ui.Ink;
         TextRenderer.DrawText(e.Graphics, page.Text, tabs.Font, labelBounds, foreground,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
             TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.PreserveGraphicsClipping);
@@ -106,7 +109,7 @@ internal sealed partial class MainForm
     private void ChooseDetachedClose(SessionWindow window)
     {
         using var dialog = new SessionCloseDialog(window.ProfileName);
-        var choice = dialog.ShowDialog(window);
+        var choice = dialog.ShowDialog(window.PlacementOwner);
         if (choice is not (DialogResult.Yes or DialogResult.No))
             return;
         BeginInvoke(() =>
@@ -308,7 +311,7 @@ internal sealed partial class MainForm
 
     private SessionGroupWindow CreateFloatingGroup(Rectangle? bounds = null)
     {
-        var group = new SessionGroupWindow(_isTest, () => _global.FullScreenOnMaximize, ChooseDetachedGroupClose);
+        var group = new SessionGroupWindow(_isTest, ChooseDetachedGroupClose);
         if (bounds is Rectangle placement && !placement.IsEmpty)
         {
             group.StartPosition = FormStartPosition.Manual;

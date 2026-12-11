@@ -7,6 +7,7 @@ internal sealed class ResolutionComboBox : ComboBox
 {
     internal const string AutomaticChoice = "自動";
     internal const string ShowAllChoice = "すべて表示";
+    internal const string CustomChoice = "カスタム…";
     private int RowHeight => Math.Max(Font.Height + 5, DeviceDpi * 23 / 96);
     private readonly Dictionary<ResolutionPreset, string> _headings = [];
     private IReadOnlyDictionary<ResolutionPreset, string> _labels = ResolutionPresetStore.DefaultLabels;
@@ -14,6 +15,7 @@ internal sealed class ResolutionComboBox : ComboBox
     private IReadOnlyList<ResolutionPreset>? _allChoices;
     private IReadOnlyList<string>? _groupOrder;
     private bool _includeAutomatic;
+    private bool _includeCustom;
     private bool _reopening;
     private object? _selectionBeforeOpen;
     private string? _textBeforeOpen;
@@ -41,7 +43,8 @@ internal sealed class ResolutionComboBox : ComboBox
         _popup = new PopupList(this);
     }
 
-    internal void LoadChoices(ResolutionPresetStore store, ResolutionPreset? current = null)
+    internal void LoadChoices(ResolutionPresetStore store, ResolutionPreset? current = null,
+        bool includeCustom = false, bool includeAutomatic = false)
     {
         IReadOnlyList<ResolutionPreset> choices;
         IReadOnlyList<string> groups;
@@ -57,19 +60,20 @@ internal sealed class ResolutionComboBox : ComboBox
             groups = ResolutionPresetStore.DefaultGroupOrder;
             labels = ResolutionPresetStore.DefaultLabels;
         }
-        if (current is { } size && !choices.Contains(size))
+        if (current is { } size && !choices.Contains(size) && (!includeCustom || allChoices?.Contains(size) == true))
             choices = [.. choices, size];
-        SetChoices(choices, groupOrder: groups, labels: labels, allChoices: allChoices);
-        SelectedItem = current;
+        SetChoices(choices, includeAutomatic, groups, labels, allChoices, includeCustom);
+        SelectedItem = current is { } selected && Items.Contains(selected) ? selected : includeCustom ? CustomChoice : null;
     }
 
     internal void SetChoices(IReadOnlyList<ResolutionPreset> choices, bool includeAutomatic = false,
         IReadOnlyList<string>? groupOrder = null, IReadOnlyDictionary<ResolutionPreset, string>? labels = null,
-        IReadOnlyList<ResolutionPreset>? allChoices = null)
+        IReadOnlyList<ResolutionPreset>? allChoices = null, bool includeCustom = false)
     {
         _labels = labels ?? ResolutionPresetStore.DefaultLabels;
         _groupOrder = groupOrder;
         _includeAutomatic = includeAutomatic;
+        _includeCustom = includeCustom;
         _allChoices = allChoices is not null && allChoices.Except(choices).Any() ? allChoices : null;
         Items.Clear();
         _headings.Clear();
@@ -77,6 +81,8 @@ internal sealed class ResolutionComboBox : ComboBox
             Items.Add(AutomaticChoice);
         if (_allChoices is not null)
             Items.Add(ShowAllChoice);
+        if (includeCustom)
+            Items.Add(CustomChoice);
         foreach (var group in OrderedGroups(choices))
         {
             _headings.Add(group.First(), group.Key);
@@ -153,7 +159,7 @@ internal sealed class ResolutionComboBox : ComboBox
             _reopening = true;
             try
             {
-                SetChoices(WithCurrent(all, previous), _includeAutomatic, _groupOrder, _labels);
+                SetChoices(WithCurrent(all, previous), _includeAutomatic, _groupOrder, _labels, includeCustom: _includeCustom);
                 SelectedItem = previous;
                 if (previous is null && DropDownStyle != ComboBoxStyle.DropDownList)
                     Text = previousText ?? "";
@@ -191,6 +197,10 @@ internal sealed class ResolutionComboBox : ComboBox
         else if (Equals(Items[e.Index], ShowAllChoice))
         {
             caption = ShowAllChoice;
+        }
+        else if (Equals(Items[e.Index], CustomChoice))
+        {
+            caption = CustomChoice;
         }
         else if (list)
         {

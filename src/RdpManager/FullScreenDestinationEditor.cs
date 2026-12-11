@@ -18,8 +18,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
     private readonly HashSet<string> _standardSelection = new(StringComparer.OrdinalIgnoreCase);
     private string? _standardPrimary;
     private bool _missingStandardIds;
-    private bool _expandingOptions;
-    private readonly CheckBox _custom = new() { Text = "カスタム", AutoSize = true };
+
     private readonly CheckBox _recordingConnection = new() { Text = "1画面で録画対応の接続を使う", AutoSize = true };
     private readonly Label _localCount = Ui.Label("");
     private readonly Label _selectedDetails = new() { AutoSize = true, MaximumSize = new Size(540, 0),
@@ -172,12 +171,13 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         {
             if (_resolution.SelectedItem is ResolutionPreset size)
                 SetResolution(size, preset: true);
+            UpdateCustomResolution();
         };
         _dimensions.Changed += () => SetResolution(_dimensions.Size);
         _dimensions.Lock.CheckedChanged += (_, _) => _ratioLocks[_selected] = _dimensions.Lock.Checked;
         _countRow = Ui.Row(_count, Ui.Button("画面を追加", (_, _) => AddScreen()), _remove, _primary);
-        _resolutionRow = Ui.Row(_resolution, _custom);
-        _dimensionsRow = Ui.Row(_dimensions.Width, Ui.Label("×"), _dimensions.Height, _dimensions.Lock);
+        _resolutionRow = Ui.Row(_resolution);
+        _dimensionsRow = Ui.Row(_dimensions.Lock, _dimensions.Width, Ui.Label("×"), _dimensions.Height);
         _count.AccessibleName = "リモート画面の枚数";
         _resolution.AccessibleName = "選択画面の解像度";
         _configurationNotice.ForeColor = Color.Firebrick;
@@ -200,11 +200,6 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         AddField("", _configurationNotice);
         _opening.SelectedIndexChanged += (_, _) => RefreshMode();
         _standardScope.SelectedIndexChanged += (_, _) => RefreshMaps();
-        _custom.CheckedChanged += (_, _) =>
-        {
-            if (!_expandingOptions)
-                SetFieldVisible(_dimensionsRow, !UsesStandard && _custom.Checked);
-        };
         UseResizableFields(new Size(900, 760), new Size(680, 580), _remoteMap, _localMap);
         CreateRemoteTiles();
         SelectScreen(Math.Clamp(currentSource, 0, _sizes.Count - 1));
@@ -230,7 +225,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         SetFieldVisible(_arrangeTools, !UsesStandard);
         SetFieldVisible(_selectedDetails, !UsesStandard);
         SetFieldVisible(_resolutionRow, !UsesStandard);
-        SetFieldVisible(_dimensionsRow, !UsesStandard && _custom.Checked);
+        SetFieldVisible(_dimensionsRow, !UsesStandard);
         SetFieldVisible(_standardScope, UsesStandard);
         RefreshMaps();
     }
@@ -449,9 +444,8 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             _dimensions.SetPreset(_sizes[_selected]);
             ShowError(ex.Message + LargestAvailable());
         }
-        _resolution.SetChoices(_presets.Contains(_sizes[_selected]) ? _presets : [.. _presets, _sizes[_selected]],
-            groupOrder: _groupOrder, labels: _labels, allChoices: _allPresets);
-        _resolution.SelectedItem = _sizes[_selected];
+        if (preset)
+            _resolution.SelectedItem = _resolution.Items.Contains(_sizes[_selected]) ? _sizes[_selected] : ResolutionComboBox.CustomChoice;
         RefreshMaps();
     }
 
@@ -606,16 +600,16 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         _dimensions.Lock.Checked = _ratioLocks[index];
         _remove.Enabled = _sizes.Count > 1;
         _primary.Enabled = _screenIds[index] != _primaryScreenId;
-        _resolution.SetChoices(_presets.Contains(size) ? _presets : [.. _presets, size],
-            groupOrder: _groupOrder, labels: _labels, allChoices: _allPresets);
-        _resolution.SelectedItem = size;
+        var choices = !_presets.Contains(size) && _allPresets?.Contains(size) == true ? [.. _presets, size] : _presets;
+        _resolution.SetChoices(choices, groupOrder: _groupOrder, labels: _labels, allChoices: _allPresets, includeCustom: true);
+        _resolution.SelectedItem = choices.Contains(size) ? size : ResolutionComboBox.CustomChoice;
         _resolution.AccessibleDescription = $"画面 {index + 1} の解像度";
-        _expandingOptions = true;
-        _custom.Checked = !_presets.Contains(size);
-        _expandingOptions = false;
-        SetFieldVisible(_dimensionsRow, !UsesStandard && _custom.Checked);
+        UpdateCustomResolution();
         RefreshMaps();
     }
+
+    private void UpdateCustomResolution() =>
+        _dimensions.Width.Enabled = _dimensions.Height.Enabled = Equals(_resolution.SelectedItem, ResolutionComboBox.CustomChoice);
 
     private void PositionTiles()
     {

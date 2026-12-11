@@ -59,6 +59,9 @@ public sealed record Profile
     public string Group { get; init; } = "";
     public string Tags { get; init; } = "";
     public bool Favorite { get; init; }
+    public bool RememberLastConnection { get; init; } = true;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AutomaticResolution { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? AutomaticClipboard { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

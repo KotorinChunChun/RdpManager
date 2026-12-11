@@ -91,7 +91,7 @@ internal sealed partial class SessionWindow
         Control[] inputs = fields.Select(field => (Control)field.Input).ToArray();
         var toolbar = new SessionToolRow(fields, [capture, record], [switchScreen, configuration, .. inputs, picker, exit],
             [exit], [switchScreen, configuration, .. inputs, picker, capture, record], _surface, _hint, ScheduleAutomaticResize);
-        toolbar.ConfigureResolutionGroup(configuration, picker, inputs, switchScreen);
+        toolbar.ConfigureResolutionGroup(picker, inputs);
         toolbar.SetRemoteResolutionCount(fields.Length);
         var bar = new FullScreenBar(_presentation, toolbar, _profile.Name, ToggleFullScreen,
             () => _takingScreenshot || _openingRecording || toolbar.IsMenuOpen || _dualLayoutMenu.Visible || _monitorResolutionMenu.Visible ||

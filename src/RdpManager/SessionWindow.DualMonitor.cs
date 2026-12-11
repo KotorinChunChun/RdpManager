@@ -183,7 +183,7 @@ internal sealed partial class SessionWindow
         try
         {
             Reconnect(_request with { Options = CurrentOptions, SaveDefault = false,
-                MonitorLayout = view.MonitorLayout.WithResolutions(sizes), ResolutionOnly = true },
+                MonitorLayout = view.MonitorLayout.WithResolutions(sizes), ResolutionOnly = true, RememberLayout = true },
                 change: $"画面 {index + 1} の解像度　{previous} → {size}");
         }
         catch (InvalidDataException ex)
@@ -203,6 +203,7 @@ internal sealed partial class SessionWindow
     {
         while (_monitorResolutionMenu.Items.Count > 0)
             _monitorResolutionMenu.Items[0].Dispose();
+        if (!UsesDualMonitor && fields is null) fields = [_resolution];
         fields ??= _fullScreenOutputs is { Length: > 0 } outputs
             ? outputs[0].Sources.Select(index => _monitorResolutions[index]).ToArray()
             : _monitorResolutions.Take(RemoteMonitorCount).ToArray();

@@ -12,16 +12,7 @@ internal sealed partial class SessionWindow
     private MonitorPosition[]? _fullScreenDestinationPositions;
     private string? _fullScreenAnchor;
     private string? _singleOutputMonitor;
-    private bool _useCurrentMonitorOnly;
-
-    internal bool TryMaximizeOnMonitor(string deviceName)
-    {
-        if (_fullScreen || !HasConnection ||
-            _dualView is null && _fullScreenDestinations is null && _profile.Monitors.Layout is null)
-            return false;
-        ToggleFullScreenCore(deviceName);
-        return _fullScreen;
-    }
+    internal Form PlacementOwner => _presentation.FindForm() ?? this;
 
     internal Rectangle WorkspaceBounds => _fullScreen ? _windowedBounds :
         WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
@@ -167,15 +158,19 @@ internal sealed partial class SessionWindow
             _hideHost(this);
     }
 
-    private void ToggleFullScreen() => ToggleFullScreenCore(null);
+    private void MinimizePresentation()
+    {
+        LeaveFullScreen();
+        CachePreview();
+        PlacementOwner.WindowState = FormWindowState.Minimized;
+    }
 
-    private void ToggleFullScreenCore(string? maximizeMonitor)
+    private void ToggleFullScreen()
     {
         if (_fullScreen)
         {
             _fullScreenOutputs = null;
             _fullScreenAnchor = _singleOutputMonitor = _monitorSwitchOrigin = null;
-            _useCurrentMonitorOnly = false;
             ClearMonitorBars();
             _fullScreenBar.Exit();
             _fullScreenBar.SetViewport(null);
@@ -195,14 +190,18 @@ internal sealed partial class SessionWindow
                 _tabHost.FindForm()?.Activate();
             }
             else
+            {
                 ApplyWindowSize(restoreResizable: !_fitWindow);
+                if (_wasMaximizedBeforeFullScreen && !_fitWindow)
+                    WindowState = FormWindowState.Maximized;
+            }
         }
         else
         {
-            _fullScreenAnchor = maximizeMonitor ?? Screen.FromControl(_presentation).DeviceName;
-            _useCurrentMonitorOnly = maximizeMonitor is not null;
+            _fullScreenAnchor = Screen.FromControl(_presentation).DeviceName;
             _singleOutputMonitor = _selectedRemoteMonitor >= 0 ? _fullScreenAnchor : null;
             RememberResizableBounds();
+            _wasMaximizedBeforeFullScreen = WindowState == FormWindowState.Maximized;
             _windowedBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             _fullScreen = true;
             _surface.Margin = Padding.Empty;
@@ -273,13 +272,16 @@ internal sealed partial class SessionWindow
             if (!UsesDualMonitor && options.LockAspectRatio != layout.RatioLocks[0])
                 FinishSettings(_request with { Options = options with { LockAspectRatio = layout.RatioLocks[0] } });
             SetFullScreenDestinations(destinations);
+            if (destinationsChanged || !previous.RatioLocks.SequenceEqual(layout.RatioLocks))
+                RememberApplied(options, CurrentOptions, CurrentMonitorSelection(layout));
         }
         else if (sameClient && !embedded)
         {
             var fixedSize = layout.Resolutions[0];
             var request = _request with { Options = options with { Width = fixedSize.Width, Height = fixedSize.Height,
-                LockAspectRatio = layout.RatioLocks[0] }, FullScreenDestinations = destinations, SaveDefault = false,
-                MatchWindow = false, MonitorChange = DescribeMonitorChanges(previous, layout), ResolutionOnly = resolutionOnly };
+                LockAspectRatio = layout.RatioLocks[0] }, MonitorLayout = layout, FullScreenDestinations = destinations,
+                SaveDefault = false, MatchWindow = false, MonitorChange = DescribeMonitorChanges(previous, layout),
+                ResolutionOnly = resolutionOnly, RememberLayout = true };
             if (!TryRequestDesktopResize(request))
                 Reconnect(request);
         }
@@ -297,7 +299,7 @@ internal sealed partial class SessionWindow
                 Options = options with { Width = first.Width, Height = first.Height, LockAspectRatio = layout.RatioLocks[0] },
                 SaveDefault = false, MatchWindow = false, MonitorLayout = layout, FullScreenDestinations = destinations,
                 UseEmbeddedMonitor = embedded,
-                MonitorChange = change, ResolutionOnly = resolutionOnly
+                MonitorChange = change, ResolutionOnly = resolutionOnly, RememberLayout = true
             });
         }
     }
@@ -349,7 +351,6 @@ internal sealed partial class SessionWindow
         RememberFullScreenDestinations(destinations);
         if (_fullScreen)
         {
-            _useCurrentMonitorOnly = false;
             _singleOutputMonitor = _selectedRemoteMonitor is int index && index >= 0 ? destinations.ElementAtOrDefault(index) : null;
             UpdateFullScreenOutputs();
         }
@@ -377,7 +378,7 @@ internal sealed partial class SessionWindow
         DesktopMonitor[] assignments = ResolveFullScreenDestinations(monitors);
         int[]? selected = UsesDualMonitor && _selectedRemoteScreens?.All(index => index < assignments.Length) == true
             ? _selectedRemoteScreens : null;
-        string? target = _useCurrentMonitorOnly ? _fullScreenAnchor : selected is [int] ? _singleOutputMonitor : null;
+        string? target = selected is [int] ? _singleOutputMonitor : null;
         if (monitors.FirstOrDefault(monitor => monitor.DeviceName == target) is { } requested)
             Array.Fill(assignments, requested);
         var outputs = BuildFullScreenOutputs(assignments, selected);
@@ -435,23 +436,6 @@ internal sealed partial class SessionWindow
         previous?.Dispose();
     }
 
-    protected override void OnResize(EventArgs e)
-    {
-        base.OnResize(e);
-        if (_maximizeQueued || _fullScreen || _fitWindow || _tabHost is not null || _closing || !IsHandleCreated ||
-            WindowState != FormWindowState.Maximized || _preferences?.Invoke().FullScreenOnMaximize != true)
-            return;
-        _maximizeQueued = true;
-        BeginInvoke(() =>
-        {
-            _maximizeQueued = false;
-            if (_fullScreen || _tabHost is not null || _closing || !Visible || WindowState != FormWindowState.Maximized ||
-                !_preferences().FullScreenOnMaximize)
-                return;
-            ToggleFullScreenCore(Screen.FromControl(this).DeviceName);
-        });
-    }
-
     private void UpdateWindowTools()
     {
         _toolbar.SetAvailable(!_fullScreen, _fullScreenButton);
@@ -462,10 +446,16 @@ internal sealed partial class SessionWindow
         RefreshPlacementTools();
     }
 
+    private bool CanStoreFromToolbar => _closeDetached is not null && HasConnection && (!IsInMainWindow || _fullScreen);
+
     internal void RefreshPlacementTools()
     {
-        _hideButton.Enabled = !IsInMainWindow;
-        _hideButton.SetCommand(IsInMainWindow || _hideHost is null ? "非表示" : "メインウィンドウに格納", ToolbarIcon.Hide, _hint);
+        _hideButton.Enabled = true;
+        if (!IsAutomaticReconnectPending)
+        {
+            string action = CanStoreFromToolbar ? "格納または切断" : "切断";
+            _disconnectButton.SetCommand(action, ToolbarIcon.Disconnect, _hint);
+        }
     }
 
     internal void SetDesktopBackground(Color background) => _surface.BackColor = background;
@@ -506,10 +496,13 @@ internal sealed partial class SessionWindow
 
     private void ApplyDisplayToggle(bool shrink, bool enlarge)
     {
+        SessionOptions before = CurrentOptions;
         _request = _request with { Options = _request.Options with { ShrinkToFit = shrink, EnlargeToFit = enlarge } };
         if (_working is not null)
             _working = _working with { ShrinkToFit = shrink, EnlargeToFit = enlarge };
         SetDisplayScaling(shrink, enlarge);
+        if (before != CurrentOptions)
+            RememberApplied(before, CurrentOptions);
     }
 
     private bool ShouldFitDesktop => _takingScreenshot || !_automaticResolution &&

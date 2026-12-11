@@ -175,6 +175,9 @@ internal sealed class ProfileEditor : EditorForm
     private readonly TextBox _group;
     private readonly TextBox _tags;
     private readonly CheckBox _favorite;
+    private readonly CheckBox _remember = new() { Text = "直前の接続方法を記憶する", AutoSize = true };
+    private readonly ResolutionComboBox _resolutionChoice = new() { DropDownStyle = ComboBoxStyle.DropDownList,
+        DropDownWidth = 320, AccessibleName = "解像度の候補" };
     private readonly ComboBox _clipboard = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly ClipboardMode? _originalClipboard;
     private readonly NumericUpDown _port;
@@ -215,7 +218,8 @@ internal sealed class ProfileEditor : EditorForm
         _host.ReadOnly = lockTarget;
         _user.ReadOnly = lockTarget;
         _port.Enabled = !lockTarget;
-        _options = new OptionsFields(profile.Options);
+        _options = new OptionsFields(profile.Options, inlineAspect: true);
+        _remember.Checked = profile.RememberLastConnection;
         _shrink.Checked = profile.Options.ShrinkToFit;
         _enlarge.Checked = profile.Options.EnlargeToFit;
         if (importSource is not null)
@@ -241,23 +245,33 @@ internal sealed class ProfileEditor : EditorForm
             AddSavedPasswordField(passwords, enterCredentials);
         AddField("グループ", _group);
         AddField("タグ", _tags);
-        AddField("解像度", _options.SizeInput);
+        var presets = resolutions ?? new ResolutionPresetStore();
+        AddField("解像度", _resolutionChoice);
+        AddField("", _options.SizeInput);
+        AddField("", _remember);
         var resolutionSummary = new Label { AutoSize = true, MaximumSize = new Size(420, 0),
             AccessibleName = "画面別の解像度" };
         AddField("解像度", resolutionSummary);
-        AddField("", _options.AspectLock);
-        ComboBox? picker = resolutions is null ? null : _options.CreatePresetPicker(resolutions);
-        if (picker is not null)
-            AddField("解像度の候補", picker);
-        void RefreshResolutionFields()
+        _resolutionChoice.SelectionChangeCommitted += (_, _) =>
         {
-            string? summary = FullScreenDestinationEditor.DescribeResolutions(Result.Monitors, _options.Read());
+            if (_resolutionChoice.SelectedItem is ResolutionPreset size)
+                _options.SetResolution(size, _options.AspectLock.Checked);
+            SetCustomAvailable();
+        };
+        void SetCustomAvailable() =>
+            _options.SetSizeEditable(Equals(_resolutionChoice.SelectedItem, ResolutionComboBox.CustomChoice));
+        void RefreshResolutionFields(bool automatic)
+        {
+            SessionOptions options = _options.Read();
+            string? summary = FullScreenDestinationEditor.DescribeResolutions(Result.Monitors, options);
             resolutionSummary.Text = summary ?? "";
             SetFieldVisible(resolutionSummary, summary is not null);
             SetFieldVisible(_options.SizeInput, summary is null);
-            SetFieldVisible(_options.AspectLock, summary is null);
-            if (picker is not null)
-                SetFieldVisible(picker, summary is null);
+            SetFieldVisible(_resolutionChoice, summary is null);
+            if (summary is not null) return;
+            _resolutionChoice.LoadChoices(presets, new(options.Width, options.Height), includeCustom: true, includeAutomatic: true);
+            if (automatic) _resolutionChoice.SelectedItem = ResolutionComboBox.AutomaticChoice;
+            SetCustomAvailable();
         }
         var monitors = Ui.Button(FullScreenDestinationEditor.Describe(profile.Monitors));
         monitors.AccessibleName = "画面構成・表示先";
@@ -271,11 +285,11 @@ internal sealed class ProfileEditor : EditorForm
                 if (editor.LayoutResult is { } layout)
                     _options.SetResolution(editor.SelectedResolution, layout.RatioLocks[0]);
                 monitors.Text = FullScreenDestinationEditor.Describe(Result.Monitors);
-                RefreshResolutionFields();
+                RefreshResolutionFields(automatic: false);
                 _refreshPasswordStatus?.Invoke();
             }
         };
-        RefreshResolutionFields();
+        RefreshResolutionFields(profile.AutomaticResolution);
         AddField("使用するモニター", monitors);
         AddField("表示", Ui.Row(_shrink, _enlarge));
         AddField("マイク", _options.Input);
@@ -464,6 +478,9 @@ internal sealed class ProfileEditor : EditorForm
             Name = name, Host = host, UserName = _user.Text.Trim(),
             Group = group, Tags = _tags.Text.Trim(),
             Favorite = _favorite.Checked, Port = (int)_port.Value,
+            RememberLastConnection = _remember.Checked,
+            AutomaticResolution = Result.Monitors.Mode == MonitorMode.Single &&
+                Equals(_resolutionChoice.SelectedItem, ResolutionComboBox.AutomaticChoice),
             Options = _options.Read() with { ShrinkToFit = _shrink.Checked, EnlargeToFit = _enlarge.Checked },
             InheritFromGroup = _inherit.Where(pair => pair.Value.Checked)
                 .Aggregate(InheritedSettings.None, (fields, pair) => fields | pair.Key)
@@ -669,11 +686,12 @@ internal sealed class OptionsFields
     internal ComboBox Output { get; }
     internal RemoteOutputField RemoteOutput { get; }
 
-    internal OptionsFields(SessionOptions options, Func<Task<RemoteAudioSnapshot>>? loadRemoteOutput = null)
+    internal OptionsFields(SessionOptions options, Func<Task<RemoteAudioSnapshot>>? loadRemoteOutput = null, bool inlineAspect = false)
     {
         _original = options;
         _size = new AspectResolutionFields(new(options.Width, options.Height), options.LockAspectRatio);
-        SizeInput = Ui.Row(_size.Width, Ui.Label("×"), _size.Height);
+        SizeInput = inlineAspect ? Ui.Row(_size.Lock, _size.Width, Ui.Label("×"), _size.Height) :
+            Ui.Row(_size.Width, Ui.Label("×"), _size.Height);
         Input = DeviceList(capture: true, options.Microphone);
         Output = DeviceList(capture: false, options.Speaker);
         RemoteOutput = new RemoteOutputField(options.RemoteSpeaker, loadRemoteOutput);
@@ -725,6 +743,8 @@ internal sealed class OptionsFields
             return [];
         }
     }
+
+    internal void SetSizeEditable(bool editable) => _size.Width.Enabled = _size.Height.Enabled = editable;
 
     internal void SetResolution(ResolutionPreset size, bool lockAspectRatio)
     {

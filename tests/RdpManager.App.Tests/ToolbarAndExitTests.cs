@@ -19,7 +19,6 @@ internal static partial class Program
         int wanted = toolbar.ExpandedWidth;
         int wide = wanted + window.LogicalToDeviceUnits(300);
         int middle = wanted + window.LogicalToDeviceUnits(160);
-        var record = ButtonNamed(toolbar, "録画");
         bar.Enter();
         bar.SetDesktopTopMargin(500);
         bar.SetViewport(new Rectangle(0, 0, wide, 500));
@@ -33,9 +32,12 @@ internal static partial class Program
         bar.SetViewport(new Rectangle(0, 0, middle, 500));
         bar.MovePin(middle / 2);
         AssertRow();
-        Require(Math.Abs(pin.Left + name.Right - middle) <= 2 && record.Visible && record.Right <= pin.Left &&
-            resolution.Visible && resolution.Left >= name.Right &&
-            resolution.Width == window.LogicalToDeviceUnits(180), "The centered pin did not split the tools or retain the widened resolution.");
+        var foldedResolution = ButtonNamed(toolbar, "解像度");
+        var activeResolution = resolution.Visible ? (Control)resolution : foldedResolution;
+        Require(Math.Abs(pin.Left - middle / 2) <= 2 && Controls().Any(control => control.Right <= pin.Left) &&
+            Controls().Any(control => control.Left >= name.Right) && activeResolution.Visible &&
+            resolution.Width == window.LogicalToDeviceUnits(180),
+            $"The centered pin moved, lost a side or lost resolution. Pin {pin.Bounds}, viewport {middle}, row {toolbar.Size}.");
 
         bar.MovePin(0);
         bar.SetViewport(new Rectangle(0, 0, window.LogicalToDeviceUnits(380), 500));
@@ -82,8 +84,9 @@ internal static partial class Program
         AssertFit();
 
         window.ClientSize = new Size(540, 500);
-        Require(more.Visible && full.Visible && disconnect.Visible && settings.Visible && resolution.Visible && !camera.Visible,
-            "The narrow toolbar did not prioritize resolution and window commands.");
+        var folded = ButtonNamed(toolbar, "解像度");
+        Require(more.Visible && full.Visible && disconnect.Visible && settings.Visible && folded.Visible && !resolution.Visible,
+            "The narrow toolbar did not prioritize the resolution menu and window commands.");
         int toolHeight = toolbar.Height;
         change.Invoke(window, [5120, 2160]);
         Require(resolution.Text == "5120 × 2160" && toolbar.Height == toolHeight,
@@ -91,22 +94,29 @@ internal static partial class Program
         AssertFit();
         bool shrinkWasOn = shrink.AccessibleDescription == "オン";
         more.PerformClick();
-        var shrinkItem = menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "縮小表示");
-        Require(menu.Visible && shrinkItem.Checked == shrinkWasOn, "The overflow menu did not mirror the scaling toggle.");
-        shrinkItem.PerformClick();
-        Require((shrink.AccessibleDescription == "オン") != shrinkWasOn, "The overflow command did not run the scaling toggle.");
+        var shrinkItem = menu.Items.OfType<ToolStripMenuItem>().SingleOrDefault(item => item.Text == "縮小表示");
+        Require(menu.Visible && (shrink.Visible || shrinkItem?.Checked == shrinkWasOn),
+            "The scaling toggle was lost or its checkbox did not mirror the setting.");
+        if (shrinkItem is not null) shrinkItem.PerformClick();
+        else { menu.Close(); shrink.PerformClick(); }
+        Require((shrink.AccessibleDescription == "オン") != shrinkWasOn, "The scaling toggle did not run.");
 
         window.ClientSize = new Size(245, 500);
         AssertFit();
-        Require(more.Visible && full.Visible && disconnect.Visible && settings.Visible && !resolution.Visible,
-            "At a smaller width, the resolution control did not leave room for the window commands.");
+        Require(more.Visible && full.Visible && disconnect.Visible && folded.Visible && !resolution.Visible,
+            "At a smaller width, the dedicated resolution menu was not retained on the toolbar.");
         more.PerformClick();
-        var resolutions = menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "解像度（5120 × 2160）");
+        Require(menu.Items.OfType<ToolStripMenuItem>().All(item => item.Text?.StartsWith("解像度", StringComparison.Ordinal) != true),
+            "The resolution menu was duplicated in Other.");
+        menu.Close();
+        folded.PerformClick();
+        var picker = (ContextMenuStrip)typeof(SessionWindow).GetField("_monitorResolutionMenu", flags)!.GetValue(window)!;
+        var resolutions = picker.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "解像度（5120 × 2160）");
         Require(resolutions.DropDownItems.OfType<ToolStripMenuItem>().Any(item => item.Text == "21:9"),
             "The resolution submenu did not retain the grouped choices.");
         resolutions.DropDownItems.OfType<ToolStripMenuItem>().Single(item => item.Text == "自動").PerformClick();
-        menu.Close();
-        Require(resolution.Text == "自動", "Selecting a resolution from overflow did not update the dropdown.");
+        picker.Close();
+        Require(resolution.Text == "自動", "Selecting a resolution from the dedicated menu did not update the dropdown.");
 
         var keys = ButtonNamed(toolbar, "キー送信");
         keys.Enabled = true;

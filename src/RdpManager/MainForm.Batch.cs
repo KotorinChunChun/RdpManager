@@ -13,11 +13,15 @@ internal sealed partial class MainForm
     private ConnectionEntry CatalogEntry(Profile profile) =>
         new(profile, _tiles.Find(tile => tile.Managed?.ProfileId == profile.Id) ?? FindExternal(profile));
 
-    private void ShowGroupMenu(string group, Point screenPoint)
+    private void ShowGroupMenu(string? group, Point screenPoint)
     {
         var menu = NewMenu();
-        AddBatchCommands(menu, _profiles.Where(profile => MatchesCatalogGroup(profile.Group, group)).Select(CatalogEntry).ToArray());
-        if (group.Length > 0)
+        Profile[] profiles = _profiles.Where(profile => MatchesCatalogGroup(profile.Group, group)).ToArray();
+        AddBatchCommands(menu, profiles.Select(CatalogEntry).ToArray());
+        SeparateMenuItems(menu);
+        string name = group is null ? "すべて" : GroupDisplayName(group);
+        menu.Items.Add("グループの通信ログ", null, (_, _) => ShowNetworkLog(name, profiles));
+        if (group is { Length: > 0 })
             menu.Items.Add("グループの共通設定", null, (_, _) => EditGroupDefaults(group)).Enabled = _globalLoadFailure is null;
         if (menu.Items.Count > 0)
             menu.Show(_groups, _groups.PointToClient(screenPoint));
@@ -43,7 +47,7 @@ internal sealed partial class MainForm
     }
 
     private (Profile Profile, bool AutomaticResolution) EffectiveConnection(Profile profile) =>
-        _global.DefaultsFor(profile.Group)?.Apply(profile) ?? (profile, false);
+        _global.DefaultsFor(profile.Group)?.Apply(profile) ?? (profile, profile.AutomaticResolution);
 
     private string CatalogResolution(Profile profile)
     {

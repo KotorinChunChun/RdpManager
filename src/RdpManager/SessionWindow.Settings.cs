@@ -1,5 +1,6 @@
 using RdpManager.Core;
 using RdpManager.RemoteDesktop;
+using RdpManager.Windows;
 
 namespace RdpManager;
 
@@ -34,20 +35,19 @@ internal sealed partial class SessionWindow
         }
         var changed = editor.Result with { ShrinkToFit = editor.Display.Shrink, EnlargeToFit = editor.Display.Enlarge,
             ShortcutsToRemote = editor.Display.ShortcutsToRemote, ReleaseFocusWithAltCtrl = editor.Display.ReleaseFocusWithAltCtrl };
-        if (changed.Width != options.Width || changed.Height != options.Height)
-            SetAutomaticResolution(false);
+        bool fixedResolution = changed.Width != options.Width || changed.Height != options.Height;
         if (changed != options || editor.SaveDefault)
-            ChangeSettings(changed, editor.SaveDefault);
+            ChangeSettings(changed, editor.SaveDefault, fixedResolution);
     }
 
     private SessionOptions CurrentOptions => HasConnection ? _working ?? _request.Options : _request.Options;
 
-    internal void ChangeSettings(SessionOptions options, bool save)
+    internal void ChangeSettings(SessionOptions options, bool save, bool fixedResolution = false)
     {
         if (!_settings.Enabled)
             return;
         var change = _request with { Options = options, SaveDefault = save, MatchWindow = false,
-            ResolutionOnly = IsResolutionOnlyChange(CurrentOptions, options) };
+            ResolutionOnly = IsResolutionOnlyChange(CurrentOptions, options), FixedResolution = fixedResolution };
         try
         {
             RdpView.ValidateAudioDevices(options);
@@ -128,14 +128,14 @@ internal sealed partial class SessionWindow
 
     private void SelectFixedResolution(ResolutionPreset preset)
     {
-        SetAutomaticResolution(false);
-        ChangeSettings(CurrentOptions with { Width = preset.Width, Height = preset.Height }, false);
+        ChangeSettings(CurrentOptions with { Width = preset.Width, Height = preset.Height }, false, fixedResolution: true);
     }
 
-    internal void SetAutomaticResolution(bool enabled)
+    internal void SetAutomaticResolution(bool enabled, bool remember = false)
     {
         if (_automaticResolution == enabled || UsesDualMonitor)
             return;
+        _rememberAutomaticWhenApplied = enabled && remember;
         if (enabled && _fitWindow)
             ToggleFitWindow();
         _automaticResolution = enabled;
@@ -167,7 +167,10 @@ internal sealed partial class SessionWindow
             return;
         Size target = GetAutomaticResolution(_surface.ClientSize);
         if (target == _desktopSize)
+        {
+            RememberAutomaticIfApplied();
             return;
+        }
         var options = CurrentOptions with { Width = target.Width, Height = target.Height };
         if (!TryRequestDesktopResize(_request with { Options = options, SaveDefault = false, MatchWindow = true }))
             EndAutomaticResize();
@@ -219,15 +222,51 @@ internal sealed partial class SessionWindow
 
     private void FinishSettings(SettingsRequest request)
     {
+        SessionOptions previous = _working ?? request.Options;
+        bool fixedResolution = request.FixedResolution || request.MonitorChange is not null;
         _working = request.Options;
-        if (request.MonitorChange is not null && _automaticResolution)
+        if (fixedResolution && _automaticResolution)
             SetAutomaticResolution(false);
         if (request.FullScreenDestinations is { } destinations)
             SetFullScreenDestinations(destinations);
-        _request = request with { SaveDefault = false, MatchWindow = false, FullScreenDestinations = null, MonitorChange = null, ResolutionOnly = false };
+        _request = request with { SaveDefault = false, MatchWindow = false, FullScreenDestinations = null,
+            MonitorChange = null, ResolutionOnly = false, FixedResolution = false, RememberLayout = false };
         SetDisplayScaling(request.Options.ShrinkToFit, request.Options.EnlargeToFit);
         SetStatus("接続中");
+        if (request.MatchWindow)
+            RememberAutomaticIfApplied();
+        else
+        {
+            MonitorSelection? monitors = request.RememberLayout && request.MonitorLayout is { } layout
+                ? CurrentMonitorSelection(layout) : null;
+            if (previous != request.Options || monitors is not null || fixedResolution)
+                RememberApplied(previous, request.Options, monitors, fixedResolution ? false : null);
+        }
         SaveIfRequested(request);
+    }
+
+    private void RememberAutomaticIfApplied()
+    {
+        if (!_rememberAutomaticWhenApplied) return;
+        _rememberAutomaticWhenApplied = false;
+        RememberApplied(CurrentOptions, CurrentOptions, null, true);
+    }
+
+    private MonitorSelection CurrentMonitorSelection(EmbeddedMonitorLayout layout)
+    {
+        var monitors = ResolveFullScreenDestinations(DesktopMonitorMap.Read());
+        return layout.WithDestinations(monitors.Select(monitor => monitor.DeviceName).ToArray(), keepEmbeddedSingle: UsesDualMonitor) with
+        {
+            Positions = monitors.Select(monitor => monitor.Position).ToArray()
+        };
+    }
+
+    private void RememberApplied(SessionOptions before, SessionOptions after, MonitorSelection? monitors = null, bool? automatic = null)
+    {
+        if (!HasConnection) return;
+        if (monitors is not null) _appliedMonitorSelection = monitors;
+        if (_rememberApplied?.Invoke(before, after, monitors, automatic) == false)
+            ReportError("直前の接続方法を保存できませんでした。");
     }
 
     private void SaveIfRequested(SettingsRequest request)

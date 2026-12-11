@@ -82,6 +82,7 @@ internal sealed partial class MainForm
             menu.Items.Add("接続情報", null, (_, _) => ShowConnectionInfo(target, external: tile));
             menu.Items.Add("接続履歴", null, (_, _) => ShowHistory(target));
             menu.Items.Add("接続診断", null, (_, _) => Diagnose(target));
+            menu.Items.Add("通信ログ", null, (_, _) => ShowNetworkLog(target.Name, [target]));
         }
     }
 
@@ -202,6 +203,11 @@ internal sealed partial class MainForm
         menu.Items.Add("接続情報", null, (_, _) => ShowConnectionInfo(window.OfficialProfile, window));
         menu.Items.Add("接続履歴", null, (_, _) => ShowHistory(profile ?? window.Target, menu.SourceControl?.FindForm()));
         menu.Items.Add("接続診断", null, (_, _) => Diagnose(profile ?? window.Target));
+        menu.Items.Add("通信ログ", null, (_, _) =>
+        {
+            Profile target = profile ?? window.Target;
+            ShowNetworkLog(target.Name, [target]);
+        });
         if (profile is null)
             AddManagedClosing(menu, window, transientTile);
     }
@@ -300,6 +306,7 @@ internal sealed partial class MainForm
             menu.Items.Add("接続情報", null, (_, _) => ShowConnectionInfo(profile));
             menu.Items.Add("接続履歴", null, (_, _) => ShowHistory(profile));
             menu.Items.Add("接続診断", null, (_, _) => Diagnose(profile));
+            menu.Items.Add("通信ログ", null, (_, _) => ShowNetworkLog(profile.Name, [profile]));
         }
         SeparateMenuItems(menu);
         menu.Items.Add("撮影履歴", null, async (_, _) =>

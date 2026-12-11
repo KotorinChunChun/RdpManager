@@ -14,7 +14,7 @@ public sealed record RemoteKeyFavorite(string Name, int Key, RemoteKeyModifiers 
         (Modifiers & ~(RemoteKeyModifiers.Ctrl | RemoteKeyModifiers.Alt | RemoteKeyModifiers.Shift | RemoteKeyModifiers.Win)) == 0;
 }
 
-public sealed record GlobalPreferences(ClipboardMode Clipboard = ClipboardMode.AutomaticAll, bool FullScreenOnMaximize = true,
+public sealed record GlobalPreferences(ClipboardMode Clipboard = ClipboardMode.AutomaticAll, bool FullScreenOnMaximize = false,
     bool AutoReconnect = true, bool ConfirmReconnect = true, SessionOptions? NewConnectionOptions = null,
     int? DesktopBackgroundRgb = null)
 {
@@ -89,7 +89,7 @@ public sealed record GroupConnectionDefaults(SessionOptions Options, bool Automa
         };
         bool clipboard = selected.HasFlag(InheritedSettings.Clipboard);
         return (profile with { Options = effective, Clipboard = clipboard ? Clipboard : profile.Clipboard,
-            AutomaticClipboard = clipboard ? null : profile.AutomaticClipboard }, size && AutomaticResolution);
+            AutomaticClipboard = clipboard ? null : profile.AutomaticClipboard }, size ? AutomaticResolution : profile.AutomaticResolution);
     }
 }
 

@@ -12,6 +12,8 @@ internal sealed partial class SessionWindow : Form
     private readonly RdpPasswordStore _passwords;
     private readonly Action<Guid> _markConnected;
     private readonly Func<Guid, SessionOptions, bool> _saveDefaults;
+    private readonly Func<SessionOptions, SessionOptions, MonitorSelection?, bool?, bool>? _rememberApplied;
+    private bool _rememberAutomaticWhenApplied;
     private readonly Action _updated;
     private readonly Action<SessionWindow>? _hideHost;
     private readonly Action<SessionWindow>? _closeDetached;
@@ -93,7 +95,7 @@ internal sealed partial class SessionWindow : Form
     private bool _fitWindow;
     private bool? _clipboardOverride;
     private bool _fullScreen;
-    private bool _maximizeQueued;
+    private bool _wasMaximizedBeforeFullScreen;
     private Bitmap? _preview;
     internal Guid ProfileId => _profile.Id;
     internal string ProfileName => _profile.Name;
@@ -108,15 +110,18 @@ internal sealed partial class SessionWindow : Form
     {
         "自動再接続待ち" => $"{ProfileName}（再接続待ち…）",
         "自動再接続中" => $"{ProfileName}（再接続中…）",
-        _ => ProfileName
+        _ => HasConnectionFailure ? $"{ProfileName}（接続失敗）" : ProfileName
     };
-    internal Profile Target => _profile;
+    internal bool HasConnectionFailure { get; private set; }
+    internal string ConnectionFailureText => HasConnectionFailure ? _detail.Text : "";
+    private MonitorSelection? _appliedMonitorSelection;
+    internal Profile Target => _appliedMonitorSelection is { } selection ? _profile with { Monitors = selection } : _profile;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Profile? Registration { get; init; }
     private string? _manualAccount;
     private string? _requestedRdpAccount;
     internal string? RequestedRdpAccount => _requestedRdpAccount;
-    internal Profile OfficialProfile => _profile with { Options = CurrentOptions };
+    internal Profile OfficialProfile => Target with { Options = CurrentOptions };
     internal string? DisconnectDetail { get; private set; }
     internal bool HasConnection { get; private set; }
     internal bool UsesDualMonitor => UsesEmbeddedMonitor(_request);
@@ -156,7 +161,8 @@ internal sealed partial class SessionWindow : Form
         Func<Guid, bool, bool>? saveClipboardOverride = null, Func<Guid, int?, bool>? savePinColor = null,
         LastRecordingStore? lastRecordings = null, Control? noticeHost = null,
         Func<SessionWindow, MonitorSelection, Task>? switchToStandard = null, CaptureHistoryStore? captureHistory = null,
-        Action<RemoteKeyFavorite[]>? saveRemoteKeyFavorites = null)
+        Action<RemoteKeyFavorite[]>? saveRemoteKeyFavorites = null,
+        Func<SessionOptions, SessionOptions, MonitorSelection?, bool?, bool>? rememberApplied = null)
     {
         _profile = profile;
         _fullScreenPinColor = profile.FullScreenPinRgb;
@@ -171,6 +177,7 @@ internal sealed partial class SessionWindow : Form
         _scaleUp = initial.EnlargeToFit;
         _markConnected = markConnected;
         _saveDefaults = saveDefaults;
+        _rememberApplied = rememberApplied;
         _updated = updated;
         _hideHost = hideHost;
         _closeDetached = closeDetached;
@@ -243,7 +250,7 @@ internal sealed partial class SessionWindow : Form
             (sender, _) => ShowMonitorSwitch((ToolbarButton)sender!), opensMenu: true);
         new RemoteClickMenuDismissal(_dualLayoutMenu, _surface);
         _resolution = new QuickResolutionField(resolutions ?? new ResolutionPresetStore(),
-            SelectFixedResolution, () => SetAutomaticResolution(true),
+            SelectFixedResolution, () => SetAutomaticResolution(true, remember: true),
             ReportError);
         _resolution.GetViewport = () => _surface.ClientSize;
         _resolution.Input.Margin = new Padding(0, 0, 6, 0);
@@ -267,19 +274,18 @@ internal sealed partial class SessionWindow : Form
             if (_backup is not null)
                 Start(_request with { Options = _backup, SaveDefault = false, MatchWindow = false });
         });
-        _disconnectButton = new ToolbarButton("切断", ToolbarIcon.Disconnect, _hint, (_, _) => RequestDisconnect());
-        _hideButton = new ToolbarButton("非表示", ToolbarIcon.Hide, _hint, (_, _) => HidePresentation());
-        _toolbar = new SessionToolRow([_resolution, .. _monitorResolutions], [_dockGrip, _keyButton,
+        _disconnectButton = new ToolbarButton("切断", ToolbarIcon.Disconnect, _hint, (_, _) => RequestToolbarClose());
+        _hideButton = new ToolbarButton("最小化", ToolbarIcon.Hide, _hint, (_, _) => MinimizePresentation());
+        _toolbar = new SessionToolRow([_resolution, .. _monitorResolutions], [_dockGrip, _settings, _keyButton,
             _audio.Microphone, _audio.Speaker, _clipboardToggle, _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _recordMenuButton, _retry, _rollback],
             [.. resolutionControls, _fitWindowButton, _shrinkButton, _enlargeButton, _hideButton,
                 _fullScreenButton, _exitFullScreenButton,
-                _disconnectButton, _settings],
-            [_fullScreenButton, _exitFullScreenButton, _disconnectButton, _settings],
+                _disconnectButton],
+            [_fullScreenButton, _exitFullScreenButton, _disconnectButton, _dockGrip, _settings],
             [.. resolutionControls, _dockGrip, _keyButton, _audio.Microphone, _audio.Speaker, _retry, _rollback,
                 _clipboardToggle, _fitWindowButton, _hideButton,
                 _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _recordMenuButton, _shrinkButton, _enlargeButton], _surface, _hint, ScheduleAutomaticResize);
-        _toolbar.ConfigureResolutionGroup(_fullScreenDestinationButton, _monitorResolutionButton,
-            _monitorResolutions.Select(field => (Control)field.Input).ToArray(), _dualLayoutButton);
+        _toolbar.ConfigureResolutionGroup(_monitorResolutionButton, _monitorResolutions.Select(field => (Control)field.Input).ToArray());
         _toolbar.PairRecordingCommands(_recordButton, _recordMenuButton);
         _toolbar.SetAvailable(hideHost is not null, _dockGrip);
         UpdateRemoteMonitorCommands();
@@ -364,6 +370,8 @@ internal sealed partial class SessionWindow : Form
     private void SetStatus(string status, string? detail = null, bool notify = true)
     {
         Status = status;
+        HasConnectionFailure = status is "接続できません" or CredentialRequired ||
+            status == "切断済み" && detail is not null;
         if (status is "自動再接続中" or "再起動中")
             ReportError($"{status}　{detail}", error: false);
         else if (status == "接続処理中" && detail is null)
@@ -382,7 +390,7 @@ internal sealed partial class SessionWindow : Form
         foreach (var field in _monitorResolutions)
             field.Input.Enabled = !busy && HasConnection;
         if (_monitorResolutionButton is not null)
-            _monitorResolutionButton.Enabled = !busy && HasConnection;
+            _monitorResolutionButton.Enabled = !busy && (!UsesDualMonitor || HasConnection);
         _audio.Sync(HasConnection && !busy);
         _dualLayoutButton.Enabled = UsesDualMonitor && HasConnection && !busy;
         SyncAdditionalMonitorTools();
@@ -513,6 +521,8 @@ internal sealed partial class SessionWindow : Form
         internal string? MonitorChange { get; init; }
         internal bool? UseEmbeddedMonitor { get; init; }
         internal bool ResolutionOnly { get; init; }
+        internal bool FixedResolution { get; init; }
+        internal bool RememberLayout { get; init; }
     }
 
 }

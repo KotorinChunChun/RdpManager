@@ -106,10 +106,11 @@ internal static partial class Program
         }, dialog =>
         {
             ControlOf<ComboBox>(dialog).SelectedIndex = (int)ClipboardMode.AutomaticText;
-            ControlOf<CheckBox>(dialog, box => box.Text.Contains("最大化")).Checked = true;
+            Require(!Children(dialog).OfType<CheckBox>().Any(box => box.Text.Contains("最大化")),
+                "A legacy setting can still turn maximize into full screen.");
             ButtonNamed(dialog, "保存").PerformClick();
         });
-        Require(preferences.Load() == new GlobalPreferences(ClipboardMode.AutomaticText, true),
+        Require(preferences.Load() == new GlobalPreferences(ClipboardMode.AutomaticText),
             "Global settings were not persisted.");
         foreach (var size in new ResolutionPreset[] { new(1920, 1200), new(2560, 1080), new(3440, 1440), new(2880, 1800), new(3840, 2160), new(5120, 2160) })
             Require(new ResolutionPresetStore().List().Contains(size), $"Missing resolution {size}.");
@@ -160,23 +161,28 @@ internal static partial class Program
         typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(window, true);
         window.Show();
         ShowWindow(window.Handle, 3); // SW_MAXIMIZE
-        While(() => !window.IsFullScreen, 1200);
+        Application.DoEvents();
+        Require(!window.IsFullScreen && window.WindowState == FormWindowState.Maximized && window.FormBorderStyle == FormBorderStyle.Sizable,
+            "Maximizing a detached session should preserve standard window chrome.");
+        ButtonNamed(window, "全画面").PerformClick();
         Require(window.IsFullScreen && window.Bounds == Screen.FromControl(window).Bounds,
-            "Maximizing a detached session did not activate full-screen mode.");
+            "The explicit full-screen button did not fill its monitor.");
         ExitWithHotkey(window);
         Application.DoEvents();
-        Require(!window.IsFullScreen && window.WindowState == FormWindowState.Normal, "Full-screen exit re-maximized the session.");
+        Require(!window.IsFullScreen && window.WindowState == FormWindowState.Maximized,
+            "Full-screen exit did not restore the maximized window.");
         window.DisconnectAndClose();
 
-        using var group = new SessionGroupWindow(isTest: true, () => true);
+        using var group = new SessionGroupWindow(isTest: true);
         group.Show();
-        Rectangle normal = group.Bounds;
-        ShowWindow(group.Handle, 3); // SW_MAXIMIZE
-        While(() => group.FormBorderStyle != FormBorderStyle.None, 1200);
-        Require(group.FormBorderStyle == FormBorderStyle.None && group.Bounds == Screen.FromControl(group).Bounds,
-            "A detached group did not enter full screen.");
+        ShowWindow(group.Handle, 3);
+        Application.DoEvents();
+        Require(!group.IsFullScreen && group.WindowState == FormWindowState.Maximized &&
+            group.FormBorderStyle == FormBorderStyle.Sizable, "Maximizing a group entered full screen.");
+        group.EnterFullScreen(Screen.FromControl(group).Bounds);
+        Require(group.IsFullScreen, "The group cannot still be displayed in full screen.");
         ExitWithHotkey(group);
-        Require(group.WindowState == FormWindowState.Normal && group.Bounds == normal, "The group lost its normal bounds.");
+        Require(!group.IsFullScreen && group.WindowState == FormWindowState.Maximized, "The group lost its maximized state.");
 
         void ExitWithHotkey(Form target)
         {

@@ -151,12 +151,13 @@ internal static partial class Program
         var keys = ButtonNamed(window, "キー送信");
         Require(!Children(window).OfType<Label>().Any(label => label.Text == profile.Name && label.AccessibleName != "全画面の接続先名"),
             "The connection name is duplicated in the session toolbar.");
-        var hide = ButtonNamed(window, "非表示");
+        var hide = ButtonNamed(window, "最小化");
         var full = ButtonNamed(window, "全画面");
         var disconnect = ButtonNamed(window, "切断");
         Require(hide.Parent == full.Parent && full.Parent == disconnect.Parent && disconnect.Parent == settings.Parent &&
-                hide.Left < full.Left && full.Left < disconnect.Left && disconnect.Left < settings.Left,
-            "Window commands are not grouped on the right in the requested order.");
+                window.DockGrip.Left < settings.Left && settings.Left < keys.Left &&
+                hide.Left < full.Left && full.Left < disconnect.Left,
+            "Settings and the right-hand window commands are not in the requested order.");
         Require(resolution.Parent == hide.Parent && fit.Parent == hide.Parent &&
             ButtonNamed(window, "縮小表示").Parent == hide.Parent && ButtonNamed(window, "拡大表示").Parent == hide.Parent,
             "Resolution and scaling are not grouped with the right-hand controls.");
@@ -376,8 +377,18 @@ internal static partial class Program
                 ConnectionBorder.Get(false, monitor.Get(host, closed)) == Color.Firebrick &&
                 ConnectionBorder.Get(true, monitor.Get(host, closed)) == Color.ForestGreen,
             "Different ports on the same host did not produce the requested frames.");
+        Require(monitor.GetResult((host, reachable)) is { Addresses: "127.0.0.1", PingMilliseconds: not null, TcpReachable: true },
+            "The periodic probe did not return both the resolved address and a measured ping.");
         listener.Stop();
         monitor.RefreshAsync([(host, reachable)]).GetAwaiter().GetResult();
+        var log = monitor.GetLog((host, reachable));
+        Require(log is [_, { Retry: false, Result.TcpReachable: false }, { Retry: true, Result.TcpReachable: false }] &&
+            log[2].Time - log[1].Time >= TimeSpan.FromMilliseconds(800) && monitor.GetLog((host, closed)).Length == 0,
+            "Losing a reachable RDP endpoint did not trigger or log its expected retry.");
+        var dns = ConnectionDiagnostics.CheckAsync(new Profile { Name = "DNS fixture", Host = "test.invalid" },
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(dns is { Addresses.Length: 0, Ping: "未実施", Tcp: "未実施" },
+            "An unresolved name did not report its diagnostics without claiming an ICMP or TCP result.");
         Require(monitor.Get(host, reachable) == Reachability.Unreachable && monitor.Get(host, closed) == Reachability.Unknown,
             "A closed TCP port or a removed endpoint did not refresh correctly.");
     }
@@ -1097,7 +1108,8 @@ internal static partial class Program
         var moving = new Profile { Name = "移動する端末", Host = "move.invalid", Group = "作業", Favorite = true };
         var existing = new Profile { Name = "既存端末", Host = "existing.invalid", Group = "開発/検証" };
         store.Save([moving, existing]);
-        using var manager = new MainForm(store);
+        string clipboard = "";
+        using var manager = new MainForm(store, profileClipboard: (() => clipboard, value => clipboard = value));
         manager.Show();
         Application.DoEvents();
         var tree = ControlOf<TreeView>(manager);
@@ -1110,6 +1122,27 @@ internal static partial class Program
         tree.SelectedNode = Root("作業");
         SelectView(manager, "サムネ");
         TreeNode destination = Root("開発/検証");
+        TreeNode member = destination.Nodes[0];
+        tree.SelectedNode = member;
+        Require(catalog.RowCount == 1 && board.Selection?.Profile?.Id == existing.Id && ViewSelected(manager, "サムネ"),
+            "Selecting a member did not filter the shared catalog to its group.");
+        tree.Nodes[0].Expand();
+        tree.SelectedNode = tree.Nodes[0].Nodes.Cast<TreeNode>().Single(node => Equals(node.Tag, moving));
+        Require(catalog.RowCount == 2 && board.Selection?.Profile?.Id == moving.Id,
+            "A member selected under All did not remove the group filter.");
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var nameColumn = catalog.Columns["name"]!;
+        var headerClick = typeof(DataGridView).GetMethod("OnColumnHeaderMouseClick", flags)!;
+        var click = new DataGridViewCellMouseEventArgs(nameColumn.Index, -1, 10, 10,
+            new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0));
+        headerClick.Invoke(catalog, [click]);
+        string[] ascending = [catalog[0, 0].Value!.ToString()!, catalog[0, 1].Value!.ToString()!];
+        headerClick.Invoke(catalog, [click]);
+        Require(Equals(catalog[0, 0].Value, ascending[1]) && Equals(catalog[0, 1].Value, ascending[0]),
+            "The virtual catalog did not reverse the sorted rows.");
+        tree.SelectedNode = Root("作業").Nodes[0];
+        Require(nameColumn.HeaderCell.SortGlyphDirection == SortOrder.Descending && catalog.RowCount == 1 &&
+            board.Selection?.Profile?.Id == moving.Id, "The header sort changed the selected group or device.");
         Require(Raise("OnDragEnter", destination, data) == DragDropEffects.None, "An unrelated drag was accepted.");
         dragId.SetValue(manager, moving.Id);
         Require(Raise("OnDragOver", tree.Nodes[0], data) == DragDropEffects.None &&
@@ -1120,7 +1153,7 @@ internal static partial class Program
             "The legacy group name did not appear as a flat drop destination.");
         typeof(Control).GetMethod("OnDragLeave", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(tree, [EventArgs.Empty]);
         Require(highlight.GetValue(manager) is null && store.Load().Contains(moving), "Cancelling changed the stored profile.");
-        Require(Raise("OnDragDrop", destination, data) == DragDropEffects.Move, "Dropping into the group failed.");
+        Require(Raise("OnDragDrop", member, data) == DragDropEffects.Move, "Dropping on a member did not move the profile into its group.");
         Require(store.Load().Contains(moving with { Group = existing.Group }) && store.Load().Contains(existing) &&
                 tree.SelectedNode?.Parent?.Tag is string group && group == existing.Group &&
                 ViewSelected(manager, "サムネ") && board.Selection?.Profile?.Id == moving.Id && catalog.RowCount == 2,
@@ -1147,6 +1180,26 @@ internal static partial class Program
         Require(Raise("OnDragDrop", Root(""), data) == DragDropEffects.Move && store.Load().Contains(moving with { Group = "" }),
             "Dropping into the unassigned group did not clear the stored group.");
         dragId.SetValue(manager, null);
+
+        var append = typeof(MainForm).GetMethod("AppendSessionNetworkLog", flags)!;
+        append.Invoke(manager, [moving.Id, DateTimeOffset.Now, "接続失敗", "名前解決（RDP 260/0）"]);
+        append.Invoke(manager, [existing.Id, DateTimeOffset.Now.AddSeconds(-1), "ログオン成功", ""]);
+        var networkLog = typeof(MainForm).GetMethod("ShowNetworkLog", flags)!;
+        VerifyLog([moving], includeBoth: false);
+        VerifyLog([moving, existing], includeBoth: true);
+
+        void VerifyLog(Profile[] targets, bool includeBoth)
+        {
+            UseModal<Form>(() => networkLog.Invoke(manager, ["確認用", targets]), dialog =>
+            {
+                var text = ControlOf<TextBox>(dialog, input => input.AccessibleName == "直近の通信ログ");
+                Require(text.Width > 360 && text.Height > 200 && text.ReadOnly && text.Text.Contains("RDP 260/0") &&
+                    text.Text.Contains(existing.Name) == includeBoth, "The communication log lost a failure or is not scoped to its targets.");
+                ButtonNamed(dialog, "テキストをコピー").PerformClick();
+                Require(clipboard == text.Text, "The communication log did not copy the displayed text.");
+                ButtonNamed(dialog, "閉じる").PerformClick();
+            });
+        }
 
         TreeNode Root(string path) => tree.Nodes.Cast<TreeNode>().Single(node => Equals(node.Tag, path));
 
@@ -1277,9 +1330,10 @@ internal static partial class Program
             drop.Invoke(manager, [second, Point.Empty]);
             Require(tabs.TabCount == 2 && tabs.SelectedTab?.Tag == second && first.PrefersTab && second.PrefersTab,
                 "Dropping onto the main window did not integrate both sessions.");
-            Require(!ButtonNamed(tabs.SelectedTab!, "非表示").Enabled, "A main-window tab can be hidden.");
-            second.HidePresentation();
-            Require(tabs.TabCount == 2, "Hiding bypassed the disabled button and removed a main-window tab.");
+            ButtonNamed(tabs.SelectedTab!, "最小化").PerformClick();
+            Require(manager.WindowState == FormWindowState.Minimized && tabs.TabCount == 2,
+                "Minimizing a main-window tab removed its tab or left the host unchanged.");
+            manager.WindowState = FormWindowState.Normal;
             Require(groups.Visible && groups.Enabled, "The common group tree was lost in the tab view.");
             Require(ButtonNamed(manager, "追加").Visible && ButtonNamed(manager, "出力").Visible,
                 "Catalog commands disappeared while a session tab was visible.");
@@ -1997,13 +2051,17 @@ internal static partial class Program
                 main.AccessibleDescription == "未使用" && count.Value == 2 &&
                 Children(form).OfType<Label>().Any(label => label.Text == "2 枚"),
                 "Local selection changed the remote count or did not expose unused monitors.");
-            var custom = ControlOf<CheckBox>(form, check => check.Text == "カスタム");
             var width = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "横幅");
             var height = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "高さ");
-            Require(!width.Visible, "Custom fields are always visible.");
-            custom.Checked = true;
-            Require(width.Visible && height.Visible, "The custom option did not expose the numeric fields.");
-            ControlOf<CheckBox>(form, check => check.Text == "縦横比を固定").Checked = false;
+            var aspect = ControlOf<CheckBox>(form, check => check.Text == "縦横比を固定");
+            Require(width.Visible && !width.Enabled && aspect.Left < width.Left &&
+                resolution.PointToScreen(Point.Empty).Y < width.PointToScreen(Point.Empty).Y,
+                "The monitor resolution selector, ratio lock and numeric inputs are not in order.");
+            resolution.SelectedItem = ResolutionComboBox.CustomChoice;
+            typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(resolution, [EventArgs.Empty]);
+            Require(width.Enabled && height.Enabled, "Custom did not enable the numeric fields.");
+            aspect.Checked = false;
             width.Value = 900;
             height.Value = 1500;
             ((Button)form.AcceptButton!).PerformClick();

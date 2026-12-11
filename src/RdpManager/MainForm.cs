@@ -37,7 +37,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private readonly HashSet<(string Host, int Port)> _opening = [];
     private readonly Dictionary<(string Host, int Port), (Profile Profile, uint ProcessId)> _launchingOfficial = [];
     private readonly ReachabilityMonitor _reachability = new();
-    private readonly System.Windows.Forms.Timer _rdpPortTimer = new() { Interval = 30000 };
+    private readonly System.Windows.Forms.Timer _rdpPortTimer = new() { Interval = 5000 };
     private IReadOnlyList<ConnectionEntry> _entries = [];
     private readonly DataGridView _catalog = new()
     {
@@ -262,17 +262,26 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _catalog.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(246, 249, 253);
         _catalog.RowTemplate.Height = 33;
         foreach (var (name, label, weight) in new[] { ("name", "接続先", 25f), ("group", "グループ", 14f),
-            ("host", "PC名・IPアドレス", 22f), ("account", "アカウント", 16f), ("tags", "タグ", 15f),
+            ("host", "PC名・IPアドレス", 22f), ("ip", "取得IP", 18f), ("ping", "Ping", 9f),
+            ("account", "アカウント", 16f), ("tags", "タグ", 15f),
             ("resolution", "解像度", 12f), ("status", "状態", 10f) })
         {
             _catalog.Columns.Add(new DataGridViewTextBoxColumn
             {
                 Name = name, HeaderText = label, FillWeight = weight,
                 Visible = name != "account" || _global.ShowCatalogAccounts, AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-                MinimumWidth = label == "解像度" ? TextRenderer.MeasureText("8192 × 8192", Ui.Body).Width + 12 : 8,
-                SortMode = DataGridViewColumnSortMode.NotSortable
+                MinimumWidth = name switch
+                {
+                    "resolution" => TextRenderer.MeasureText("8192 × 8192", Ui.Body).Width + 12,
+                    "ip" => TextRenderer.MeasureText("255.255.255.255", Ui.Body).Width + 12,
+                    "ping" => TextRenderer.MeasureText("999 ms", Ui.Body).Width + 12,
+                    _ => 8
+                },
+                SortMode = DataGridViewColumnSortMode.Programmatic
             });
         }
+        _catalog.Columns["ip"]!.ToolTipText = _catalog.Columns["ping"]!.ToolTipText =
+            "直接接続では接続先、RD Gatewayを使う場合はゲートウェイを確認します。";
     }
 
     private static TableLayoutPanel SidebarButtons(params ToolbarButton[] buttons)
@@ -319,19 +328,19 @@ internal sealed partial class MainForm : Form, IMessageFilter
         {
             if (e.RowIndex < 0 || e.RowIndex >= _entries.Count)
                 return;
-            ConnectionEntry entry = _entries[e.RowIndex];
-            Profile? target = entry.Target;
-            e.Value = _catalog.Columns[e.ColumnIndex].Name switch
-            {
-                "name" => entry.Profile?.Favorite == true ? $"★  {entry.Name}" : entry.Name,
-                "group" => target is null ? "" : GroupDisplayName(target.Group),
-                "host" => target is { Port: not 3389 } ? $"{target.Host} : {target.Port}" : entry.Host,
-                "account" => _global.ShowCatalogAccounts ? target?.UserName : null,
-                "tags" => target?.Tags ?? "RDP取込",
-                "resolution" => entry.Session?.Managed is { HasConnection: true } managed ? $"{managed.DesktopSize.Width} × {managed.DesktopSize.Height}" :
-                    target is not null ? CatalogResolution(target) : "",
-                _ => entry.Status
-            };
+            e.Value = CatalogValue(_entries[e.RowIndex], _catalog.Columns[e.ColumnIndex].Name);
+        };
+        _catalog.CellToolTipTextNeeded += (_, e) =>
+        {
+            if (e.ColumnIndex < 0 || e.RowIndex < 0 || e.RowIndex >= _entries.Count) return;
+            if (_catalog.Columns[e.ColumnIndex].Name is "ip" or "ping" &&
+                _entries[e.RowIndex].Target is { } target && _reachability.GetResult(target.ProbeEndpoint) is { } result)
+                e.ToolTipText = $"{result.NameResolution}\nPing {result.Ping}\n{result.Tcp}";
+        };
+        _catalog.ColumnHeaderMouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left && e.ColumnIndex >= 0)
+                SortCatalog(_catalog.Columns[e.ColumnIndex]);
         };
         _catalog.CellDoubleClick += async (_, e) =>
         {
@@ -414,7 +423,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             if (e.Node.Tag is Profile profile)
             {
                 if (e.Action == TreeViewAction.ByKeyboard) UpdateTreeSelection(e.Node, ModifierKeys);
-                SelectTreeProfile(profile);
+                SelectTreeProfile(e.Node, profile);
             }
             else
                 BrowseTreeGroup(e.Node);
@@ -434,10 +443,11 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 _groups.SelectedNode = e.Node;
                 ShowEntryMenu(GetTreeEntry(profile), _groups, _groups.PointToScreen(e.Location));
             }
-            else if (e.Button == MouseButtons.Right && e.Node?.Tag is string groupPath)
+            else if (e.Button == MouseButtons.Right && e.Node is { } groupNode &&
+                (groupNode.Tag is string || groupNode == _allGroupNode))
             {
-                _groups.SelectedNode = e.Node;
-                ShowGroupMenu(groupPath, _groups.PointToScreen(e.Location));
+                _groups.SelectedNode = groupNode;
+                ShowGroupMenu(groupNode.Tag as string, _groups.PointToScreen(e.Location));
             }
             else if (e.Button == MouseButtons.Left && e.Node is { Tag: not Profile } group &&
                 group == _groups.SelectedNode && !_groups.IsExpanderHit(group, e.X))

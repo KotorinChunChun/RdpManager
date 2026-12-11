@@ -72,9 +72,11 @@ internal sealed partial class MainForm
 
     private void RecordHistory(Guid id, string action, string detail)
     {
+        DateTimeOffset now = DateTimeOffset.Now;
+        AppendSessionNetworkLog(id, now, action, detail);
         try
         {
-            _history.Add(new(id, DateTimeOffset.UtcNow, action, detail[..Math.Min(640, detail.Length)]));
+            _history.Add(new(id, now.ToUniversalTime(), action, detail[..Math.Min(640, detail.Length)]));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -310,7 +312,9 @@ internal sealed partial class MainForm
             () => _global, SetClipboardTarget, current => _clipboardTarget == current,
             (action, detail) => RecordHistory(profile.Id, action, detail), ChooseDetachedClose,
             (session, point) => SeparateSession(session, point), SaveClipboardOverride, SavePinColor,
-            _lastRecordings, this, SwitchToStandardFullScreenAsync, _captureHistory, SaveRemoteKeyFavorites) { PrefersTab = true, Registration = registration };
+            _lastRecordings, this, SwitchToStandardFullScreenAsync, _captureHistory, SaveRemoteKeyFavorites,
+            (previous, applied, monitors, automatic) => RememberAppliedConnection(registration, previous, applied, monitors, automatic))
+            { PrefersTab = true, Registration = registration };
         if (options is null && effective.AutomaticResolution)
             window.SetAutomaticResolution(true);
         WatchConnectionMenu(window.DockGrip, window, menu =>
@@ -394,6 +398,48 @@ internal sealed partial class MainForm
         return _profiles.Find(profile => profile.Id == id) is Profile current && SaveProfile(current with { Options = options });
     }
 
+    private bool RememberAppliedConnection(Profile registration, SessionOptions before, SessionOptions applied,
+        MonitorSelection? selection, bool? automatic)
+    {
+        Profile? current = _profiles.Find(profile => profile.Id == registration.Id);
+        if (current is null || !current.RememberLastConnection || !SameRegistration(registration, current))
+            return true;
+
+        var options = current.Options;
+        var inherited = current.InheritFromGroup;
+        bool sizeChanged = automatic == false || before.Width != applied.Width || before.Height != applied.Height ||
+            before.LockAspectRatio != applied.LockAspectRatio;
+        if (sizeChanged)
+            options = options with { Width = applied.Width, Height = applied.Height, LockAspectRatio = applied.LockAspectRatio };
+        if (sizeChanged || automatic.HasValue)
+            inherited &= ~InheritedSettings.Resolution;
+        if (before.Microphone != applied.Microphone)
+        {
+            options = options with { Microphone = applied.Microphone };
+            inherited &= ~InheritedSettings.Microphone;
+        }
+        if (before.Speaker != applied.Speaker || before.RemoteSpeaker != applied.RemoteSpeaker)
+        {
+            options = options with { Speaker = applied.Speaker, RemoteSpeaker = applied.RemoteSpeaker };
+            inherited &= ~InheritedSettings.Speaker;
+        }
+        if (before.ShrinkToFit != applied.ShrinkToFit || before.EnlargeToFit != applied.EnlargeToFit)
+        {
+            options = options with { ShrinkToFit = applied.ShrinkToFit, EnlargeToFit = applied.EnlargeToFit };
+            inherited &= ~InheritedSettings.Scaling;
+        }
+        var monitors = selection ?? current.Monitors;
+        if (sizeChanged && selection is null && monitors is { Mode: MonitorMode.Single, Layout: { } layout })
+        {
+            var screen = layout.Screens[0] with { Resolution = new(options.Width, options.Height), LockAspectRatio = options.LockAspectRatio };
+            monitors = monitors with { Layout = layout with { Screens = [screen] } };
+        }
+        var updated = current with { Options = options, Monitors = monitors,
+            InheritFromGroup = inherited, AutomaticResolution = automatic ?? current.AutomaticResolution };
+        return (updated with { Monitors = current.Monitors }) == current && monitors.Matches(current.Monitors) ||
+            SaveProfile(updated, reportSuccess: false);
+    }
+
     private bool SaveClipboardOverride(Guid id, bool automatic) =>
         _profiles.Find(profile => profile.Id == id) is Profile current &&
         SaveProfile(current with { AutomaticClipboard = automatic });
@@ -415,8 +461,11 @@ internal sealed partial class MainForm
             string caption = window.TabCaption;
             if (page.Text != caption)
             {
-                page.Text = page.ToolTipText = caption;
+                page.Text = caption;
+                page.ToolTipText = window.HasConnectionFailure ? window.ConnectionFailureText : caption;
                 page.Parent?.Invalidate();
+                if (window.HasConnectionFailure)
+                    ShowFailure($"「{window.ProfileName}」{window.ConnectionFailureText}");
                 if (page.FindForm() is SessionGroupWindow group)
                     group.RefreshTitle();
             }

@@ -126,11 +126,14 @@ internal static partial class Program
         window.ClientSize = new Size(245, 500);
         var menu = (ContextMenuStrip)typeof(SessionToolRow).GetField("_menu", flags)!.GetValue(toolbar)!;
         var more = ButtonNamed(toolbar, "その他");
-        Require(!folded.Visible && more.Visible, "The resolution button did not overflow at the smallest width.");
+        Require(folded.Visible && more.Visible, "The dedicated resolution menu did not remain on the toolbar.");
         more.PerformClick();
-        menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "解像度").PerformClick();
-        Require(screenMenu.Visible && screenMenu.SourceControl == more && screenMenu.Items.Count == 4,
-            "The narrow toolbar did not preserve all resolutions at a visible anchor.");
+        Require(menu.Items.OfType<ToolStripMenuItem>().All(item => item.Text != "解像度"),
+            "The resolution aid was duplicated in Other.");
+        menu.Close();
+        folded.PerformClick();
+        Require(screenMenu.Visible && screenMenu.SourceControl == folded && screenMenu.Items.Count == 4,
+            "The narrow toolbar did not preserve all resolutions at the original anchor.");
         var fourth = (ToolStripMenuItem)screenMenu.Items[3];
         var all = fourth.DropDownItems.OfType<ToolStripMenuItem>().Single(item => item.Text == ResolutionComboBox.ShowAllChoice);
         var option = all.DropDownItems.OfType<ToolStripMenuItem>().Single(item => item.Text!.StartsWith("1280 × 960", StringComparison.Ordinal));
