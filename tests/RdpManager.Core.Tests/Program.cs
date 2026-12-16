@@ -591,6 +591,69 @@ try
             True(Directory.GetDirectories(testDirectory.FullName, "update-*").Length == 1,
                 "A rejected setup was left on disk.");
         }),
+        ("Profile, recording, screenshot and clipboard boundaries reject control chars, UNC paths and untrusted AutoRecording", () =>
+        {
+            var valid = Entry("検証端末", 1);
+            Throws<InvalidDataException>(() => (valid with { UserName = "user\nadmin" }).Validate());
+            Throws<InvalidDataException>(() => (valid with { UserName = "user\0admin" }).Validate());
+            Throws<InvalidDataException>(() => (valid with { Name = "端末\r名" }).Validate());
+            Throws<InvalidDataException>(() => (valid with { Group = "開発\0班" }).Validate());
+            Throws<InvalidDataException>(() => (valid with { Tags = "tag\n2" }).Validate());
+            Throws<InvalidDataException>(() => (valid with
+            {
+                Options = SessionOptions.Default with { Speaker = new AudioChoice("dev\0id", "Speaker") }
+            }).Validate());
+
+            string localRec = Path.Combine(testDirectory.FullName, "rec");
+            Throws<InvalidDataException>(() => new RecordingPreference(@"\\attacker.invalid\share\rec", RecordingFormat.Mp4, 30, true).Validate());
+            Throws<InvalidDataException>(() => new RecordingPreference(@"\\?\C:\rec", RecordingFormat.Mp4, 30, true).Validate());
+            Throws<InvalidDataException>(() => new RecordingPreference(localRec, RecordingFormat.Mp4, 30, true, Title: "bad\ntitle").Validate());
+            Throws<InvalidDataException>(() => new RecordingPreference(localRec, RecordingFormat.Mp4, 30, true, Microphone: "mic\0name").Validate());
+
+            var screenshots = new ScreenshotPreferences(Path.Combine(testDirectory.FullName, "sec-screenshots.json"));
+            Throws<InvalidDataException>(() => screenshots.Save(@"\\attacker.invalid\share\shots"));
+
+            var withAutoRec = valid with { AutoRecording = new RecordingPreference(localRec, RecordingFormat.Apng, 5, false) };
+            string formatted = ProfileClipboard.Format([withAutoRec]);
+            True(!formatted.Contains("autoRecording", StringComparison.OrdinalIgnoreCase), "Clipboard export leaked local AutoRecording.");
+            Equal<RecordingPreference?>(null, ProfileClipboard.Parse(formatted).Single().AutoRecording);
+
+            var webJson = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+            string injected = "RdpManager Profiles v1\n" + System.Text.Json.JsonSerializer.Serialize(new[] { withAutoRec }, webJson);
+            Equal<RecordingPreference?>(null, ProfileClipboard.Parse(injected).Single().AutoRecording);
+        }),
+        ("Capture and recording history stores reject UNC paths and non-capture extensions", () =>
+        {
+            string dir = Path.Combine(testDirectory.FullName, "history-sec");
+            Directory.CreateDirectory(dir);
+            string validPng = Path.Combine(dir, "shot.png");
+            string validMp4 = Path.Combine(dir, "clip.mp4");
+            string badExe = Path.Combine(dir, "evil.exe");
+            File.WriteAllBytes(validPng, [1, 2, 3]);
+            File.WriteAllBytes(validMp4, [1, 2, 3]);
+            File.WriteAllBytes(badExe, [1, 2, 3]);
+
+            Guid id = Guid.NewGuid();
+            var captures = new CaptureHistoryStore(dir);
+            captures.Add(id, [
+                new(validPng, DateTimeOffset.UtcNow, "ok-png", "画面 1", false, null),
+                new(validMp4, DateTimeOffset.UtcNow, "ok-mp4", "画面 1", true, null),
+                new(badExe, DateTimeOffset.UtcNow, "bad-exe", "画面 1", false, null),
+                new(@"\\attacker.invalid\share\shot.png", DateTimeOffset.UtcNow, "bad-unc", "画面 1", false, null),
+                new(validPng, DateTimeOffset.UtcNow, "mismatch-rec", "画面 1", true, null)
+            ]);
+            var loaded = captures.Load(id);
+            Equal(2, loaded.Length);
+            True(loaded.All(e => e.Path == validPng || e.Path == validMp4), "Disallowed capture history path survived reload.");
+
+            var lastRec = new LastRecordingStore(Path.Combine(dir, "last"));
+            lastRec.Save(id, 1, [badExe]);
+            Equal(0, lastRec.ExistingFiles(id).Length);
+            lastRec.Save(id, 2, [@"\\attacker.invalid\share\clip.mp4"]);
+            Equal(0, lastRec.ExistingFiles(id).Length);
+            lastRec.Save(id, 3, [validMp4]);
+            Equal(validMp4, lastRec.ExistingFiles(id).Single());
+        }),
     ];
 
     int passed = 0;

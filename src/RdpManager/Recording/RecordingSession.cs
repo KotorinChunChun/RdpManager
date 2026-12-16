@@ -54,20 +54,24 @@ internal sealed class RecordingSession
         _lastVisibleArea = initialArea;
         _screens = screens;
         var started = new DateTime(_started, DateTimeKind.Utc).ToLocalTime();
+        CapturePathSafety.EnsureNoReparsePoint(options.Directory);
         if (profile is null)
         {
             string id = Guid.NewGuid().ToString("N");
             Directory = Path.Combine(options.Directory, $"RDP-{started:yyyyMMdd-HHmmss-fff}-{id[..12]}");
             System.IO.Directory.CreateDirectory(Directory);
+            CapturePathSafety.EnsureNoReparsePoint(Directory);
         }
         else
         {
             string name = SafeName(profile.Name);
             string id = profile.Id.ToString("N");
             System.IO.Directory.CreateDirectory(options.Directory);
+            CapturePathSafety.EnsureNoReparsePoint(options.Directory);
             Directory = System.IO.Directory.EnumerateDirectories(options.Directory, $"*_{id}").FirstOrDefault()
                 ?? Path.Combine(options.Directory, $"{name}_{id}");
             System.IO.Directory.CreateDirectory(Directory);
+            CapturePathSafety.EnsureNoReparsePoint(Directory);
             (_filePrefix, _reservation) = ReservePrefix(Directory, $"{started:yyyyMMdd_HHmmss}_{name}");
         }
     }

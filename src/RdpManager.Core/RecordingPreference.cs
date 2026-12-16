@@ -12,10 +12,12 @@ public sealed record RecordingPreference(string Directory, RecordingFormat Forma
         .Where(index => screenMask == 0 || (screenMask & (1 << index)) != 0).ToArray();
     public void Validate()
     {
-        if (string.IsNullOrWhiteSpace(Directory) || !Path.IsPathFullyQualified(Directory))
-            throw new InvalidDataException("録画の保存先を絶対パスで指定してください。");
-        if (Title?.Length > TitleMaxLength)
-            throw new InvalidDataException($"録画タイトルは{TitleMaxLength}文字以内で入力してください。");
+        if (!CapturePathSafety.IsLocalDrivePath(Directory))
+            throw new InvalidDataException("録画の保存先にはローカルドライブ上の絶対パスを指定してください。");
+        if (Title is not null && (Title.Length > TitleMaxLength || Title.Any(char.IsControl)))
+            throw new InvalidDataException($"録画タイトルは制御文字を含まない{TitleMaxLength}文字以内で入力してください。");
+        if (Microphone is not null && (string.IsNullOrWhiteSpace(Microphone) || Microphone.Length > 512 || Microphone.Any(char.IsControl)))
+            throw new InvalidDataException("録画する録音機器の指定を確認してください。");
         if (ScreenIds is { } ids && (ids.Length == 0 || ids.Length > VirtualMonitorLimits.MaximumCount ||
             ids.Any(id => id == Guid.Empty) || ids.Distinct().Count() != ids.Length))
             throw new InvalidDataException("録画する画面の指定が正しくありません。");

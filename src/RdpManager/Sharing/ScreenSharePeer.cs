@@ -2,6 +2,7 @@ using System.Drawing.Imaging;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using RdpManager.Windows;
 
 namespace RdpManager.Sharing;
 
@@ -38,8 +39,8 @@ internal sealed class ScreenSharePeer : IDisposable
 
     internal async Task PairAsync(string sdp)
     {
-        string browserData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "RdpManager.WebRtc");
+        string browserData = LocalDirectorySecurity.EnsureUserDirectory(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RdpManager.WebRtc"));
         var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: browserData);
         if (_disposed)
             return;

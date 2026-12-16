@@ -9,7 +9,7 @@ public static class ProfileClipboard
 
     public static string Format(IEnumerable<Profile> profiles)
     {
-        var data = profiles.Select(profile => profile with { LastConnectedAt = null }).ToArray();
+        var data = profiles.Select(profile => profile with { LastConnectedAt = null, AutoRecording = null }).ToArray();
         string text = Header + "\n" + JsonSerializer.Serialize(data, ProfileStore.JsonOptions);
         if (text.Length > MaximumLength)
             throw new InvalidDataException("一度にコピーできるサイズを超えています。");
@@ -26,7 +26,7 @@ public static class ProfileClipboard
             var profiles = JsonSerializer.Deserialize<Profile?[]>(text[(separator + 1)..], ProfileStore.JsonOptions);
             if (profiles is not { Length: > 0 })
                 throw new InvalidDataException("貼り付ける接続先がありません。");
-            return ProfileStore.Validate(profiles);
+            return ProfileStore.Validate(profiles).Select(profile => profile with { AutoRecording = null }).ToArray();
         }
         catch (JsonException ex)
         {

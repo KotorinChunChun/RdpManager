@@ -15,11 +15,30 @@ internal static class ExplorerSelection
             OpenPath(folder);
     }
 
-    internal static void OpenPath(string path) => Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
+    internal static void OpenPath(string path)
+    {
+        CapturePathSafety.EnsureNoReparsePoint(path);
+        if (File.Exists(path))
+        {
+            if (!CapturePathSafety.IsAllowedCaptureFile(path))
+                throw new InvalidDataException("撮影ファイル以外の形式は開けません。");
+        }
+        else if (!Directory.Exists(path))
+        {
+            throw new FileNotFoundException("開く対象が見つかりません。", path);
+        }
+        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
+    }
 
     internal static void Open(string[] files)
     {
         if (files.Length == 0) return;
+        foreach (string file in files)
+        {
+            if (!CapturePathSafety.IsAllowedCaptureFile(file))
+                throw new InvalidDataException("録画ファイル以外の形式は選択できません。");
+            CapturePathSafety.EnsureNoReparsePoint(file);
+        }
         nint folder = 0;
         var ids = new nint[files.Length];
         var children = new nint[files.Length];
