@@ -59,8 +59,16 @@ internal sealed class CaptureHistoryDialog : EditorForm
         };
         _entries.ItemDrag += (_, eventArgs) =>
         {
-            if ((eventArgs.Item as ListViewItem)?.Tag is CaptureHistoryEntry entry && File.Exists(entry.Path))
-                _entries.DoDragDrop(new DataObject(DataFormats.FileDrop, new[] { entry.Path }), DragDropEffects.Copy);
+            if ((eventArgs.Item as ListViewItem)?.Tag is CaptureHistoryEntry entry &&
+                CapturePathSafety.IsAllowedCaptureFile(entry.Path, entry.IsRecording) && File.Exists(entry.Path))
+            {
+                try
+                {
+                    CapturePathSafety.EnsureNoReparsePoint(entry.Path);
+                    _entries.DoDragDrop(new DataObject(DataFormats.FileDrop, new[] { entry.Path }), DragDropEffects.Copy);
+                }
+                catch (IOException) { }
+            }
         };
         UseResizableContent(_entries, new Size(950, 550), new Size(640, 380));
     }
@@ -69,8 +77,11 @@ internal sealed class CaptureHistoryDialog : EditorForm
     {
         if (_entries.SelectedItems.Count == 0 || _entries.SelectedItems[0].Tag is not CaptureHistoryEntry entry)
             throw new IOException("開くファイルを選んでください。");
+        if (!CapturePathSafety.IsAllowedCaptureFile(entry.Path, entry.IsRecording))
+            throw new InvalidDataException("撮影ファイル以外の形式は開けません。");
         if (!File.Exists(entry.Path))
             throw new FileNotFoundException("撮影ファイルが移動または削除されています。", entry.Path);
+        CapturePathSafety.EnsureNoReparsePoint(entry.Path);
         try { Windows.ExplorerSelection.OpenPath(entry.Path); }
         catch (Win32Exception ex) { throw new IOException($"撮影ファイルを開けません。{ex.Message}", ex); }
     }

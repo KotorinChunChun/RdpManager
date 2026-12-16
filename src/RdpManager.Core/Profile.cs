@@ -9,7 +9,8 @@ public sealed record AudioChoice(string Id, string Name)
     public static AudioChoice Disabled { get; } = new("none", "使わない");
     public static AudioChoice RemotePlayback { get; } = new("remote", "リモート コンピューターで再生する");
 
-    internal bool IsValid => !string.IsNullOrWhiteSpace(Id) && !string.IsNullOrWhiteSpace(Name);
+    internal bool IsValid => !string.IsNullOrWhiteSpace(Id) && !string.IsNullOrWhiteSpace(Name) &&
+        Id.Length <= 1024 && Name.Length <= 1024 && !Id.Any(char.IsControl) && !Name.Any(char.IsControl);
 }
 
 public sealed record SessionOptions(int Width, int Height, AudioChoice Microphone, AudioChoice Speaker)
@@ -93,6 +94,9 @@ public sealed record Profile
 
         if (Id == Guid.Empty || UserName is null || Group is null || Tags is null)
             throw new InvalidDataException("接続先データに未設定の項目があります。");
+        if (Name.Length > 512 || UserName.Length > 512 || Group.Length > 512 || Tags.Length > 2048 ||
+            Name.Any(char.IsControl) || UserName.Any(char.IsControl) || Group.Any(char.IsControl) || Tags.Any(char.IsControl))
+            throw new InvalidDataException("接続先データの文字数または制御文字を確認してください。");
         if (Clipboard is { } clipboard && !Enum.IsDefined(clipboard))
             throw new InvalidDataException("クリップボードの同期方法を確認してください。");
         if ((InheritFromGroup & ~InheritedSettings.All) != InheritedSettings.None)

@@ -18,8 +18,7 @@ internal sealed class OfficialRdpLaunch : IDisposable
         string configuration = MakeConfiguration(target, current);
         if (!File.Exists(_executable))
             throw new FileNotFoundException("Windows標準のリモートデスクトップ接続が見つかりません。");
-        string directory = Path.Combine(dataDirectory, "official-rdp");
-        Directory.CreateDirectory(directory);
+        string directory = LocalDirectorySecurity.EnsureUserDirectory(Path.Combine(dataDirectory, "official-rdp"));
         _file = Path.Combine(directory, $"{Guid.NewGuid():N}.rdp");
         try
         {

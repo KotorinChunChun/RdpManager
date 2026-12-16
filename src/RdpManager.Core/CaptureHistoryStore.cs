@@ -29,13 +29,18 @@ public sealed class CaptureHistoryStore(string directory)
 
     private string FileFor(Guid id) => Path.Combine(directory, $"{id:N}.json");
 
+    private const long MaximumHistoryBytes = 32L * 1024 * 1024;
+
     private CaptureHistoryEntry[] Read(Guid profile)
     {
         try
         {
             using var input = File.OpenRead(FileFor(profile));
+            if (input.Length > MaximumHistoryBytes)
+                throw new IOException("撮影履歴のサイズ上限を超えています。");
             return JsonSerializer.Deserialize<CaptureHistoryEntry[]>(input, ProfileStore.JsonOptions)?
-                .Where(entry => entry?.Path is string path && Path.IsPathFullyQualified(path)).ToArray() ?? [];
+                .Where(entry => entry is not null && CapturePathSafety.IsAllowedCaptureFile(entry.Path, entry.IsRecording))
+                .ToArray() ?? [];
         }
         catch (FileNotFoundException) { return []; }
         catch (DirectoryNotFoundException) { return []; }

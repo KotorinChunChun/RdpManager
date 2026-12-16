@@ -31,7 +31,7 @@ internal static class ScreenshotDragFiles
 
     internal static string Create(Bitmap image)
     {
-        Directory.CreateDirectory(Root);
+        LocalDirectorySecurity.EnsureUserDirectory(Root);
         string file = Path.Combine(Root, $"rdp-capture-{Guid.NewGuid():N}.png");
         try
         {
@@ -65,6 +65,7 @@ internal static class ScreenshotDragFiles
         try
         {
             if (!Directory.Exists(Root)) return;
+            RdpManager.Core.CapturePathSafety.EnsureNoReparsePoint(Root);
             foreach (string file in Directory.EnumerateFiles(Root, "rdp-capture-*.png"))
             {
                 string name = Path.GetFileNameWithoutExtension(file);
@@ -179,7 +180,7 @@ internal sealed class CaptureToast : Form
                 throw new FileNotFoundException("保存先が見つかりません。", path);
             ExplorerSelection.OpenPath(path);
         }
-        catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception ex) when (ex is Win32Exception or IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
         {
             status.Text = $"保存先を開けません。{ex.Message}";
         }

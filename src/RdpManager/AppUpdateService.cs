@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using Microsoft.Win32;
 using RdpManager.Core;
+using RdpManager.Windows;
 
 namespace RdpManager;
 
@@ -63,6 +64,7 @@ internal sealed class AppUpdateService : IDisposable
         var directory = Directory.CreateTempSubdirectory(TempPrefix);
         try
         {
+            LocalDirectorySecurity.EnsureUserDirectory(directory.FullName);
             string path = await _client.DownloadAsync(update, directory.FullName, progress, cancel);
             var info = FileVersionInfo.GetVersionInfo(path);
             var fileVersion = new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);

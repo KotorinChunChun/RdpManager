@@ -22,6 +22,18 @@ internal sealed class SessionPanes : SplitContainer
         RightTabs.Enter += (_, _) => ActiveTabs = RightTabs;
     }
 
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        try
+        {
+            base.OnLayout(e);
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            Invalidate();
+        }
+    }
+
     internal void RefreshPanes()
     {
         bool hideHeader = HideSingleTabHeader && Count == 1;

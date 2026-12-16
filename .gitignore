@@ -67,3 +67,5 @@ before-restore-*/
 *.sqlite3-shm
 /backups/
 /screenshots/
+/capture-history/
+/last-recordings/
