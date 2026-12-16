@@ -34,12 +34,11 @@ public sealed class ScreenshotPreferences(string path)
         string value = folder.Trim();
         if (value.Length == 0)
             return "";
-        if (!CapturePathSafety.IsLocalDrivePath(value))
-            throw new InvalidDataException("スクリーンショットの保存先にはローカルフォルダーのフルパスを入力してください。");
+        if (!CapturePathSafety.IsSaveLocation(value))
+            throw new InvalidDataException("スクリーンショットの保存先にはフォルダーのフルパスを入力してください。");
         string fullPath = Path.GetFullPath(value);
         if (File.Exists(fullPath))
             throw new InvalidDataException("スクリーンショットの保存先にはフォルダーを指定してください。");
-        CapturePathSafety.EnsureNoReparsePoint(fullPath);
         return fullPath;
     }
 }

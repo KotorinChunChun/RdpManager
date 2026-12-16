@@ -6,6 +6,26 @@ public static class CapturePathSafety
     private static readonly string[] ScreenshotExtensions = [".png"];
     private static readonly string[] AllCaptureExtensions = [".png", ".mp4", ".gif", ".apng"];
 
+    // Folders and files chosen by the user (recordings, screenshots and their history) may be on a network share or in a
+    // cloud-synced folder such as OneDrive. Only Win32 device paths and control characters are refused for them.
+    public static bool IsSaveLocation(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.Any(char.IsControl) || !Path.IsPathFullyQualified(path) ||
+            path.Replace('/', '\\').StartsWith(@"\\?\", StringComparison.Ordinal) ||
+            path.Replace('/', '\\').StartsWith(@"\\.\", StringComparison.Ordinal))
+            return false;
+        try
+        {
+            _ = Path.GetFullPath(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    // Directories the app creates for itself must be on a local drive and must not be links (see EnsureNoReparsePoint).
     public static bool IsLocalDrivePath(string? path)
     {
         if (string.IsNullOrWhiteSpace(path) || path.Any(char.IsControl) || !Path.IsPathFullyQualified(path))
@@ -29,7 +49,7 @@ public static class CapturePathSafety
 
     public static bool IsAllowedCaptureFile(string? path, bool? isRecording = null)
     {
-        if (!IsLocalDrivePath(path))
+        if (!IsSaveLocation(path))
             return false;
         string extension = Path.GetExtension(path!);
         string[] allowed = isRecording switch

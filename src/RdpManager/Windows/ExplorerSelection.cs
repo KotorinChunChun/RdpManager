@@ -17,7 +17,8 @@ internal static class ExplorerSelection
 
     internal static void OpenPath(string path)
     {
-        CapturePathSafety.EnsureNoReparsePoint(path);
+        if (!CapturePathSafety.IsSaveLocation(path))
+            throw new InvalidDataException("開く対象のパスを確認してください。");
         if (File.Exists(path))
         {
             if (!CapturePathSafety.IsAllowedCaptureFile(path))
@@ -37,7 +38,6 @@ internal static class ExplorerSelection
         {
             if (!CapturePathSafety.IsAllowedCaptureFile(file))
                 throw new InvalidDataException("録画ファイル以外の形式は選択できません。");
-            CapturePathSafety.EnsureNoReparsePoint(file);
         }
         nint folder = 0;
         var ids = new nint[files.Length];

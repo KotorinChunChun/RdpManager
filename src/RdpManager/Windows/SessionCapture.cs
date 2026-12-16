@@ -37,9 +37,7 @@ internal static class SessionCapture
 
     internal static string SavePng(Bitmap image, string connectionName, string directory)
     {
-        RdpManager.Core.CapturePathSafety.EnsureNoReparsePoint(directory);
         Directory.CreateDirectory(directory);
-        RdpManager.Core.CapturePathSafety.EnsureNoReparsePoint(directory);
 
         var invalid = Path.GetInvalidFileNameChars();
         var name = new string(connectionName.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray()).Trim(' ', '.');

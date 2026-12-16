@@ -40,12 +40,12 @@ internal static partial class Program
         }
         ExpectRejected(() => LocalDirectorySecurity.EnsureUserDirectory(@"\\attacker.invalid\share\data"));
 
-        // 2. ExplorerSelection rejects executable files, UNC paths, and directory junctions.
+        // 2. ExplorerSelection rejects executable files and device paths. User-chosen folders may be shares or links.
         string badExe = Path.Combine(directory, "payload.exe");
         File.WriteAllText(badExe, "not-an-exe");
         ExpectRejected(() => ExplorerSelection.OpenPath(badExe));
         ExpectRejected(() => ExplorerSelection.Open([badExe]));
-        ExpectRejected(() => ExplorerSelection.OpenPath(@"\\attacker.invalid\share\shot.png"));
+        ExpectRejected(() => ExplorerSelection.OpenPath(@"\\?\" + badExe));
 
         string realDir = Path.Combine(directory, "real-captures");
         Directory.CreateDirectory(realDir);
@@ -70,7 +70,8 @@ internal static partial class Program
             {
                 ExpectRejected(() => CapturePathSafety.EnsureNoReparsePoint(junctionDir));
                 ExpectRejected(() => CapturePathSafety.EnsureNoReparsePoint(Path.Combine(junctionDir, "shot.png")));
-                ExpectRejected(() => ExplorerSelection.OpenPath(Path.Combine(junctionDir, "shot.png")));
+                Require(CapturePathSafety.IsAllowedCaptureFile(Path.Combine(junctionDir, "shot.png"), false),
+                    "A capture inside a linked folder chosen by the user was refused.");
                 ExpectRejected(() => LocalDirectorySecurity.EnsureUserDirectory(junctionDir));
             }
             finally

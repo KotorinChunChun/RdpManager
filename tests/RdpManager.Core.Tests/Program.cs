@@ -591,7 +591,7 @@ try
             True(Directory.GetDirectories(testDirectory.FullName, "update-*").Length == 1,
                 "A rejected setup was left on disk.");
         }),
-        ("Profile, recording, screenshot and clipboard boundaries reject control chars, UNC paths and untrusted AutoRecording", () =>
+        ("Profile, recording, screenshot and clipboard boundaries reject control chars, device paths and untrusted AutoRecording", () =>
         {
             var valid = Entry("検証端末", 1);
             Throws<InvalidDataException>(() => (valid with { UserName = "user\nadmin" }).Validate());
@@ -605,13 +605,15 @@ try
             }).Validate());
 
             string localRec = Path.Combine(testDirectory.FullName, "rec");
-            Throws<InvalidDataException>(() => new RecordingPreference(@"\\attacker.invalid\share\rec", RecordingFormat.Mp4, 30, true).Validate());
+            // Network shares remain valid save folders; only Win32 device paths are refused.
+            new RecordingPreference(@"\\nas.invalid\share\rec", RecordingFormat.Mp4, 30, true).Validate();
             Throws<InvalidDataException>(() => new RecordingPreference(@"\\?\C:\rec", RecordingFormat.Mp4, 30, true).Validate());
             Throws<InvalidDataException>(() => new RecordingPreference(localRec, RecordingFormat.Mp4, 30, true, Title: "bad\ntitle").Validate());
             Throws<InvalidDataException>(() => new RecordingPreference(localRec, RecordingFormat.Mp4, 30, true, Microphone: "mic\0name").Validate());
 
             var screenshots = new ScreenshotPreferences(Path.Combine(testDirectory.FullName, "sec-screenshots.json"));
-            Throws<InvalidDataException>(() => screenshots.Save(@"\\attacker.invalid\share\shots"));
+            Throws<InvalidDataException>(() => screenshots.Save(@"\\?\C:\shots"));
+            Throws<InvalidDataException>(() => screenshots.Save(@"\\.\C:\shots"));
 
             var withAutoRec = valid with { AutoRecording = new RecordingPreference(localRec, RecordingFormat.Apng, 5, false) };
             string formatted = ProfileClipboard.Format([withAutoRec]);
@@ -622,7 +624,7 @@ try
             string injected = "RdpManager Profiles v1\n" + System.Text.Json.JsonSerializer.Serialize(new[] { withAutoRec }, webJson);
             Equal<RecordingPreference?>(null, ProfileClipboard.Parse(injected).Single().AutoRecording);
         }),
-        ("Capture and recording history stores reject UNC paths and non-capture extensions", () =>
+        ("Capture and recording history stores reject device paths and non-capture extensions", () =>
         {
             string dir = Path.Combine(testDirectory.FullName, "history-sec");
             Directory.CreateDirectory(dir);
@@ -639,7 +641,7 @@ try
                 new(validPng, DateTimeOffset.UtcNow, "ok-png", "画面 1", false, null),
                 new(validMp4, DateTimeOffset.UtcNow, "ok-mp4", "画面 1", true, null),
                 new(badExe, DateTimeOffset.UtcNow, "bad-exe", "画面 1", false, null),
-                new(@"\\attacker.invalid\share\shot.png", DateTimeOffset.UtcNow, "bad-unc", "画面 1", false, null),
+                new(@"\\?\" + validPng, DateTimeOffset.UtcNow, "bad-device", "画面 1", false, null),
                 new(validPng, DateTimeOffset.UtcNow, "mismatch-rec", "画面 1", true, null)
             ]);
             var loaded = captures.Load(id);
@@ -649,7 +651,8 @@ try
             var lastRec = new LastRecordingStore(Path.Combine(dir, "last"));
             lastRec.Save(id, 1, [badExe]);
             Equal(0, lastRec.ExistingFiles(id).Length);
-            lastRec.Save(id, 2, [@"\\attacker.invalid\share\clip.mp4"]);
+            True(CapturePathSafety.IsAllowedCaptureFile(@"\\nas.invalid\share\shot.png", false), "A network share capture was refused.");
+            lastRec.Save(id, 2, [@"\\?\" + validMp4]);
             Equal(0, lastRec.ExistingFiles(id).Length);
             lastRec.Save(id, 3, [validMp4]);
             Equal(validMp4, lastRec.ExistingFiles(id).Single());
