@@ -1,5 +1,7 @@
 using KotorinToys.Integration;
 using RdpManager.Core;
+using RdpManager.RemoteDesktop;
+using RdpManager.Windows;
 
 namespace RdpManager;
 
@@ -47,8 +49,10 @@ internal static class Program
 
         try
         {
-            string dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), dataName);
+            string dataDirectory = LocalDirectorySecurity.EnsureUserDirectory(
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), dataName));
             ScreenshotDragFiles.CleanStale();
+            DualMonitorClipboard.CleanStale();
             AppUpdateService.CleanStale();
             var store = new ProfileStore(Path.Combine(dataDirectory, "profiles.json"));
             var resolutions = new ResolutionPresetStore(Path.Combine(dataDirectory, "resolution-presets.json"));

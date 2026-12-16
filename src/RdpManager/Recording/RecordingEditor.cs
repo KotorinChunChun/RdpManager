@@ -141,8 +141,8 @@ internal sealed class RecordingEditor : EditorForm
     protected override void ReadValues()
     {
         if (_autoEnabled is { Checked: false }) return;
-        if (string.IsNullOrWhiteSpace(_directory.Text) || !Path.IsPathFullyQualified(_directory.Text))
-            throw new InvalidDataException("録画の保存先を絶対パスで指定してください。");
+        if (!CapturePathSafety.IsLocalDrivePath(_directory.Text))
+            throw new InvalidDataException("録画の保存先にはローカルドライブ上の絶対パスを指定してください。");
         var format = (RecordingFormat)_format.SelectedIndex;
         if (_autoEnabled is null && IsMp4 && _ffmpeg is null)
             throw new InvalidDataException(_encoderIssue ?? "FFmpegを利用できません。");
@@ -155,7 +155,12 @@ internal sealed class RecordingEditor : EditorForm
         int mask = CombineScreens || _screens is null || _screens.CheckedItems.Count == _screens.Items.Count ? 0 :
             _screens.CheckedIndices.Cast<int>().Aggregate(0, (value, index) => value | (1 << index));
         string directory = Path.GetFullPath(_directory.Text);
-        if (_autoEnabled is null) Directory.CreateDirectory(directory);
+        CapturePathSafety.EnsureNoReparsePoint(directory);
+        if (_autoEnabled is null)
+        {
+            Directory.CreateDirectory(directory);
+            CapturePathSafety.EnsureNoReparsePoint(directory);
+        }
         Result = new RecordingOptions(directory, format, IsMp4 ? 30 : (int)_fps.SelectedItem!, _pointer.Checked,
             IsMp4 && _recordMicrophone.Checked ? (string?)_microphone.SelectedItem : null, IsMp4 && _remote.Checked, _ffmpeg, mask,
             CombineScreens, string.IsNullOrWhiteSpace(_title.Text) ? null : _title.Text.Trim(),

@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using RdpManager.Core;
+using RdpManager.Windows;
 
 namespace RdpManager.RemoteDesktop;
 
@@ -28,10 +29,13 @@ internal sealed class DualMonitorClipboard : IDisposable
 
     private sealed record Notice(string Kind, uint Id, uint Offer, string[] Paths);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    internal static string DefaultRoot { get; } = Path.Combine(Path.GetTempPath(), "RdpManager.Clipboard");
+    internal static TimeSpan StaleRetention { get; } = TimeSpan.FromMinutes(30);
     private readonly IClipboardDataSource _local;
     private readonly Func<byte[], bool> _send;
+    private readonly bool _ownsDirectory;
     private uint _sequence, _offer, _seenOffer, _nextId, _pendingId;
-    private bool _selected, _disposed;
+    private bool _selected, _disposed, _hasRetainedFileDrop;
     private TaskCompletionSource<Notice>? _reply;
     internal string DirectoryPath { get; }
     internal ClipboardMode Mode { get; private set; }
@@ -45,8 +49,19 @@ internal sealed class DualMonitorClipboard : IDisposable
         Mode = mode;
         _send = send;
         _local = local ?? new WindowsClipboard();
-        DirectoryPath = directory ?? Path.Combine(Path.GetTempPath(), "RdpManager.Clipboard", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(DirectoryPath);
+        if (directory is null)
+        {
+            _ownsDirectory = true;
+            LocalDirectorySecurity.EnsureUserDirectory(DefaultRoot);
+            DirectoryPath = LocalDirectorySecurity.EnsureUserDirectory(Path.Combine(DefaultRoot, Guid.NewGuid().ToString("N")));
+        }
+        else
+        {
+            DirectoryPath = Path.GetFullPath(directory);
+            CapturePathSafety.EnsureNoReparsePoint(DirectoryPath);
+            Directory.CreateDirectory(DirectoryPath);
+            CapturePathSafety.EnsureNoReparsePoint(DirectoryPath);
+        }
         _sequence = _local.Sequence;
     }
 
@@ -206,7 +221,8 @@ internal sealed class DualMonitorClipboard : IDisposable
 
     private void Apply(Notice result, bool textOnly)
     {
-        string root = Path.Join(Path.GetFullPath(DirectoryPath), $"received-{result.Id}") + Path.DirectorySeparatorChar;
+        string receivedDirectory = Path.Join(Path.GetFullPath(DirectoryPath), $"received-{result.Id}");
+        string root = receivedDirectory + Path.DirectorySeparatorChar;
         if (result.Paths.Length is 0 or > 32 || result.Paths.Any(path =>
             !Path.GetFullPath(path).StartsWith(root, StringComparison.OrdinalIgnoreCase) || !File.Exists(path)))
             throw new IOException("受信したクリップボードのファイルを確認できません。");
@@ -214,22 +230,31 @@ internal sealed class DualMonitorClipboard : IDisposable
         switch (result.Kind)
         {
             case "text":
-                data.SetText(File.ReadAllText(result.Paths.Single()), TextDataFormat.UnicodeText);
-                _local.Write(data);
-                break;
-            case "image" when !textOnly:
-                using (var file = new Bitmap(result.Paths.Single()))
-                using (var image = new Bitmap(file))
+                try
                 {
-                    data.SetImage(image);
+                    data.SetText(File.ReadAllText(result.Paths.Single()), TextDataFormat.UnicodeText);
                     _local.Write(data);
                 }
+                finally { TryDeleteDirectory(receivedDirectory); }
+                break;
+            case "image" when !textOnly:
+                try
+                {
+                    using (var file = new Bitmap(result.Paths.Single()))
+                    using (var image = new Bitmap(file))
+                    {
+                        data.SetImage(image);
+                        _local.Write(data);
+                    }
+                }
+                finally { TryDeleteDirectory(receivedDirectory); }
                 break;
             case "files" when !textOnly:
                 var paths = new StringCollection();
                 paths.AddRange(result.Paths);
                 data.SetFileDropList(paths);
                 _local.Write(data);
+                _hasRetainedFileDrop = true;
                 break;
         }
     }
@@ -237,10 +262,41 @@ internal sealed class DualMonitorClipboard : IDisposable
     private bool Send(string action, uint id, string kind = "", string[]? paths = null, bool textOnly = false) =>
         !_disposed && _send(JsonSerializer.SerializeToUtf8Bytes(new { action, id, kind, paths = paths ?? [], text_only = textOnly }));
 
+    internal static void CleanStale(TimeSpan? maxAge = null)
+    {
+        try
+        {
+            if (!Directory.Exists(DefaultRoot)) return;
+            CapturePathSafety.EnsureNoReparsePoint(DefaultRoot);
+            DateTime cutoff = DateTime.UtcNow - (maxAge ?? StaleRetention);
+            foreach (string entry in Directory.EnumerateDirectories(DefaultRoot))
+            {
+                string name = Path.GetFileName(entry);
+                if (!Guid.TryParseExact(name, "N", out _)) continue;
+                if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) continue;
+                if (Directory.GetLastWriteTimeUtc(entry) < cutoff)
+                    TryDeleteDirectory(entry);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
+                Directory.Delete(path, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
     public void Dispose()
     {
         Reset();
         _disposed = true;
         Ready = false;
+        if (_ownsDirectory && !_hasRetainedFileDrop)
+            TryDeleteDirectory(DirectoryPath);
     }
 }

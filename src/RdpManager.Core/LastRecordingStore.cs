@@ -42,13 +42,18 @@ public sealed class LastRecordingStore(string directory)
 
     private string FileFor(Guid id) => Path.Combine(directory, $"{id:N}.json");
 
+    private const long MaximumIndexBytes = 2L * 1024 * 1024;
+
     private Completed? Read(Guid profile)
     {
         try
         {
             using var input = File.OpenRead(FileFor(profile));
+            if (input.Length > MaximumIndexBytes)
+                return null;
             var entry = JsonSerializer.Deserialize<Completed>(input, ProfileStore.JsonOptions);
-            return entry?.Files is { Length: > 0 } files && files.All(file => file is not null && Path.IsPathFullyQualified(file))
+            return entry?.Files is { Length: > 0 } files &&
+                files.All(file => CapturePathSafety.IsAllowedCaptureFile(file, isRecording: true))
                 ? entry : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)

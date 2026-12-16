@@ -28,6 +28,20 @@ internal sealed partial class MainForm
     {
         internal event Action<int>? DragCompleted;
 
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            try
+            {
+                base.OnLayout(e);
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                // WinForms SplitContainer.RepaintSplitterRect paints directly to the window DC at the end of layout,
+                // which throws in GDI+ while Windows is on the lock screen or UAC secure desktop.
+                Invalidate();
+            }
+        }
+
         protected override void OnMouseUp(MouseEventArgs e)
         {
             int previousWidth = SplitterDistance;

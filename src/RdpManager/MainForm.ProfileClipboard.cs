@@ -72,7 +72,12 @@ internal sealed partial class MainForm
                         Profile match = matches[0];
                         if (original.Any(item => item.Id == match.Id))
                             overwritten.Add(match.Id);
-                        updated[updated.IndexOf(match)] = copied with { Id = match.Id, LastConnectedAt = match.LastConnectedAt };
+                        updated[updated.IndexOf(match)] = copied with
+                        {
+                            Id = match.Id,
+                            LastConnectedAt = match.LastConnectedAt,
+                            AutoRecording = match.AutoRecording
+                        };
                         first ??= match.Id;
                         continue;
                     }
