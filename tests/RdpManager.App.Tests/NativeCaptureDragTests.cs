@@ -142,7 +142,7 @@ internal static partial class Program
         string[] originals = names.Select(name => Path.Combine(source, name)).ToArray();
         File.WriteAllText(originals[0], "source-screen-1");
         File.WriteAllText(originals[1], "source-screen-2");
-        string marker = Path.Combine(destination, "drop-target.txt");
+        string marker = Path.Combine(destination, "drop-target.png");
         File.WriteAllText(marker, "");
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")!)!;
         var existing = new HashSet<int>();
