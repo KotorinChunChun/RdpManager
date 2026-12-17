@@ -80,9 +80,12 @@ if (!$cmake -and !(Get-Command cmake -ErrorAction SilentlyContinue)) {
         }
     }
 }
-$audioPatch = Join-Path $source 'ironrdp-audio.patch'
-VendorGit apply --check $audioPatch
-VendorGit apply $audioPatch
+$patches = @(
+    (Join-Path $source 'ironrdp-audio.patch')
+    (Join-Path $source 'ironrdp-connection-diagnostics.patch')
+)
+VendorGit apply --check @patches
+VendorGit apply @patches
 try {
     if ($devShell) {
         $previousEnvironment = @{}
@@ -113,7 +116,7 @@ try {
             [Environment]::SetEnvironmentVariable($setting.Key, $setting.Value)
         }
     }
-    VendorGit apply --reverse $audioPatch
+    VendorGit apply --reverse @patches
 }
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $vendor 'target' }
 $binary = Join-Path $target "$architecture/$profile/rdpmanager-dual-monitor.exe"

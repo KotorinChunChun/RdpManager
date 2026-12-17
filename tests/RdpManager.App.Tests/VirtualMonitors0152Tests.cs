@@ -5,8 +5,34 @@ using RdpManager.Windows;
 
 internal static partial class Program
 {
+    private static void VerifyConnectionProgress()
+    {
+        var results = new List<string>();
+        var progress = new RdpConnectionProgress(results.Add);
+        progress.Receive("internal library line with private metadata");
+        progress.Receive("RDPMANAGER_STAGE nla-started invalid");
+        Require(results.Count == 0, "Unexpected diagnostic data reached the session report.");
+        progress.Receive("RDPMANAGER_STAGE nla-started");
+        Require(progress.DescribeWait(multipleMonitors: true) == "NLA認証の応答", "NLA stage was lost.");
+        progress.Receive("RDPMANAGER_STAGE nla-exchange-completed");
+        Require(progress.DescribeWait(multipleMonitors: true) == "認証交換後の接続の有効化", "Activation stage was lost.");
+        progress.Receive("RDPMANAGER_STAGE activated");
+        progress.Receive("RDPMANAGER_STAGE first-engine-image");
+        Require(progress.DescribeWait(multipleMonitors: true) == "接続先からの画面構成の通知",
+            "An image from the engine was mistaken for confirmation of the monitor layout.");
+        progress.Receive("RDPMANAGER_STAGE monitor-layout-received 16");
+        progress.Receive("RDPMANAGER_STAGE monitor-layout-matched");
+        progress.Receive("RDPMANAGER_STAGE monitor-layout-matched");
+        Require(results.Count(item => item.StartsWith("stage=monitor-layout-matched ", StringComparison.Ordinal)) == 1 &&
+            results.Any(item => item.EndsWith(" monitors=16", StringComparison.Ordinal)) &&
+            progress.DescribeWait(multipleMonitors: true) == "最初の画像の受信", "The confirmed layout did not advance the display stage.");
+        progress.Observe("frame-buffered");
+        Require(progress.DescribeWait(multipleMonitors: true) == "本体での初回描画", "The paint stage was lost.");
+    }
+
     private static void VerifyVirtualMonitors0152()
     {
+        VerifyConnectionProgress();
         var dimensions = Enumerable.Range(0, 8).Select(index =>
             new Rectangle(0, 0, index % 2 == 0 ? 1024 : 720, index % 3 == 0 ? 900 : 600)).ToArray();
         for (int count = 1; count <= 8; count++)

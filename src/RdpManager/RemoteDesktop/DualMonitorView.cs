@@ -22,6 +22,8 @@ internal sealed class DualMonitorView : Control
     private readonly EmbeddedMonitorLayout _monitors;
     private Process? _process;
     private bool _hasFrame;
+    private RdpConnectionProgress? _connectionProgress;
+    private bool _firstPaintReported;
     private bool _closing;
     private int[]? _selectedScreens;
     private FullScreenOutput[]? _outputs;
@@ -169,8 +171,9 @@ internal sealed class DualMonitorView : Control
     }
 
     internal async Task<RdpDisconnectInfo?> RunAsync(Profile profile, byte[] pin, byte[] password, Action connected,
-        SessionOptions? options = null)
+        SessionOptions? options = null, Action<string>? connectionDiagnostic = null)
     {
+        var progress = _connectionProgress = new(connectionDiagnostic);
         CancellationToken stopped = _stop.Token;
         try
         {
@@ -184,6 +187,7 @@ internal sealed class DualMonitorView : Control
             start.Environment["RDPMANAGER_AUDIO_PLAYBACK"] = AudioDeviceArgument(options?.Speaker);
             start.Environment["RDPMANAGER_AUDIO_MICROPHONE"] = AudioDeviceArgument(options?.Microphone);
             start.Environment["RDPMANAGER_KEYBOARD"] = NativeInput.KeyboardDescription();
+            start.Environment["RDPMANAGER_CONNECTION_DIAGNOSTICS"] = "1";
             foreach (string value in new[] { profile.Address, profile.UserName, Convert.ToHexString(pin) })
                 start.ArgumentList.Add(value);
             if (_monitors.PrimaryIndex == 0 && _monitors.Displays is null && _monitors.Monitors is [var first, var second] && first.Size == second.Size &&
@@ -196,7 +200,7 @@ internal sealed class DualMonitorView : Control
                 foreach (Rectangle monitor in _monitors.TransportMonitors())
                     start.ArgumentList.Add(FormattableString.Invariant($"{monitor.X},{monitor.Y},{monitor.Width},{monitor.Height}"));
             _process = Process.Start(start) ?? throw new InvalidOperationException("複数画面の接続を起動できません。");
-            _process.ErrorDataReceived += (_, _) => { };
+            _process.ErrorDataReceived += (_, args) => progress.Receive(args.Data);
             _process.BeginErrorReadLine();
             WritePassword(_process.StandardInput.BaseStream, password);
             return await ReadFramesAsync(_process.StandardOutput.BaseStream, connected, stopped);
@@ -259,6 +263,7 @@ internal sealed class DualMonitorView : Control
                         if (!_hasFrame)
                         {
                             _hasFrame = true;
+                            _connectionProgress?.Observe("frame-buffered");
                             connected();
                             if (IsHandleCreated)
                                 BeginInvoke(SynchronizeLockKeys);
@@ -309,7 +314,9 @@ internal sealed class DualMonitorView : Control
         }
         catch (OperationCanceledException) when (!stopped.IsCancellationRequested)
         {
-            return new(264, 0, "複数画面の応答を待っている間に時間切れになりました。");
+            string wait = _connectionProgress?.DescribeWait(MonitorLayout.Monitors.Length > 1) ?? "最初の画面表示";
+            _connectionProgress?.Observe("first-frame-timeout");
+            return new(264, 0, $"指定した{MonitorLayout.Monitors.Length}画面で{wait}を待っている間に時間切れになりました。別の画面数や解像度で接続するか、「元の設定で再接続」を選んでください。");
         }
         return new(1, 0, null);
     }
@@ -437,6 +444,11 @@ internal sealed class DualMonitorView : Control
             e.Graphics.SetClip(projection.Clip, CombineMode.Intersect);
             e.Graphics.DrawImage(_frame, projection.Destination, projection.Source, GraphicsUnit.Pixel);
             e.Graphics.Restore(state);
+            if (!_firstPaintReported)
+            {
+                _firstPaintReported = true;
+                _connectionProgress?.Observe("first-view-paint");
+            }
         }
     }
 

@@ -1,0 +1,24 @@
+diff --git a/crates/ironrdp-async/src/connector.rs b/crates/ironrdp-async/src/connector.rs
+--- a/crates/ironrdp-async/src/connector.rs
++++ b/crates/ironrdp-async/src/connector.rs
+@@ -309,6 +309,10 @@
+ {
+     assert!(connector.should_perform_credssp());
+ 
++    let diagnostics = std::env::var_os("RDPMANAGER_CONNECTION_DIAGNOSTICS").is_some();
++    if diagnostics {
++        eprintln!("RDPMANAGER_STAGE nla-started");
++    }
+     debug!(connector.state = connector.state.name(), "Begin CredSSP");
+ 
+     let (sequence, ts_request) = CredsspSequence::init_for_connector(
+@@ -321,6 +325,9 @@
+ 
+     let sequence = perform_credssp_with_context(framed, network_client, buf, sequence, ts_request).await?;
+     connector.complete_credssp(sequence)?;
++    if diagnostics {
++        eprintln!("RDPMANAGER_STAGE nla-exchange-completed");
++    }
+ 
+     Ok(())
+ }

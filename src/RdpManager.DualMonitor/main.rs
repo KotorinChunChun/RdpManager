@@ -129,6 +129,7 @@ async fn connect() -> anyhow::Result<()> {
         .collect::<Result<Vec<_>, _>>()?;
     let (layout, width, height) = parse_layout(monitors)?;
     let multiple_monitors = layout.len() > 1;
+    let diagnostics = std::env::var_os("RDPMANAGER_CONNECTION_DIAGNOSTICS").is_some();
 
     let mut password = {
         let mut pipe = io::stdin().lock();
@@ -233,6 +234,8 @@ async fn connect() -> anyhow::Result<()> {
         pipe.flush()?;
     }
     let mut layout_confirmed = !multiple_monitors;
+    let mut first_image = true;
+    diag(diagnostics, "negotiation-started");
     loop {
         let event = tokio::select! {
             audio = audio_events.recv(), if !audio_events.is_closed() => {
@@ -265,13 +268,22 @@ async fn connect() -> anyhow::Result<()> {
             break;
         };
         match event {
+            RdpOutputEvent::Connected => diag(diagnostics, "activated"),
+            RdpOutputEvent::LoginComplete => diag(diagnostics, "server-logon-notified"),
             RdpOutputEvent::MonitorLayout(monitors) if multiple_monitors => {
+                if diagnostics {
+                    eprintln!("RDPMANAGER_STAGE monitor-layout-received {}", monitors.len());
+                }
                 if monitors.len() != layout.len()
                     || !layout.iter().all(|monitor| monitors.contains(monitor))
                 {
+                    diag(diagnostics, "monitor-layout-mismatch");
                     pipe.write_all(b"L")?;
                     pipe.flush()?;
                     anyhow::bail!("Server did not confirm the requested monitor layout");
+                }
+                if !layout_confirmed {
+                    diag(diagnostics, "monitor-layout-matched");
                 }
                 layout_confirmed = true;
             }
@@ -279,7 +291,14 @@ async fn connect() -> anyhow::Result<()> {
                 buffer,
                 width: frame_width,
                 height: frame_height,
-            } if layout_confirmed => {
+            } => {
+                if first_image {
+                    diag(diagnostics, "first-engine-image");
+                    first_image = false;
+                }
+                if !layout_confirmed {
+                    continue;
+                }
                 ensure!(
                     frame_width.get() == width && frame_height.get() == height,
                     "Unexpected frame size"
@@ -288,7 +307,7 @@ async fn connect() -> anyhow::Result<()> {
                 pipe.write_all(bytemuck::cast_slice(&buffer))?;
             }
             RdpOutputEvent::ConnectionFailure(error) => {
-                pipe.write_all(if certificate_mismatch.load(Ordering::Relaxed) {
+                let failure = if certificate_mismatch.load(Ordering::Relaxed) {
                     b"T"
                 } else if std::error::Error::source(&error)
                     .and_then(|source| source.downcast_ref::<io::Error>())
@@ -314,10 +333,18 @@ async fn connect() -> anyhow::Result<()> {
                     b"Q"
                 } else {
                     b"E"
-                })?;
+                };
+                diag(diagnostics, match failure[0] {
+                    b'T' => "certificate-rejected",
+                    b'N' => "network-failed",
+                    b'Q' => "authentication-rejected",
+                    _ => "negotiation-failed",
+                });
+                pipe.write_all(failure)?;
                 break;
             }
             RdpOutputEvent::Terminated(result) => {
+                diag(diagnostics, "session-ended");
                 pipe.write_all(match result {
                     Ok(reason) if reason.description()
                         == ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::ServerReboot).description() => b"R",
@@ -333,6 +360,12 @@ async fn connect() -> anyhow::Result<()> {
     pipe.flush()?;
     task.await?;
     Ok(())
+}
+
+fn diag(enabled: bool, stage: &str) {
+    if enabled {
+        eprintln!("RDPMANAGER_STAGE {stage}");
+    }
 }
 
 fn parse_keyboard(value: &str) -> Option<(u32, u32, u32, u32)> {
