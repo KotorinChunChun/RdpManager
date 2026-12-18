@@ -305,8 +305,10 @@ internal sealed class DualMonitorView : Control
                     case (byte)'Q':
                         return new(2055, 0, "資格情報が拒否されました。", LogonUnconfirmed: true);
                     case (byte)'E':
-                        return _hasFrame ? new(772, 0, "複数画面の接続が中断されました。") :
-                            new(0, 0, "Windowsへのログオンを確認できませんでした。");
+                        if (_hasFrame)
+                            return new(772, 0, "複数画面の接続が中断されました。");
+                        string interruptedAt = _connectionProgress?.DescribeWait(_monitors.Monitors.Length > 1) ?? "初回の画面表示";
+                        return new(0, 0, $"{interruptedAt}を待っている間に接続が中断されました。");
                     default:
                         return new(0, 0, "複数画面の接続で未対応の応答を受信しました。");
                 }
