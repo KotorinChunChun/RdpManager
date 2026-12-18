@@ -26,6 +26,15 @@ internal static partial class Program
         Require(results.Count(item => item.StartsWith("stage=monitor-layout-matched ", StringComparison.Ordinal)) == 1 &&
             results.Any(item => item.EndsWith(" monitors=16", StringComparison.Ordinal)) &&
             progress.DescribeWait(multipleMonitors: true) == "最初の画像の受信", "The confirmed layout did not advance the display stage.");
+        progress.Receive("RDPMANAGER_STAGE post-logon-redraw-sent");
+        Require(progress.DescribeWait(multipleMonitors: true) == "再描画を要求した後の最初の画像更新",
+            "The initial wait did not distinguish a sent redraw request.");
+        progress.Receive("RDPMANAGER_STAGE wire-fast-path-graphics");
+        Require(progress.DescribeWait(multipleMonitors: true) == "受信した最初の画像更新の復号",
+            "An incoming update was conflated with corruption or absence of wire graphics.");
+        progress.Receive("RDPMANAGER_STAGE graphics-update-decoded");
+        Require(progress.DescribeWait(multipleMonitors: true) == "復号した画像の内蔵エンジンからの出力",
+            "Decoded graphics were conflated with delivery to the host view.");
         progress.Observe("frame-buffered");
         Require(progress.DescribeWait(multipleMonitors: true) == "本体での初回描画", "The paint stage was lost.");
     }

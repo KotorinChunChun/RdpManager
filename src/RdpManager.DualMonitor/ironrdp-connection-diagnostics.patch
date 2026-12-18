@@ -4,21 +4,166 @@ diff --git a/crates/ironrdp-async/src/connector.rs b/crates/ironrdp-async/src/co
 @@ -309,6 +309,10 @@
  {
      assert!(connector.should_perform_credssp());
- 
+
 +    let diagnostics = std::env::var_os("RDPMANAGER_CONNECTION_DIAGNOSTICS").is_some();
 +    if diagnostics {
 +        eprintln!("RDPMANAGER_STAGE nla-started");
 +    }
      debug!(connector.state = connector.state.name(), "Begin CredSSP");
- 
+
      let (sequence, ts_request) = CredsspSequence::init_for_connector(
 @@ -321,6 +325,9 @@
- 
+
      let sequence = perform_credssp_with_context(framed, network_client, buf, sequence, ts_request).await?;
      connector.complete_credssp(sequence)?;
 +    if diagnostics {
 +        eprintln!("RDPMANAGER_STAGE nla-exchange-completed");
 +    }
- 
+
      Ok(())
  }
+diff --git a/crates/ironrdp-client/src/rdp.rs b/crates/ironrdp-client/src/rdp.rs
+--- a/crates/ironrdp-client/src/rdp.rs
++++ b/crates/ironrdp-client/src/rdp.rs
+@@ -2516,8 +2516,27 @@
+     // only when it returns YUV planes. The decoder starts during the connection sequence
+     // and is awaited when the graphics channel opens, so a slow start does not delay
+     // connecting.
+-    struct EgfxHandler;
+-    impl GraphicsPipelineHandler for EgfxHandler {}
++    struct EgfxHandler(bool);
++    impl GraphicsPipelineHandler for EgfxHandler {
++        fn on_capabilities_confirmed(&mut self, _: &ironrdp_egfx::pdu::CapabilitySet) {
++            if self.0 {
++                eprintln!("RDPMANAGER_STAGE egfx-capabilities-confirmed");
++            }
++        }
++
++        fn on_reset_graphics(&mut self, _: u32, _: u32) {
++            if self.0 {
++                eprintln!("RDPMANAGER_STAGE egfx-output-reset");
++            }
++        }
++
++        fn on_reset_graphics_rejected(&mut self, _: u32, _: u32) {
++            if self.0 {
++                eprintln!("RDPMANAGER_STAGE egfx-output-reset-rejected");
++            }
++        }
++    }
++    let diagnostics = std::env::var_os("RDPMANAGER_CONNECTION_DIAGNOSTICS").is_some();
+
+     let h264_decoders = config
+         .channels
+@@ -2527,7 +2546,12 @@
+     let h264_decoder = h264_decoders.map(crate::h264::H264DecoderFactory::create_in_background);
+
+     let mut drdynvc = ironrdp_dvc::DrdynvcClient::new()
+-        .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
++        .with_dynamic_channel(DisplayControlClient::new(move |caps| {
++            if diagnostics {
++                eprintln!("RDPMANAGER_STAGE display-control-limit {}", caps.max_num_monitors());
++            }
++            Ok(Vec::new())
++        }))
+         .with_dynamic_channel(EchoClient::new())
+         .with_dynamic_channel(RdpeiClient::new(
+             config.channels.max_touch_contacts,
+@@ -2535,7 +2559,7 @@
+             RdpInputProtocolVersion::V300,
+         ))
+         .with_dynamic_channel({
+-            let mut egfx = GraphicsPipelineClient::new(Box::new(EgfxHandler), h264_decoder);
++            let mut egfx = GraphicsPipelineClient::new(Box::new(EgfxHandler(diagnostics)), h264_decoder);
+             if let Some(decoders) = h264_decoders.cloned() {
+                 egfx = egfx.with_h264_decoder_factory(Box::new(move || decoders.create()));
+             }
+@@ -4705,6 +4729,8 @@
+     let window_support_level = connection_result.window_support_level;
+     let mut image = DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
+     let mut desktop_update_extent = None;
++    let diagnostics = std::env::var_os("RDPMANAGER_CONNECTION_DIAGNOSTICS").is_some();
++    let mut graphics_update_observed = false;
+
+     // We retain the factory to drive the Deactivation-Reactivation Sequence locally.
+     let activation_factory = connection_result.activation_factory;
+@@ -5598,6 +5624,10 @@
+                     }
+                 }
+                 ActiveStageOutput::GraphicsUpdate(region) => {
++                    if diagnostics && !graphics_update_observed {
++                        graphics_update_observed = true;
++                        eprintln!("RDPMANAGER_STAGE graphics-update-decoded");
++                    }
+                     let width =
+                         NonZeroU16::new(image.width()).ok_or_else(|| ironrdp_session::general_err!("width is zero"))?;
+                     let height = NonZeroU16::new(image.height())
+@@ -5772,6 +5802,13 @@
+                             suppress_output_support,
+                         )?;
+                         let redraw_requested = !redraw_frames.is_empty();
++                        if diagnostics {
++                            match (suppress_output_support, refresh_rect_support) {
++                                (true, _) => eprintln!("RDPMANAGER_STAGE redraw-suppress-resume"),
++                                (false, true) => eprintln!("RDPMANAGER_STAGE redraw-refresh-rectangle"),
++                                (false, false) => eprintln!("RDPMANAGER_STAGE redraw-unsupported"),
++                            }
++                        }
+
+                         for frame in redraw_frames {
+                             let Some(result) = cancelable_operation(writer.write_all(&frame), close_receiver).await
+diff --git a/crates/ironrdp-session/src/active_stage.rs b/crates/ironrdp-session/src/active_stage.rs
+--- a/crates/ironrdp-session/src/active_stage.rs
++++ b/crates/ironrdp-session/src/active_stage.rs
+@@ -266,6 +266,12 @@
+                 for output in x224_outputs {
+                     match output {
+                         x224::ProcessorOutput::GraphicsUpdate(data) => {
++                            static FIRST: std::sync::Once = std::sync::Once::new();
++                            FIRST.call_once(|| {
++                                if std::env::var_os("RDPMANAGER_CONNECTION_DIAGNOSTICS").is_some() {
++                                    eprintln!("RDPMANAGER_STAGE wire-slow-path-graphics");
++                                }
++                            });
+                             let (updates, windowing_orders) = process_slow_path_graphics(
+                                 &mut self.fast_path_processor,
+                                 image,
+diff --git a/crates/ironrdp-session/src/fast_path.rs b/crates/ironrdp-session/src/fast_path.rs
+--- a/crates/ironrdp-session/src/fast_path.rs
++++ b/crates/ironrdp-session/src/fast_path.rs
+@@ -205,6 +205,17 @@
+         let mut processor_updates = Vec::new();
+
+         let raw_update_code = input.remaining().first().map(|header| header & 0x0F);
++        if raw_update_code.is_some_and(|code| {
++            code == UpdateCode::Bitmap.as_u8() || code == UpdateCode::SurfaceCommands.as_u8()
++                || code == UpdateCode::Orders.as_u8()
++        }) {
++            static FIRST: std::sync::Once = std::sync::Once::new();
++            FIRST.call_once(|| {
++                if std::env::var_os("RDPMANAGER_CONNECTION_DIAGNOSTICS").is_some() {
++                    eprintln!("RDPMANAGER_STAGE wire-fast-path-graphics");
++                }
++            });
++        }
+         let update_pdu = match decode_cursor::<FastPathUpdatePdu<'_>>(input) {
+             Ok(update_pdu) => update_pdu,
+             Err(error)
+diff --git a/crates/ironrdp-egfx/src/client/mod.rs b/crates/ironrdp-egfx/src/client/mod.rs
+--- a/crates/ironrdp-egfx/src/client/mod.rs
++++ b/crates/ironrdp-egfx/src/client/mod.rs
+@@ -909,6 +909,14 @@
+             let mut cursor = ReadCursor::new(self.decompressed_buffer.as_slice());
+             while !cursor.is_empty() {
+                 let pdu: GfxPdu = decode_cursor(&mut cursor).map_err(|e| decode_err!(e))?;
++                if matches!(pdu, GfxPdu::WireToSurface1(_) | GfxPdu::WireToSurface2(_) | GfxPdu::SolidFill(_)) {
++                    static FIRST: std::sync::Once = std::sync::Once::new();
++                    FIRST.call_once(|| {
++                        if std::env::var_os("RDPMANAGER_CONNECTION_DIAGNOSTICS").is_some() {
++                            eprintln!("RDPMANAGER_STAGE wire-egfx-graphics");
++                        }
++                    });
++                }
+                 pdus.push(pdu);
+             }
+         }

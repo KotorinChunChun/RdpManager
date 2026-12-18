@@ -7,6 +7,7 @@ internal sealed class RdpConnectionProgress(Action<string>? report)
 {
     private const string Prefix = "RDPMANAGER_STAGE ";
     private const string LayoutReceived = "monitor-layout-received";
+    private const string DisplayControlLimit = "display-control-limit";
     private readonly Stopwatch _elapsed = Stopwatch.StartNew();
     private readonly HashSet<string> _seen = [];
 
@@ -14,6 +15,9 @@ internal sealed class RdpConnectionProgress(Action<string>? report)
     [
         "negotiation-started", "nla-started", "nla-exchange-completed", "activated", "server-logon-notified",
         "monitor-layout-matched", "monitor-layout-mismatch", "first-engine-image",
+        "redraw-suppress-resume", "redraw-refresh-rectangle", "redraw-unsupported", "post-logon-redraw-sent",
+        "wire-slow-path-graphics", "wire-fast-path-graphics", "wire-egfx-graphics", "graphics-update-decoded",
+        "egfx-capabilities-confirmed", "egfx-output-reset", "egfx-output-reset-rejected",
         "certificate-rejected", "network-failed", "authentication-rejected", "negotiation-failed", "session-ended"
     ];
 
@@ -24,10 +28,13 @@ internal sealed class RdpConnectionProgress(Action<string>? report)
         string stage = line[Prefix.Length..];
         if (HelperStages.Contains(stage))
             Observe(stage);
-        else if (stage.StartsWith(LayoutReceived + " ", StringComparison.Ordinal) &&
-                 int.TryParse(stage.AsSpan(LayoutReceived.Length + 1), NumberStyles.None, CultureInfo.InvariantCulture,
-                     out int count))
-            Observe(LayoutReceived, count);
+        else
+        {
+            int separator = stage.IndexOf(' ');
+            if (separator > 0 && stage[..separator] is LayoutReceived or DisplayControlLimit &&
+                int.TryParse(stage.AsSpan(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int count))
+                Observe(stage[..separator], count);
+        }
     }
 
     internal void Observe(string stage, int? monitorCount = null)
@@ -50,6 +57,13 @@ internal sealed class RdpConnectionProgress(Action<string>? report)
             if (multipleMonitors && !_seen.Contains("monitor-layout-matched") &&
                 (_seen.Contains("activated") || _seen.Contains("first-engine-image")))
                 return "接続先からの画面構成の通知";
+            if (_seen.Contains("graphics-update-decoded"))
+                return "復号した画像の内蔵エンジンからの出力";
+            if (_seen.Contains("wire-slow-path-graphics") || _seen.Contains("wire-fast-path-graphics") ||
+                _seen.Contains("wire-egfx-graphics"))
+                return "受信した最初の画像更新の復号";
+            if (_seen.Contains("post-logon-redraw-sent"))
+                return "再描画を要求した後の最初の画像更新";
             if (_seen.Contains("monitor-layout-matched") || _seen.Contains("activated"))
                 return "最初の画像の受信";
             if (_seen.Contains("nla-exchange-completed"))

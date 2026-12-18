@@ -270,6 +270,7 @@ async fn connect() -> anyhow::Result<()> {
         match event {
             RdpOutputEvent::Connected => diag(diagnostics, "activated"),
             RdpOutputEvent::LoginComplete => diag(diagnostics, "server-logon-notified"),
+            RdpOutputEvent::PostLogonDisplayRedraw => diag(diagnostics, "post-logon-redraw-sent"),
             RdpOutputEvent::MonitorLayout(monitors) if multiple_monitors => {
                 if diagnostics {
                     eprintln!("RDPMANAGER_STAGE monitor-layout-received {}", monitors.len());
