@@ -78,6 +78,26 @@ internal static partial class Program
                 VerifyStopReconnectFromManager(Catalog());
             }, "Adjacent display toggles and reconnect after a transient disconnect"),
             new("new-defaults", () => VerifyGlobalNewDefaultsAndWindowClose(directory), "New defaults, guarded reconnect and detached-window close choices"),
+            new("active-clipboard-0156", () =>
+            {
+                var sync = new RdpManager.RemoteDesktop.RdpView.ActiveClipboardState();
+                sync.Activate(10, false);
+                sync.Tick(11, send => false);
+                Require(sync.Sequence == 10 && sync.Warning != null, "Failed send acknowledged");
+                sync.Tick(12, send => send);
+                Require(sync.Sequence == 12 && sync.Warning == null, "Latest clipboard not retried");
+                sync.Activate(12, true);
+                sync.Tick(12, send => false);
+                bool retried = false;
+                sync.Tick(12, send => retried = send);
+                Require(retried && sync.Tick(12, send => !send), "Handoff retry or receive failed");
+                sync.Tick(13, _ => false);
+                Require(sync.Sequence == 12, "New local copy lost during remote receive");
+                sync.Tick(13, send => send);
+                sync.Tick(13, send => !send);
+                sync.Tick(14, _ => throw new Exception("Echo"), fromClient: true);
+                Require(sync.Sequence == 14, "Deferred receive not acknowledged");
+            }, "ActiveX retry and switch"),
             new("session-clipboard", VerifyPerProfileClipboard),
             new("application-exit", () => VerifyApplicationExit(directory), "Main window lists connections before exiting and preserves them on cancellation"),
             new("external-exit", () => VerifyExternalExit(directory)),

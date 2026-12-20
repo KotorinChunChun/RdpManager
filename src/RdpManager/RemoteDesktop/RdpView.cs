@@ -282,10 +282,12 @@ public sealed class RdpView : AxHost
             {
                 try
                 {
+                    if (!RdpClipboard.SupportsManualSync(source))
+                        throw new COMException("Manual clipboard unavailable");
                     object manual = true;
                     extended.SetProperty("ManualClipboardSyncEnabled", ref manual);
                 }
-                catch (COMException) { advanced.RedirectClipboard = false; }
+                catch (COMException) { advanced.RedirectClipboard = false; _clipboardInitFailed = true; }
             }
         }
         try
@@ -352,7 +354,55 @@ public sealed class RdpView : AxHost
 
     [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
-    private uint _managedSequence;
+    [DllImport("user32.dll")] private static extern nint GetClipboardOwner();
+    private readonly ActiveClipboardState _sync = new();
+    private bool _clipboardInitFailed;
+    internal string? SyncWarning => _clipboardInitFailed ? "ActiveXで同期を初期化できません。再接続してください。" : _sync.Warning;
+    internal sealed class ActiveClipboardState
+    {
+        internal uint Sequence { get; private set; }
+        internal string? Warning { get; private set; }
+        private bool _forward;
+        private bool _receiving;
+        internal void Activate(uint sequence, bool forward)
+        {
+            Sequence = sequence;
+            _forward = forward;
+            _receiving = false;
+            Warning = null;
+        }
+        internal void Fail(string reason) => Warning = reason;
+
+        internal bool Tick(uint current, Func<bool, bool> transfer, bool fromClient = false)
+        {
+            if (_receiving && current != Sequence)
+            {
+                _receiving = false;
+                if (fromClient)
+                {
+                    Sequence = current;
+                    Warning = null;
+                    return false;
+                }
+            }
+            if (_forward || current != Sequence)
+            {
+                if (!transfer(true))
+                {
+                    Fail("手元のコピーを送信できません。再試行します。");
+                    return false;
+                }
+                _forward = false;
+                Sequence = current;
+                Warning = null;
+                return false;
+            }
+            if (!transfer(false)) return false;
+            Warning = null;
+            _receiving = true;
+            return true;
+        }
+    }
     private long _clipboardWaitUntil;
 
     internal void SetAutomaticClipboardActive(bool active, bool forward = false)
@@ -360,7 +410,7 @@ public sealed class RdpView : AxHost
         if (!LimitAutomaticClipboardToActiveSession || ClipboardMode != ClipboardMode.AutomaticAll ||
             (_managedClipboardActive == active && !forward)) return;
         _managedClipboardActive = active && !LocalClipboardIsDisabled();
-        _managedSequence = GetClipboardSequenceNumber();
+        _sync.Activate(GetClipboardSequenceNumber(), forward);
         _clipboardWaitUntil = 0;
         if (_managedClipboardActive && forward)
             SyncAutomaticClipboard(forward: true);
@@ -373,27 +423,28 @@ public sealed class RdpView : AxHost
         uint current = GetClipboardSequenceNumber();
         try
         {
-            if (forward || current != _managedSequence)
+            if (_clipboardInitFailed) return;
+            if (!CanUseNativeManualClipboard())
             {
-                _clipboardWaitUntil = 0;
-                if (TransferClipboard(true) || !forward)
-                    _managedSequence = current;
+                _sync.Fail("ActiveXのクリップボードを利用できません。接続先の転送設定を確認してください。");
                 return;
             }
-            if (Environment.TickCount64 >= _clipboardWaitUntil && TransferClipboard(false))
+            if (Environment.TickCount64 >= _clipboardWaitUntil && _sync.Tick(current, TransferClipboard,
+                DesktopWindows.GetProcessId(GetClipboardOwner()) == Environment.ProcessId))
             {
-                _managedSequence = GetClipboardSequenceNumber();
-                _clipboardWaitUntil = _managedSequence == current ? Environment.TickCount64 + 400 : 0;
+                uint received = GetClipboardSequenceNumber();
+                if (received != current) _sync.Activate(received, false);
+                _clipboardWaitUntil = received == current ? Environment.TickCount64 + 400 : 0;
             }
         }
-        catch (COMException) { /* A clipboard failure must not end the session. */ }
+        catch (COMException ex) { _sync.Fail($"同期に失敗しました（0x{ex.HResult:X8}）。再試行します。"); }
     }
 
     internal async Task FinishClipboardHandoffAsync(Func<bool> current)
     {
         if (!_managedClipboardActive || !current()) return;
-        if (_managedSequence == GetClipboardSequenceNumber()) SyncAutomaticClipboard();
-        uint before = _managedSequence;
+        if (_sync.Sequence == GetClipboardSequenceNumber()) SyncAutomaticClipboard();
+        uint before = _sync.Sequence;
         long deadline = _clipboardWaitUntil;
         SetAutomaticClipboardActive(false);
         while (Environment.TickCount64 < deadline && current() && GetClipboardSequenceNumber() == before)

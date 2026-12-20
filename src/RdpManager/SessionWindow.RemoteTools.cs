@@ -206,16 +206,24 @@ internal sealed partial class SessionWindow
         bool ready = !UsesDualMonitor || _dualView?.NativeClipboard?.Ready == true;
         _clipboardToggle.SetToggle(IsAutomatic(mode));
         _clipboardToggle.Enabled = !busy && mode != ClipboardMode.Off && (!HasConnection || ready);
-        _hint.SetToolTip(_clipboardToggle, ClipboardUnavailableReason ?? "クリップボードの常時双方向同期");
+        var warning = ClipboardUnavailableReason;
+        if (warning is not null)
+        {
+            _clipboardToggle.AccessibleDescription = warning;
+            _clipboardToggle.BackColor = Color.DarkRed;
+            _clipboardToggle.ForeColor = Color.White;
+        }
+        _hint.SetToolTip(_clipboardToggle, warning ?? "クリップボードの常時双方向同期");
         _toolbar.SetAvailable(mode is ClipboardMode.Manual or ClipboardMode.ManualText, _clipboardSend);
         _toolbar.SetAvailable(mode is ClipboardMode.Manual or ClipboardMode.ManualText ||
             mode == ClipboardMode.AutomaticAll && UsesDualMonitor, _clipboardReceive);
         _clipboardSend.Enabled = _clipboardReceive.Enabled = !busy && CanTransferClipboard;
     }
 
-    internal string? ClipboardUnavailableReason => !UsesDualMonitor || !HasConnection ? null :
+    internal string? ClipboardUnavailableReason => !HasConnection ? null :
         PreferredClipboardMode == ClipboardMode.Off ? "接続先の設定または共通設定で同期が禁止されています。" :
         RdpView.LocalClipboardIsDisabled() ? "手元のWindowsで転送が禁止されています。" :
+        !UsesDualMonitor ? _view?.SyncWarning :
         _dualView?.NativeClipboard is { Ready: true } ? null :
         _dualView?.ClipboardUnavailableReason ?? "接続先がクリップボード転送を開始していません。";
 
@@ -229,8 +237,18 @@ internal sealed partial class SessionWindow
         HasConnection && _view == view && _presentation.Visible && _isClipboardTarget?.Invoke(this) != false &&
         PreferredClipboardMode != ClipboardMode.Off && !RdpView.LocalClipboardIsDisabled();
 
+    private void RecoverClipboardFocus()
+    {
+        if (_view is not { } view || !HasConnection || !_presentation.Visible ||
+            !AutomaticClipboardEnabled) return;
+        if (IsClipboardTarget(view)) view.SetAutomaticClipboardActive(true);
+        else if (NativeInput.GetForegroundWindow() == PlacementOwner.Handle &&
+                 HasRemoteFocus(NativeInput.FocusedWindow)) ActivateClipboardInput();
+    }
+
     private async Task SyncClipboardAsync()
     {
+        RecoverClipboardFocus();
         if (_dualView?.NativeClipboard is { } native)
         {
             await SyncNativeClipboardAsync(native);
@@ -239,6 +257,8 @@ internal sealed partial class SessionWindow
         if (_view is { ClipboardMode: ClipboardMode.AutomaticAll } standard && IsClipboardTarget(standard))
         {
             standard.SyncAutomaticClipboard();
+            if (_clipboardToggle.AccessibleDescription != (ClipboardUnavailableReason ?? "オン"))
+                UpdateClipboardTools(false);
             return;
         }
         if (_view is not { ClipboardMode: ClipboardMode.AutomaticText } view || !IsClipboardTarget(view))

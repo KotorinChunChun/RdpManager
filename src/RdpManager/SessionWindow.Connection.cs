@@ -229,6 +229,7 @@ internal sealed partial class SessionWindow
         _clipboardTimer.Enabled = _view?.ClipboardMode is ClipboardMode.AutomaticText or ClipboardMode.AutomaticAll || _dualView?.NativeClipboard is not null;
         LayoutDesktop();
         _markConnected(_profile.Id);
+        RecoverClipboardFocus();
         _ = CompleteSettingsAsync(_request, _working);
     }
 
