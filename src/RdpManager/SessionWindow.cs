@@ -223,6 +223,9 @@ internal sealed partial class SessionWindow : Form
         _shrinkButton.Width = _enlargeButton.Width = 32;
         _shrinkButton.SetToggle(_scaleToFit);
         _enlargeButton.SetToggle(_scaleUp);
+        _screenModesButton = new ToolbarButton("全画面の表示方法", ToolbarIcon.DownArrow, _hint,
+            (sender, _) => ShowScreenModes(((ToolbarButton)sender!).CommandAnchor)) { Width = 24 };
+        new RemoteClickMenuDismissal(_screenModes, _surface);
         _fullScreenButton = new ToolbarButton("全画面", ToolbarIcon.FullScreen, _hint, (_, _) => ToggleFullScreen());
         _hint.SetToolTip(_fullScreenButton, "全画面表示します。Ctrl+Alt+F10 でウィンドウ表示に戻ります。");
         _fullScreenDestinationButton = new ToolbarButton("画面構成・表示先", ToolbarIcon.MonitorTarget, _hint,
@@ -294,9 +297,9 @@ internal sealed partial class SessionWindow : Form
         _toolbar = new SessionToolRow([_resolution, .. _monitorResolutions], [_dockGrip, _settings, _keyButton,
             _audio.Microphone, _audio.Speaker, _clipboardToggle, _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _recordMenuButton, _retry, _rollback],
             [.. resolutionControls, _fitWindowButton, _shrinkButton, _enlargeButton, _hideButton,
-                _fullScreenButton, _exitFullScreenButton,
+                _fullScreenButton, _exitFullScreenButton, _screenModesButton,
                 _disconnectButton],
-            [_fullScreenButton, _exitFullScreenButton, _disconnectButton, _dockGrip, _settings],
+            [_fullScreenButton, _exitFullScreenButton, _screenModesButton, _disconnectButton, _dockGrip, _settings],
             [.. resolutionControls, _dockGrip, _keyButton, _audio.Microphone, _audio.Speaker, _retry, _rollback,
                 _clipboardToggle, _fitWindowButton, _hideButton,
                 _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _recordMenuButton, _shrinkButton, _enlargeButton], _surface, _hint, ScheduleAutomaticResize);
@@ -330,7 +333,7 @@ internal sealed partial class SessionWindow : Form
         _fullScreenBar = new FullScreenBar(_presentation, _toolbar, _profile.Name, ToggleFullScreen,
             () => _takingScreenshot || _resolution.Input.DroppedDown || _monitorResolutions.Any(field => field.Input.DroppedDown) ||
                 _toolbar.IsMenuOpen || _recordMenu.Visible || _monitorResolutionMenu.Visible || _audio.IsOpen ||
-                _keyMenu.Visible || _dualLayoutMenu.Visible || connectionMenuOpen?.Invoke() == true,
+                _screenModes.Visible || _keyMenu.Visible || _dualLayoutMenu.Visible || connectionMenuOpen?.Invoke() == true,
             DragOutOfFullScreen, exitInToolbar: true,
             sourceName: () => _preferences().FullScreenSourceName ?? Environment.MachineName,
             pinRgb: _fullScreenPinColor, savePinColor: UpdatePinColor);
@@ -365,6 +368,9 @@ internal sealed partial class SessionWindow : Form
                     await window.SendDroppedAsync(files);
             }
         };
+        Resize += CheckMaximize;
+        VisibleChanged += (_, _) => RefreshNeighbors();
+        LocationChanged += (_, _) => { if (Visible && _tabHost == null) RefreshNeighbors(); };
         _clipboardTimer.Tick += async (_, _) => await SyncClipboardAsync();
         _networkRetryTimer.Tick += (_, _) => TickNetworkRetry();
         SetDesktopSize(initial.Width, initial.Height);
@@ -393,6 +399,7 @@ internal sealed partial class SessionWindow : Form
     protected override void OnActivated(EventArgs e)
     {
         base.OnActivated(e);
+        RefreshScreenModes();
         if (_presentation.Parent == this)
             FocusLocally();
     }
@@ -493,6 +500,7 @@ internal sealed partial class SessionWindow : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        _joint?.Close();
         if (!_closeRequested && e.CloseReason is CloseReason.UserClosing or CloseReason.TaskManagerClosing)
         {
             e.Cancel = true;
@@ -533,6 +541,8 @@ internal sealed partial class SessionWindow : Form
         if (disposing)
         {
             StopWebRtcShare();
+            _joint?.Close();
+            _screenModes.Dispose();
             _resolution.Dispose();
             foreach (var field in _monitorResolutions)
                 field.Dispose();

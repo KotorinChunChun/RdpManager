@@ -130,6 +130,7 @@ internal sealed partial class SessionWindow
         _fatalError = null;
         _requestedRdpAccount = null;
         HasConnection = false;
+        RefreshNeighbors();
         ReleaseView(keepNativeShare: useEmbedded && _dualView is not null && request.MonitorChange is not null);
         SetDisplayScaling(request.Options.ShrinkToFit, request.Options.EnlargeToFit);
         SetDesktopSize(request.Options.Width, request.Options.Height);
@@ -215,6 +216,7 @@ internal sealed partial class SessionWindow
             return;
         ReleaseRetry();
         HasConnection = true;
+        RefreshNeighbors();
         _layoutBackup = null;
         bool recovered = _credentialRecovery;
         _credentialRecovery = false;
@@ -320,6 +322,7 @@ internal sealed partial class SessionWindow
         StopWebRtcShare();
         bool wasConnected = HasConnection;
         HasConnection = false;
+        RefreshNeighbors();
         _automaticResizeTimer.Stop();
         _resizeTimer.Stop();
         _resizePending = null;

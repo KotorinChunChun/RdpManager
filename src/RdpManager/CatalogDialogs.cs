@@ -101,6 +101,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
         Size = new Size(36, 24), BorderStyle = BorderStyle.FixedSingle, AccessibleName = "余白色のプレビュー"
     };
     private readonly ComboBox _clipboard = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly CheckBox _maximize = new() { AutoSize = true, Text = "独立ウィンドウを最大化したら現在の配置で全画面にする" };
     private readonly CheckBox _reconnect = new() { AutoSize = true, Text = "一時的な通信断から自動で再接続する" };
     private readonly CheckBox _confirmResolutionReconnect = new() { Text = "解像度の変更だけで再接続するときに確認する", AutoSize = true };
     private readonly CheckBox _confirmReconnect = new() { AutoSize = true, Text = "接続中の設定変更などで再接続する前に確認する" };
@@ -166,6 +167,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
             _useMachineName = true;
         })));
         AddField("接続先一覧", _showAccounts);
+        AddField("最大化時の動作", _maximize);
         AddField("通信断", _reconnect);
         AddField("再接続の確認", _confirmReconnect);
         AddField("解像度の確認", _confirmResolutionReconnect);
@@ -225,6 +227,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
         _newConnectionOptions = settings.NewConnectionOptions;
         _newEngine = settings.NewConnectionEngine;
         _clipboard.SelectedIndex = (int)settings.Clipboard;
+        _maximize.Checked = settings.FullScreenOnMaximize;
         _reconnect.Checked = settings.AutoReconnect;
         _confirmReconnect.Checked = settings.ConfirmReconnect;
         _confirmResolutionReconnect.Checked = settings.ConfirmResolutionReconnect;
@@ -255,7 +258,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
     {
         if (!TryReadBackground(out int? rgb))
             throw new InvalidDataException("余白色は一覧から選ぶか、#RRGGBB の形式で指定してください。");
-        var settings = new GlobalPreferences((ClipboardMode)_clipboard.SelectedIndex, false, _reconnect.Checked,
+        var settings = new GlobalPreferences((ClipboardMode)_clipboard.SelectedIndex, _maximize.Checked, _reconnect.Checked,
             _confirmReconnect.Checked, _newConnectionOptions, rgb)
         {
             NewConnectionEngine = _newEngine,

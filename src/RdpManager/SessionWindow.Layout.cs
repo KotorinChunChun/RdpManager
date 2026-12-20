@@ -84,6 +84,7 @@ internal sealed partial class SessionWindow
 
     internal void LeaveFullScreen()
     {
+        _joint?.Close();
         if (_fullScreen)
             ToggleFullScreen();
     }
@@ -182,8 +183,11 @@ internal sealed partial class SessionWindow
 
     private void ToggleFullScreen()
     {
+        if (_joint != null) { _joint.Close(); return; }
+        if (!_fullScreen && !_assignedOutputs && ExpandSplit()) return;
         if (_fullScreen)
         {
+            _assignedOutputs = false;
             _fullScreenOutputs = null;
             _fullScreenAnchor = _singleOutputMonitor = _monitorSwitchOrigin = null;
             ClearMonitorBars();
@@ -214,7 +218,7 @@ internal sealed partial class SessionWindow
         else
         {
             _fullScreenAnchor = Screen.FromControl(_presentation).DeviceName;
-            _singleOutputMonitor = _selectedRemoteMonitor >= 0 ? _fullScreenAnchor : null;
+            _singleOutputMonitor = null;
             RememberResizableBounds();
             _wasMaximizedBeforeFullScreen = WindowState == FormWindowState.Maximized;
             _windowedBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
@@ -293,7 +297,8 @@ internal sealed partial class SessionWindow
                 _request = _request with { MonitorLayout = layout, UseEmbeddedMonitor = true };
             if (!UsesDualMonitor && options.LockAspectRatio != layout.RatioLocks[0])
                 FinishSettings(_request with { Options = options with { LockAspectRatio = layout.RatioLocks[0] } });
-            SetFullScreenDestinations(destinations);
+            if (destinationsChanged) SetFullScreenDestinations(destinations);
+            else RememberFullScreenDestinations(destinations);
             if (destinationsChanged || !previous.RatioLocks.SequenceEqual(layout.RatioLocks))
                 RememberApplied(options, CurrentOptions, CurrentMonitorSelection(layout));
         }
@@ -377,6 +382,7 @@ internal sealed partial class SessionWindow
         RememberFullScreenDestinations(destinations);
         if (_fullScreen)
         {
+            _assignedOutputs = true;
             _singleOutputMonitor = _selectedRemoteMonitor is int index && index >= 0 ? destinations.ElementAtOrDefault(index) : null;
             UpdateFullScreenOutputs();
         }
@@ -404,10 +410,10 @@ internal sealed partial class SessionWindow
         DesktopMonitor[] assignments = ResolveFullScreenDestinations(monitors);
         int[]? selected = UsesDualMonitor && _selectedRemoteScreens?.All(index => index < assignments.Length) == true
             ? _selectedRemoteScreens : null;
-        string? target = selected is [int] ? _singleOutputMonitor : null;
-        if (monitors.FirstOrDefault(monitor => monitor.DeviceName == target) is { } requested)
-            Array.Fill(assignments, requested);
-        var outputs = BuildFullScreenOutputs(assignments, selected);
+        string? target = !_assignedOutputs ? _fullScreenAnchor : selected is [int] ? _singleOutputMonitor : null;
+        var requested = monitors.FirstOrDefault(monitor => monitor.DeviceName == target);
+        if (!_assignedOutputs) requested ??= monitors.FirstOrDefault(m => m.Primary) ?? monitors[0];
+        var outputs = ArrangeOutputs(assignments, selected, requested);
         _updatingMonitorBars = true;
         try
         {
@@ -424,6 +430,9 @@ internal sealed partial class SessionWindow
         finally { _updatingMonitorBars = false; }
         UpdateOutputReservations();
     }
+
+    internal static FullScreenOutput[] ArrangeOutputs(DesktopMonitor[] assignments, int[]? selected, DesktopMonitor? target) =>
+        BuildFullScreenOutputs(target == null ? assignments : Enumerable.Repeat(target, assignments.Length).ToArray(), selected);
 
     internal static FullScreenOutput[] BuildFullScreenOutputs(DesktopMonitor[] assignments, int selected) =>
         BuildFullScreenOutputs(assignments, selected < 0 ? null : [selected]);
@@ -464,8 +473,9 @@ internal sealed partial class SessionWindow
 
     private void UpdateWindowTools()
     {
-        _toolbar.SetAvailable(!_fullScreen, _fullScreenButton);
-        _toolbar.SetAvailable(_fullScreen, _exitFullScreenButton);
+        RefreshScreenModes();
+        _toolbar.SetAvailable(!_fullScreen && _joint == null, _fullScreenButton);
+        _toolbar.SetAvailable(_fullScreen || _joint != null, _exitFullScreenButton);
         _fitWindowButton.Enabled = !_automaticResolution;
         _shrinkButton.Enabled = _enlargeButton.Enabled = !_automaticResolution &&
             _settings.Enabled && (!_fitWindow || _fullScreen);

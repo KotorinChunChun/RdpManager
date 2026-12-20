@@ -637,6 +637,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     private static Form? ForegroundFullScreenWindow() => Control.FromHandle(NativeInput.GetForegroundWindow()) switch
     {
+        SessionWindow.JointDisplay joint => joint,
         SessionWindow { IsFullScreen: true } window => window,
         SessionGroupWindow { IsFullScreen: true } group => group,
         _ => null
@@ -648,11 +649,13 @@ internal sealed partial class MainForm : Form, IMessageFilter
             session.LeaveFullScreen();
         else if (window is SessionGroupWindow group)
             group.LeaveFullScreen();
+        else if (window is SessionWindow.JointDisplay joint)
+            joint.Close();
     }
 
     private SessionWindow? FocusedManagedSession()
     {
-        if (Control.FromHandle(NativeInput.GetForegroundWindow()) is not (MainForm or SessionWindow or SessionGroupWindow))
+        if (Control.FromHandle(NativeInput.GetForegroundWindow()) is not (MainForm or SessionWindow or SessionGroupWindow or SessionWindow.JointDisplay))
             return null;
         nint focus = NativeInput.FocusedWindow;
         return _active.Values.FirstOrDefault(session =>
