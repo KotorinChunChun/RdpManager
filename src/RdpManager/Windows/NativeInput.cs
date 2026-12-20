@@ -252,6 +252,7 @@ internal static class NativeInput
         Keys.Packet or Keys.ProcessKey or Keys.Pause => 0,
         // Let lock keys toggle the local state too; the focused view forwards them and lock sync stays consistent.
         Keys.NumLock or Keys.CapsLock or Keys.Scroll => 0,
+        _ when scan == 0x36 && key is Keys.RShiftKey or Keys.ShiftKey => 0x36,
         _ when scan is > 0 and <= 0xff => (flags & 1) == 0 ? scan : 0xe000 | scan,
         _ => 0
     };
@@ -262,6 +263,7 @@ internal static class NativeInput
         // Pause needs the E1 prefix, and its plain 0x45 scan would toggle NumLock on the remote PC.
         if (scan == 0 || key == Keys.Pause)
             return 0;
+        if (scan == 0x36 && key is Keys.RShiftKey or Keys.ShiftKey) return scan;
         // Windows flags NumLock as extended, but RDP expects the plain 0x45 make code.
         return (details & 0x01000000) != 0 && key != Keys.NumLock ? 0xe000 | scan : scan;
     }

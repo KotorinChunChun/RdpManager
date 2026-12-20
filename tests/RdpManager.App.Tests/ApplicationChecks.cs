@@ -118,6 +118,22 @@ internal static partial class Program
             new("desktop-focus", VerifyDesktopFocusGate, "Only Enter and a left click request remote focus from the local surface"),
             new("capture-shortcut-menu", () => VerifyCaptureShortcutMenu(Catalog()),
                 "All twelve session presentations expose both capture shortcut commands"),
+            new("shift-0156", () =>
+            {
+                foreach (bool up in new[] { false, true })
+                foreach (bool ext in new[] { false, true })
+                foreach (var (key, scan) in new[] { (Keys.RShiftKey, 0x36), (Keys.ShiftKey, 0x36), (Keys.LShiftKey, 0x2a),
+                    (Keys.RControlKey, 0x1d), (Keys.RMenu, 0x38), (Keys.NumLock, 0x45) })
+                {
+                    bool extended = ext && scan != 0x2a;
+                    int expected = extended && scan is 0x1d or 0x38 ? 0xe000 | scan : scan;
+                    int flags = (extended ? 1 : 0) | (up ? 128 : 0);
+                    Require(RdpManager.Windows.NativeInput.KeyboardHookScan(key, scan, flags) ==
+                        (key == Keys.NumLock ? 0 : expected), $"hook {key} {flags}");
+                    Require(RdpManager.Windows.NativeInput.KeyMessageScan(key, scan << 16 | flags << 24) == expected,
+                        $"message {key} {flags}");
+                }
+            }, "Shift and extended keys, make and break"),
             new("focus-release", () => VerifyFocusRelease(Catalog()), "Alt+Ctrl gesture preserves other combinations and honors the saved checkbox"),
             new("rdp-file-import", () => VerifyImport(Catalog(), store, directory), "Import two RDP files through the picker"),
             new("running-rdp-import", () => VerifyRunningRdpImport(directory), "Running RDP settings, durable registration, cancellation, connection information and deletion"),
