@@ -3,6 +3,9 @@ namespace RdpManager.RemoteDesktop;
 internal sealed record RdpDisconnectInfo(int Reason, int Extended, string? Description, bool LogonUnconfirmed = false)
 {
     // ERRINFO_SERVER_REBOOT from the server's Set Error Info PDU.
+    internal const int LockedNtStatus = unchecked((int)0xc0000234);
+    internal static bool IsLockCode(int code) => code is LockedNtStatus or unchecked((int)0x80070775) or 1909;
+    internal bool AccountLocked => IsLockCode(Reason) || Extended == LockedNtStatus;
     internal bool IsServerReboot => Extended == 0x1a;
     internal bool AuthenticationRejected => LogonUnconfirmed ||
         Reason is 2055 or 2567 or 2823 or 3079 or 3335 or 3591 or 3847 or 4615 or 8455;

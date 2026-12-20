@@ -169,6 +169,21 @@ internal static partial class Program
             }
             preferences.SetValue(manager, oldPreferences with { AutoReconnect = true });
             disconnect.Invoke(window, [reboot]);
+            var locked = new RdpDisconnectInfo(RdpDisconnectInfo.LockedNtStatus, 0, null);
+            Require(locked.AccountLocked && !new RdpDisconnectInfo(0, 0, "locked").AccountLocked, "Ambiguous lock");
+            disconnect.Invoke(window, [locked]);
+            disconnect.Invoke(window, [new RdpDisconnectInfo(0, 0, null)]);
+            Require(!window.IsAwaitingCredentials && !window.IsRestarting && pages[window] == page &&
+                page.Text.Contains("ロック") && ButtonNamed(page, "今すぐ再接続").Visible, "Lock UI");
+            window.ReserveRetry(10);
+            window.ReserveRetry(2);
+            var due = typeof(SessionWindow).GetField("_reservation", flags)!;
+            Require((long)due.GetValue(window)! - Environment.TickCount64 is > 110000 and <= 120000, "Duplicate timer");
+            window.ReserveRetry(null);
+            Require(due.GetValue(window) == null, "Reservation not cancelled");
+            typeof(SessionWindow).GetField("_accountLocked", flags)!.SetValue(window, false);
+            disconnect.Invoke(window, [reboot]);
+            Console.WriteLine("PASS account lock, retained tab, replacement, cancellation, ambiguous failure");
             var denied = new RdpDisconnectInfo(2055, 0, "模擬の認証拒否", LogonUnconfirmed: true);
             disconnect.Invoke(window, [denied]);
             var timer = (System.Windows.Forms.Timer)typeof(SessionWindow).GetField("_networkRetryTimer", flags)!.GetValue(window)!;
@@ -235,8 +250,16 @@ internal static partial class Program
         var timer = (System.Windows.Forms.Timer)typeof(SessionWindow).GetField("_networkRetryTimer", flags)!.GetValue(window)!;
         connected.SetValue(window, true);
         disconnected.Invoke(window, [new RdpDisconnectInfo(1028, 0, null)]);
-        Require(timer.Enabled && window.Status == "自動再接続待ち" && !window.IsDisposed && events.Contains("接続中断"),
+        Require(timer.Enabled && window.Status == "自動再接続待ち" && !window.IsDisposed && events.Contains("通信断"),
             "The established tab was not retained during network loss.");
+        using (var other = NewWindow())
+        {
+            connected.SetValue(other, true);
+            disconnected.Invoke(other, [new RdpDisconnectInfo(1028, 0, null)]);
+            Require(!other.IsAutomaticReconnectPending && other.ConnectionFailureText.Contains("同じ接続先"),
+                "Duplicate retry for the same destination");
+            other.DisconnectAndClose();
+        }
         ButtonNamed(window, SessionWindow.StopReconnectCommand).PerformClick();
         Require(window.IsDisposed && !timer.Enabled && events.Contains("自動再接続を中止"),
             "The session toolbar did not cancel the pending retry.");

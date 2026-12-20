@@ -15,7 +15,7 @@ internal sealed partial class SessionWindow
 
     internal void ReconnectFromMenu()
     {
-        if (IsAwaitingCredentials)
+        if (_accountLocked || IsAwaitingCredentials)
             Start(_request);
         else if (_settings.Enabled)
             Reconnect(_request with { Options = CurrentOptions, SaveDefault = false, MatchWindow = false });
@@ -74,8 +74,15 @@ internal sealed partial class SessionWindow
     private void Start(SettingsRequest request, bool automatic = false, DualConnection? prepared = null,
         (string Account, byte[] Password)? manual = null)
     {
-        if (_closing || automatic && _credentialRecovery)
+        if (_closing || automatic && (_credentialRecovery || _accountLocked))
             return;
+        if (_accountLocked && _reservation.HasValue) ReserveRetry(null);
+        if (_accountLocked && Retrying.TryGetValue(RetryEndpoint, out var pending) && pending != this)
+        {
+            SetStatus(LockedStatus, LockNotice + " 同じ接続先で再接続を予約または実行中です。");
+            return;
+        }
+        if (!automatic) ReleaseRetry();
         if (manual is null && (_credentialRecovery || _manualAccount is not null))
         {
             if (automatic)
@@ -107,6 +114,7 @@ internal sealed partial class SessionWindow
                 _retryAttempt = 0;
             return;
         }
+        _accountLocked = false;
         if (manual is not null)
             _manualAccount = target.UserName;
         if (!automatic)
@@ -163,6 +171,7 @@ internal sealed partial class SessionWindow
             {
                 if (_view == view)
                 {
+                    if (RdpDisconnectInfo.IsLockCode(code)) { Disconnected(new(code, 0, null)); return; }
                     _fatalError = $"RDPクライアントのエラー（{code}）";
                     if (!IsRestarting)
                         ReportError(_fatalError);
@@ -186,6 +195,8 @@ internal sealed partial class SessionWindow
 
     private void HandleConnectionStartFailure(Exception ex)
     {
+        if (RdpDisconnectInfo.IsLockCode(ex.HResult)) { AccountLocked(); return; }
+        ReleaseRetry();
         _recordHistory?.Invoke("接続失敗", $"RDPの開始に失敗（0x{ex.HResult:X8}）");
         if (_credentialRecovery)
             WaitForCredentials(ex.Message);
@@ -202,6 +213,7 @@ internal sealed partial class SessionWindow
     {
         if (_closing || HasConnection)
             return;
+        ReleaseRetry();
         HasConnection = true;
         _layoutBackup = null;
         bool recovered = _credentialRecovery;
@@ -310,6 +322,9 @@ internal sealed partial class SessionWindow
         _automaticResizeTimer.Stop();
         _resizeTimer.Stop();
         _resizePending = null;
+        if (_accountLocked) return;
+        ReleaseRetry();
+        if (info.AccountLocked) { AccountLocked(); return; }
         if (_afterDisconnect is SettingsRequest restart)
         {
             _recordHistory?.Invoke("設定変更で再接続", "");
@@ -331,7 +346,8 @@ internal sealed partial class SessionWindow
             DisconnectAndClose();
             return;
         }
-        _recordHistory?.Invoke(info.IsServerReboot ? "接続先の再起動" : wasConnected ? "接続中断" : "接続失敗", detail);
+        _recordHistory?.Invoke(info.AuthenticationRejected ? "認証失敗" : info.Retryable ? "通信断" :
+            info.IsServerReboot ? "接続先の再起動" : wasConnected ? "接続中断" : "接続失敗", $"RDP {info.Reason}/{info.Extended}");
         if (_credentialRecovery || info.AuthenticationRejected)
         {
             WaitForCredentials(detail);
@@ -368,6 +384,7 @@ internal sealed partial class SessionWindow
 
     private void WaitForCredentials(string detail)
     {
+        ReleaseRetry();
         _credentialRecovery = true;
         _promptForPassword = true;
         _restartDeadline = 0;
@@ -383,6 +400,14 @@ internal sealed partial class SessionWindow
     private void WaitForReconnect()
     {
         ReleaseView();
+        if (!ClaimRetry())
+        {
+            _networkRetryTimer.Stop();
+            _restartDeadline = 0;
+            _retryAttempt = 0;
+            SetStatus("切断済み", "同じ接続先で再接続を予約または実行中です。");
+            return;
+        }
         int delay = RetryDelaysSeconds[Math.Min(_retryAttempt, RetryDelaysSeconds.Length - 1)];
         _retryAt = Environment.TickCount64 + delay * 1000L;
         _retrySeconds = -1;
@@ -396,6 +421,12 @@ internal sealed partial class SessionWindow
 
     private void TickNetworkRetry()
     {
+        if (_accountLocked)
+        {
+            if (!_closing && _reservation is long deadline && Environment.TickCount64 >= deadline)
+                Start(_request);
+            return;
+        }
         if (_credentialRecovery)
         {
             _networkRetryTimer.Stop();
@@ -406,6 +437,7 @@ internal sealed partial class SessionWindow
         {
             if (now >= _restartDeadline)
             {
+                ReleaseRetry();
                 _networkRetryTimer.Stop();
                 _restartDeadline = 0;
                 _retryAttempt = 0;
@@ -419,6 +451,7 @@ internal sealed partial class SessionWindow
         }
         if (_closing || !_preferences().AutoReconnect)
         {
+            ReleaseRetry();
             _networkRetryTimer.Stop();
             _retryAttempt = 0;
             if (!_closing)

@@ -304,6 +304,8 @@ internal sealed class DualMonitorView : Control
                             "「元の設定で再接続」で直前の画面構成に戻せます。");
                     case (byte)'R':
                         return new(3, 0x1a, null);
+                    case (byte)'K':
+                        return new(RdpDisconnectInfo.LockedNtStatus, 0, null);
                     case (byte)'Q':
                         return new(2055, 0, "資格情報が拒否されました。", LogonUnconfirmed: true);
                     case (byte)'E':

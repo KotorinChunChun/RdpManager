@@ -327,6 +327,10 @@ async fn connect() -> anyhow::Result<()> {
                     })
                 {
                     b"N"
+                } else if matches!(error.kind(), ConnectorErrorKind::Credssp(error)
+                    if error.nstatus == Some(NStatusCode::ACCOUNT_LOCKED_OUT))
+                {
+                    b"K"
                 } else if matches!(error.kind(), ConnectorErrorKind::AccessDenied)
                     || matches!(error.kind(), ConnectorErrorKind::Credssp(error)
                         if error.error_type == ErrorKind::LogonDenied
@@ -339,6 +343,7 @@ async fn connect() -> anyhow::Result<()> {
                 diag(diagnostics, match failure[0] {
                     b'T' => "certificate-rejected",
                     b'N' => "network-failed",
+                    b'K' => "account-locked",
                     b'Q' => "authentication-rejected",
                     _ => "negotiation-failed",
                 });

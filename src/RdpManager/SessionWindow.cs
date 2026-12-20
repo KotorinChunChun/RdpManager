@@ -116,7 +116,7 @@ internal sealed partial class SessionWindow : Form
     internal const string CredentialRetryCommand = "資格情報を入力して再接続";
     private const string CredentialRequired = "資格情報の確認が必要";
     internal bool IsAwaitingCredentials => _credentialRecovery && Status == CredentialRequired;
-    internal string TabCaption => IsAwaitingCredentials ? $"{ProfileName}（資格情報待ち）" : IsRestarting ? $"{ProfileName}（再起動中…）" : Status switch
+    internal string TabCaption => _accountLocked ? $"{ProfileName}（{LockedStatus}）" : IsAwaitingCredentials ? $"{ProfileName}（資格情報待ち）" : IsRestarting ? $"{ProfileName}（再起動中…）" : Status switch
     {
         "自動再接続待ち" => $"{ProfileName}（再接続待ち…）",
         "自動再接続中" => $"{ProfileName}（再接続中…）",
@@ -306,6 +306,8 @@ internal sealed partial class SessionWindow : Form
         UpdateRemoteMonitorCommands();
         _detailRetry = Ui.Button("再接続", (_, _) => ReconnectFromMenu(), primary: true);
         _detailRetry.Visible = false;
+        _schedule = Ui.Button("10分後に再接続 ▼", (_, _) => ScheduleRetry());
+        _schedule.Visible = false;
         _cancelCredentials = Ui.Button("中止", (_, _) => RequestDisconnect());
         _cancelCredentials.Visible = false;
         _cancelClipboardTransfer = Ui.Button("転送を中止", (_, _) => CancelClipboardTransfer());
@@ -319,7 +321,7 @@ internal sealed partial class SessionWindow : Form
         _detailRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _detailRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _detailRow.Controls.Add(_detail, 0, 0);
-        _detailRow.Controls.Add(Ui.Row(_detailRetry, _cancelCredentials, _cancelClipboardTransfer), 1, 0);
+        _detailRow.Controls.Add(Ui.Row(_detailRetry, _schedule, _cancelCredentials, _cancelClipboardTransfer), 1, 0);
         _layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent);
         _layout.Controls.Add(_toolbar, 0, 0);
         _layout.Controls.Add(_detailRow, 0, 1);
@@ -398,7 +400,7 @@ internal sealed partial class SessionWindow : Form
     private void SetStatus(string status, string? detail = null, bool notify = true)
     {
         Status = status;
-        HasConnectionFailure = status is "接続できません" or CredentialRequired ||
+        HasConnectionFailure = status is LockedStatus or "接続できません" or CredentialRequired ||
             status == "切断済み" && detail is not null;
         if (status is "自動再接続中" or "再起動中")
             ReportError($"{status}　{detail}", error: false);
@@ -451,9 +453,12 @@ internal sealed partial class SessionWindow : Form
     {
         bool show = !_fullScreen && _detail.Text.Length > 0;
         bool retry = show && HasConnectionFailure && !HasConnection;
-        _detailRetry.Text = IsAwaitingCredentials ? CredentialRetryCommand : "再接続";
+        _schedule.Visible = retry && _accountLocked;
+        _schedule.Text = _reservation.HasValue ? "予約を取り消す" : "10分後に再接続 ▼";
+        _cancelCredentials.Text = _accountLocked ? "切断" : "中止";
+        _detailRetry.Text = _accountLocked ? "今すぐ再接続" : IsAwaitingCredentials ? CredentialRetryCommand : "再接続";
         _detailRetry.Visible = retry;
-        _cancelCredentials.Visible = retry && IsAwaitingCredentials;
+        _cancelCredentials.Visible = retry && (IsAwaitingCredentials || _accountLocked);
         _cancelClipboardTransfer.Visible = show && _clipboardTransferVisible;
         _detailRow.Visible = show;
     }
@@ -541,6 +546,7 @@ internal sealed partial class SessionWindow : Form
             _fullScreenBar.Dispose();
             _resizeTimer.Dispose();
             _automaticResizeTimer.Dispose();
+            ReleaseRetry();
             _networkRetryTimer.Dispose();
             StopRecordingBeforeClose();
             _recordingTimer.Dispose();

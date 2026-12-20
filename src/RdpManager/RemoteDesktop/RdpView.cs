@@ -43,6 +43,11 @@ public sealed class RdpView : AxHost
                 Disconnected?.Invoke(reason);
             })),
             [7] = (Action<string, string>)ReceiveChannelData,
+            [22] = (Action<int>)(code =>
+            {
+                if (RdpDisconnectInfo.IsLockCode(code))
+                    Post(() => Disconnected?.Invoke(RdpDisconnectInfo.LockedNtStatus));
+            }),
             [10] = (Action<int>)(code => Post(() => FatalError?.Invoke(code))),
             [12] = (Action<int, int>)((width, height) => Post(() => RemoteDesktopSizeChanged?.Invoke(width, height))),
         };
