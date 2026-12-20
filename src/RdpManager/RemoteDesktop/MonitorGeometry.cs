@@ -24,8 +24,17 @@ internal static class MonitorGeometry
 
     internal static Point Snap(IReadOnlyList<Rectangle> screens, IReadOnlySet<int> selection, Point delta, int tolerance)
     {
+        return Snap(screens, selection, delta, tolerance, out _);
+    }
+
+    internal static Point Snap(IReadOnlyList<Rectangle> screens, IReadOnlySet<int> selection, Point delta,
+        int tolerance, out bool bothAxes)
+    {
+        bothAxes = false;
         var x = new HashSet<int>();
         var y = new HashSet<int>();
+        var nearbyX = new HashSet<int>();
+        var nearbyY = new HashSet<int>();
         foreach (int index in selection)
         {
             Rectangle moving = screens[index];
@@ -34,20 +43,26 @@ internal static class MonitorGeometry
             {
                 if (selection.Contains(other)) continue;
                 Rectangle fixedScreen = screens[other];
-                if (moving.Bottom + tolerance > fixedScreen.Top && moving.Top - tolerance < fixedScreen.Bottom)
-                    Add(x, moving.Left, moving.Right, fixedScreen.Left, fixedScreen.Right);
-                if (moving.Right + tolerance > fixedScreen.Left && moving.Left - tolerance < fixedScreen.Right)
-                    Add(y, moving.Top, moving.Bottom, fixedScreen.Top, fixedScreen.Bottom);
+                // A row or column may line up with a different screen from the one we touch.
+                Add(x, moving.Left, moving.Right, fixedScreen.Left, fixedScreen.Right);
+                Add(y, moving.Top, moving.Bottom, fixedScreen.Top, fixedScreen.Bottom);
+                if (moving.Bottom + tolerance >= fixedScreen.Top && moving.Top - tolerance <= fixedScreen.Bottom)
+                    Add(nearbyX, moving.Left, moving.Right, fixedScreen.Left, fixedScreen.Right);
+                if (moving.Right + tolerance >= fixedScreen.Left && moving.Left - tolerance <= fixedScreen.Right)
+                    Add(nearbyY, moving.Top, moving.Bottom, fixedScreen.Top, fixedScreen.Bottom);
             }
         }
 
         foreach (var adjustment in from dx in x.Append(0).Distinct()
                                    from dy in y.Append(0).Distinct()
+                                   where nearbyX.Contains(dx) || nearbyY.Contains(dy)
                                    orderby (x.Contains(dx) ? 0 : 1) + (y.Contains(dy) ? 0 : 1),
                                            Math.Abs(dx) + Math.Abs(dy)
                                    select new Point(delta.X + dx, delta.Y + dy))
         {
-            if (IsValid(Translate(screens, selection, adjustment))) return adjustment;
+            if (!IsValid(Translate(screens, selection, adjustment))) continue;
+            bothAxes = x.Contains(adjustment.X - delta.X) && y.Contains(adjustment.Y - delta.Y);
+            return adjustment;
         }
         return delta;
 
@@ -105,6 +120,66 @@ internal static class MonitorGeometry
             }
             y = nextY;
         }
+        return result;
+    }
+
+    internal static int GridColumns(IReadOnlyList<Rectangle> screens)
+    {
+        if (screens.Count < 2) return 0;
+        int top = screens.Min(s => s.Top);
+        int columns = screens.Count(s => s.Top == top);
+        if (columns == screens.Count) return 0; // A single row continues horizontally.
+        var ordered = screens.OrderBy(s => s.Top).ThenBy(s => s.Left).ToArray();
+        var expected = ArrangeGrid(ordered, columns);
+        int dx = ordered[0].Left, dy = ordered[0].Top;
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            expected[i].Offset(dx, dy);
+            if (ordered[i] != expected[i]) return 0;
+        }
+        return columns;
+    }
+
+    // Match relative centers, giving each output one screen before starting another round.
+    internal static int[] AssignByPosition(IReadOnlyList<Rectangle> remote, IReadOnlyList<Rectangle> local)
+    {
+        static PointF[] Centers(IReadOnlyList<Rectangle> screens)
+        {
+            var bounds = screens.Aggregate(Rectangle.Union);
+            return screens.Select(r => new PointF(
+                (r.Left - bounds.Left + r.Width / 2f) / bounds.Width,
+                (r.Top - bounds.Top + r.Height / 2f) / bounds.Height)).ToArray();
+        }
+
+        PointF[] sources = Centers(remote), targets = Centers(local);
+        double Cost(int i, int j) => Math.Pow(sources[i].X - targets[j].X, 2) +
+                                     Math.Pow(sources[i].Y - targets[j].Y, 2);
+        var result = Enumerable.Repeat(-1, sources.Length).ToArray();
+        var used = new int[targets.Length];
+        for (int k = 0; k < result.Length; k++)
+        {
+            int least = used.Min();
+            var best = (from i in Enumerable.Range(0, sources.Length) where result[i] < 0
+                        from j in Enumerable.Range(0, targets.Length) where used[j] == least
+                        orderby Cost(i, j)
+                        select (i, j)).First();
+            result[best.i] = best.j;
+            used[best.j]++;
+        }
+        // Improve crossing assignments without changing the number on each output.
+        bool changed;
+        do
+        {
+            changed = false;
+            for (int i = 0; i < result.Length; i++)
+                for (int j = i + 1; j < result.Length; j++)
+                {
+                    int a = result[i], b = result[j];
+                    if (Cost(i, b) + Cost(j, a) + 1e-8 >= Cost(i, a) + Cost(j, b)) continue;
+                    (result[i], result[j]) = (b, a);
+                    changed = true;
+                }
+        } while (changed);
         return result;
     }
 

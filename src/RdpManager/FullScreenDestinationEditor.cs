@@ -28,7 +28,22 @@ internal sealed class FullScreenDestinationEditor : EditorForm
     private readonly Control _arrangeTools;
     private readonly Control _resolutionRow;
     private readonly Panel _localDivider = new() { Height = 1, BackColor = SystemColors.ControlDark };
-    private readonly NumericUpDown _count = new() { Minimum = 1 };
+    private sealed class ScreenCountInput : NumericUpDown
+    {
+        private int _wheel;
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (e is HandledMouseEventArgs handled) handled.Handled = true;
+            _wheel += e.Delta;
+            int steps = _wheel / SystemInformation.MouseWheelScrollDelta;
+            _wheel %= SystemInformation.MouseWheelScrollDelta;
+            if (steps != 0) Value = Math.Clamp(Value + steps, Minimum, Maximum);
+        }
+    }
+
+    private readonly NumericUpDown _count = new ScreenCountInput { Minimum = 1 };
+    private readonly Button _collect;
+    private readonly Button _distribute;
     private readonly Panel _remoteMap = new() { Height = 148, BackColor = Ui.Sidebar };
     private readonly Panel _localMap = new() { Height = 178, BackColor = Ui.Sidebar };
     private readonly ResolutionComboBox _resolution = new()
@@ -202,7 +217,14 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         AddField("", _localDivider);
         _localMap.AccessibleName = "最大化時のモニター";
         AddField("最大化時のモニター", _localMap);
-        AddField("全画面で使う枚数", _localCount);
+        _collect = Ui.Button("1枚に集約 ▼", (_, _) => ChooseSingleDestination());
+        _distribute = Ui.Button("位置で自動割り当て", (_, _) =>
+        {
+            int[] assignment = MonitorGeometry.AssignByPosition(_geometry, _monitors.Select(m => m.Bounds).ToArray());
+            for (int i = 0; i < assignment.Length; i++) _placement[i] = _monitors[assignment[i]];
+            RefreshMaps();
+        });
+        AddField("全画面で使う枚数", Ui.Row(_localCount, _collect, _distribute));
         AddField("", _configurationNotice);
         _opening.SelectedIndexChanged += (_, _) => RefreshMode();
         _standardScope.SelectedIndexChanged += (_, _) => RefreshMaps();
@@ -232,6 +254,26 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         SetFieldVisible(_selectedDetails, !UsesStandard);
         SetFieldVisible(_resolutionRow, !UsesStandard);
         SetFieldVisible(_standardScope, UsesStandard);
+        RefreshMaps();
+    }
+
+    private void ChooseSingleDestination()
+    {
+        var menu = new ContextMenuStrip();
+        foreach (var monitor in _monitors)
+        {
+            var item = new ToolStripMenuItem($"{monitor.Caption}{(monitor.Primary ? "（主）" : "")}　{monitor.Bounds.Width} × {monitor.Bounds.Height}")
+                { Checked = _placement.All(m => m == monitor) };
+            item.Click += (_, _) => AssignAll(monitor);
+            menu.Items.Add(item);
+        }
+        menu.Closed += (_, _) => menu.Dispose();
+        menu.Show(_collect, new Point(0, _collect.Height));
+    }
+
+    internal void AssignAll(DesktopMonitor monitor)
+    {
+        for (int i = 0; i < _placement.Count; i++) _placement[i] = monitor;
         RefreshMaps();
     }
 
@@ -324,7 +366,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         var button = new Button
         {
             FlatStyle = FlatStyle.Flat, AccessibleName = name, ForeColor = Color.White,
-            UseVisualStyleBackColor = false, UseMnemonic = false, AutoEllipsis = true
+            UseVisualStyleBackColor = false, UseMnemonic = false, AutoEllipsis = false
         };
         button.FlatAppearance.BorderColor = Color.White;
         return button;
@@ -332,6 +374,8 @@ internal sealed class FullScreenDestinationEditor : EditorForm
 
     private void ChangeCount(int count)
     {
+        int columns = count > _geometry.Count ? MonitorGeometry.GridColumns(_geometry) : 0;
+        int previous = _geometry.Count;
         if (count < _sizes.Count)
         {
             _sizes.RemoveRange(count, _sizes.Count - count);
@@ -350,6 +394,19 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             _geometry.Add(new Rectangle(edge.Right, edge.Top, size.Width, size.Height));
             _ratioLocks.Add(_ratioLocks[0]);
             _screenIds.Add(Guid.NewGuid());
+        }
+        if (columns > 0)
+        {
+            int[] order = Enumerable.Range(0, previous)
+                .OrderBy(i => _geometry[i].Top).ThenBy(i => _geometry[i].Left)
+                .Concat(Enumerable.Range(previous, count - previous)).ToArray();
+            var grid = MonitorGeometry.ArrangeGrid(order.Select(i => _geometry[i]).ToArray(), columns);
+            var origin = _geometry[order[0]].Location;
+            for (int i = previous; i < count; i++)
+            {
+                grid[i].Offset(origin);
+                _geometry[i] = grid[i];
+            }
         }
         CreateRemoteTiles();
         SelectScreen(Math.Min(_selected, count - 1));
@@ -542,9 +599,11 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         double scale = (double)screen.Width / Math.Max(1, _dragBounds.Width);
         Point requested = new((int)Math.Round(delta.X * scale), (int)Math.Round(delta.Y * scale));
         bool free = (ModifierKeys & Keys.Alt) != 0;
+        bool bothAxes = false;
         _dragTarget = free ? requested : MonitorGeometry.Snap(_geometry, _selectedScreens, requested,
-            Math.Max(1, (int)Math.Ceiling(LogicalToDeviceUnits(8) * scale)));
+            Math.Max(1, (int)Math.Ceiling(LogicalToDeviceUnits(8) * scale)), out bothAxes);
         _drop = free || _selectedScreens.Count > 1 ? null : DropAt(index, _remoteMap.PointToClient(Cursor.Position));
+        if (bothAxes && _drop is { Insert: true }) _drop = null;
         PositionTiles();
         foreach (int selected in _selectedScreens)
         {
@@ -674,7 +733,14 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         {
             var tile = _localTiles[index];
             tile.Bounds = monitorRectangles[index];
-            FitLabel(tile, $"{tile.AccessibleName}\n{tile.AccessibleDescription}", $"{index + 1}");
+            var monitor = _monitors[index];
+            var ids = Enumerable.Range(0, _placement.Count).Where(i => _placement[i] == monitor)
+                .Select(i => i + 1).ToArray();
+            string compact = UsesStandard || ids.Length == 0 ? tile.AccessibleDescription ?? "" :
+                ids.Length > 1 && ids[^1] - ids[0] == ids.Length - 1 ? $"画面 {ids[0]}～{ids[^1]}" :
+                $"画面 {string.Join(", ", ids)}";
+            FitLabel(tile, $"{tile.AccessibleName}\n{compact}",
+                $"{monitor.Number}{(monitor.Primary ? " 主" : "")}\n{(ids.Length > 0 && !UsesStandard ? $"{ids.Length}枚" : compact)}");
         }
     }
 
@@ -691,7 +757,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
                     font = new Font(Font.FontFamily, points);
                     _diagramFonts.Add(points, font);
                 }
-                Size measured = TextRenderer.MeasureText(label, font, available, flags);
+                Size measured = TextRenderer.MeasureText(label, font, new Size(available.Width, int.MaxValue), flags);
                 if (measured.Width > available.Width || measured.Height > available.Height) continue;
                 tile.Font = font;
                 tile.Text = label;
@@ -709,6 +775,8 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             tile.AccessibleDescription = $"{_sizes[index]}、表示先 {_placement[index].Caption}";
             tile.BackColor = index == _selected ? Ui.Accent : _selectedScreens.Contains(index) ? Color.MidnightBlue : Ui.Sidebar;
         }
+        _collect.Visible = _distribute.Visible = !UsesStandard;
+        _distribute.Enabled = _monitors.Length > 1 && _sizes.Count > 1;
         bool standardAll = UsesStandard && _standardScope.SelectedIndex == 0;
         for (int index = 0; index < _monitors.Length; index++)
         {
@@ -722,6 +790,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
                 description = "未使用";
             tile.Text = $"{tile.AccessibleName}\n{description}";
             tile.AccessibleDescription = description;
+            _hints.SetToolTip(tile, $"{tile.AccessibleName}　{monitor.Bounds.Width} × {monitor.Bounds.Height}\n{description}");
             tile.Enabled = !standardAll;
             bool highlighted = UsesStandard ? description == "使用" : _placement[_selected] == monitor;
             tile.BackColor = highlighted ? Ui.Accent : Ui.Sidebar;

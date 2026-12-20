@@ -39,9 +39,56 @@ internal static partial class Program
         Require(progress.DescribeWait(multipleMonitors: true) == "本体での初回描画", "The paint stage was lost.");
     }
 
+    private static void VerifyGridAndDestinations()
+    {
+        Rectangle[] offset = [new(0, 0, 800, 600), new(0, 600, 800, 600), new(800, 600, 800, 600),
+            new(1600, 600, 800, 600), new(1600, 0, 800, 600)];
+        Require(MonitorGeometry.Snap(offset, new HashSet<int> { 4 }, new Point(7, 8), 8, out bool both)
+            == Point.Empty && both, "Two-edge snap at the tolerance boundary failed.");
+        var layout = EmbeddedMonitorLayout.FromGeometry(MonitorGeometry.ArrangeGrid(
+            Enumerable.Repeat(new Rectangle(0, 0, 800, 600), 4).ToArray(), 2), [true, true, true, true]);
+        var left = new DesktopMonitor("left", new Rectangle(-1920, 0, 1920, 1080), false, 2);
+        var right = new DesktopMonitor("right", new Rectangle(0, 0, 1920, 1080), true, 1);
+        var upper = new DesktopMonitor("above", new Rectangle(-1920, -1080, 1920, 1080), false, 3);
+        using var dialog = new FullScreenDestinationEditor([right, left, upper], [left, left, right, right],
+            0, layout, new(800, 600), new ResolutionPresetStore());
+        dialog.Show();
+        dialog.Size = dialog.MinimumSize;
+        dialog.PerformLayout();
+        var field = ControlOf<NumericUpDown>(dialog, c => c.AccessibleName == "リモート画面の枚数");
+        void Wheel(int delta) => field.GetType().GetMethod("OnMouseWheel",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .Invoke(field, [new HandledMouseEventArgs(MouseButtons.None, 0, 0, 0, delta)]);
+        Wheel(60);
+        Require(field.Value == 4, "A fractional wheel step changed the count.");
+        Wheel(60);
+        Require(field.Value == 5, "One wheel step did not add exactly one screen.");
+        Wheel(-120);
+        Require(field.Value == 4, "Wheel down skipped a screen.");
+        ButtonNamed(dialog, "画面を追加").PerformClick();
+        dialog.AssignAll(right);
+        var tile = ButtonNamed(dialog, "モニター 1（主）");
+        Require(tile.AccessibleDescription!.Contains("画面 5") && tile.Text.Length != 0 &&
+            !tile.AutoEllipsis && tile.Width > 0 && tile.Height > 0, "Assigned screen summary missing.");
+        var distribute = ButtonNamed(dialog, "位置で自動割り当て");
+        var collect = ButtonNamed(dialog, "1枚に集約 ▼");
+        Require(collect.Visible && distribute.Visible && collect.Right <= distribute.Left &&
+            distribute.Right <= distribute.Parent!.ClientSize.Width, "Destination buttons are clipped.");
+        distribute.PerformClick();
+        ((Button)dialog.AcceptButton!).PerformClick();
+        Require(dialog.LayoutResult is { } result && result.Monitors.Length == 5 &&
+            result.Monitors[4].Location == new Point(0, 1200) &&
+            result.ScreenIds.Take(4).SequenceEqual(layout.ScreenIds) &&
+            dialog.Result.Distinct().Count() == 3, "Grid growth or display assignment failed.");
+        Require(MonitorGeometry.AssignByPosition(layout.Monitors, [right.Bounds, left.Bounds])
+            .SequenceEqual(new[] { 1, 0, 1, 0 }), "Physical monitor order overrode geometry.");
+        Console.WriteLine($"PASS grid 2x2 + 1, wheel, snap, assignment at {dialog.DeviceDpi} dpi");
+    }
+
     private static void VerifyVirtualMonitors0152()
     {
         VerifyConnectionProgress();
+        VerifyGridAndDestinations();
         const int maximum = VirtualMonitorLimits.MaximumCount;
         Require(maximum == 15, "The embedded connection must accept at most fifteen screens.");
         var dimensions = Enumerable.Range(0, maximum).Select(index =>
