@@ -286,7 +286,7 @@ internal sealed class DualMonitorView : Control
                     case (byte)'P':
                         await pipe.ReadExactlyAsync(audioHeader, read);
                         int clipboardSize = BinaryPrimitives.ReadInt32LittleEndian(audioHeader);
-                        if (clipboardSize is <= 0 or > 65535)
+                        if (clipboardSize is <= 0 or > 384 * 1024)
                             return new(0, 0, "クリップボードの通知サイズが無効です。");
                         var clipboardPacket = new byte[clipboardSize];
                         await pipe.ReadExactlyAsync(clipboardPacket, read);
@@ -299,7 +299,9 @@ internal sealed class DualMonitorView : Control
                     case (byte)'N':
                         return new(516, 0, "接続先とのネットワーク接続を確立できません。");
                     case (byte)'L':
-                        return new(0, 0, "リモートのWindowsが指定したモニター構成を受け付けませんでした。");
+                        return new(0, 0, $"リモートのWindowsが指定した{MonitorLayout.Monitors.Length}画面の構成を受け付けませんでした。" +
+                            "接続先のポリシー（最大モニター数・最大解像度）で制限されている可能性があります。" +
+                            "「元の設定で再接続」で直前の画面構成に戻せます。");
                     case (byte)'R':
                         return new(3, 0x1a, null);
                     case (byte)'Q':
@@ -567,11 +569,11 @@ internal sealed class DualMonitorView : Control
 
     private bool SendClipboardPacket(byte[] payload)
     {
-        if (_closing || _process is null || payload.Length > ushort.MaxValue)
+        if (_closing || _process is null || payload.Length > 2 * 1024 * 1024)
             return false;
         var frame = new byte[7 + payload.Length];
         frame[0] = (byte)'P';
-        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(1), (ushort)payload.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(1), payload.Length);
         payload.CopyTo(frame, 7);
         try
         {

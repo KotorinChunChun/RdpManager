@@ -91,11 +91,23 @@ internal sealed partial class SessionWindow
                 RdpView.LocalClipboardIsDisabled() ? ClipboardMode.Off : PreferredClipboardMode);
             _dualView = view;
             if (view.NativeClipboard is { } clipboard)
+            {
+                clipboard.AllowClipboard = () => HasConnection && _dualView == view &&
+                    PreferredClipboardMode != ClipboardMode.Off && !RdpView.LocalClipboardIsDisabled();
                 clipboard.ReadyChanged += () =>
                 {
                     if (_dualView == view && !_closing)
                         UpdateClipboardTools(busy: !HasConnection);
                 };
+                clipboard.ProgressChanged += progress =>
+                {
+                    if (_dualView == view && !_closing) ShowClipboardProgress(progress);
+                };
+                clipboard.TransferFailed += reason =>
+                {
+                    if (_dualView == view && !_closing) ReportError(reason);
+                };
+            }
             if (_selectedRemoteScreenIds is { } selectedIds)
             {
                 _selectedRemoteScreens = selectedIds.Select(id => Array.IndexOf(connection.Layout.ScreenIds, id))
@@ -111,11 +123,12 @@ internal sealed partial class SessionWindow
             if (request.FullScreenDestinations is { } destinations)
                 RememberFullScreenDestinations(destinations);
             view.SelectMonitors(_selectedRemoteScreens);
-            view.Enter += (_, _) => view.BeginInvoke(() =>
+            view.GotFocus += (_, _) =>
             {
-                if (_dualView == view && HasRemoteFocus(NativeInput.FocusedWindow))
-                    RemoteInputFocused?.Invoke();
-            });
+                if (_dualView != view) return;
+                ActivateClipboardInput();
+                RemoteInputFocused?.Invoke();
+            };
             _surface.Controls.Add(view);
             if (_fullScreen)
                 UpdateFullScreenOutputs();
@@ -212,34 +225,60 @@ internal sealed partial class SessionWindow
         _monitorResolutionMenu.Show(anchor, new Point(0, anchor.Height));
     }
 
+    private const int MaximumCombinationScreens = 4;
+
     private void AddDualLayoutChoice(string label, int[]? screens, ToolStripItemCollection? menu = null)
     {
         var item = new ToolStripMenuItem(label)
         {
             Checked = screens is null ? _selectedRemoteScreens is null : screens.SequenceEqual(_selectedRemoteScreens ?? [])
         };
-        item.Click += (_, _) =>
-        {
-            if (_fullScreen && screens is [int])
-                _singleOutputMonitor = _monitorSwitchOrigin ?? _fullScreenAnchor;
-            else
-                _singleOutputMonitor = null;
-            _selectedRemoteScreens = screens;
-            _selectedRemoteScreenIds = screens is null || _dualView is not { } activeView ? null :
-                screens.Select(index => activeView.MonitorLayout.ScreenIds[index]).ToArray();
-            _dualLayoutMenu.Close();
-            _dualView?.SelectMonitors(screens);
-            foreach (var choice in _dualLayoutMenu.Items.OfType<ToolStripMenuItem>())
-            {
-                choice.Checked = choice == item;
-                foreach (var nested in choice.DropDownItems.OfType<ToolStripMenuItem>())
-                    nested.Checked = nested == item;
-            }
-            if (_fullScreen)
-                UpdateFullScreenOutputs();
-            UpdateDualDesktopSize();
-        };
+        item.Tag = screens;
+        item.Click += (_, _) => SelectRemoteScreens(screens);
         (menu ?? _dualLayoutMenu.Items).Add(item);
+    }
+
+    private void SelectRemoteScreens(int[]? screens)
+    {
+        if (_fullScreen && screens is [int])
+            _singleOutputMonitor = _monitorSwitchOrigin ?? _fullScreenAnchor;
+        else
+            _singleOutputMonitor = null;
+        if (screens is not null && _dualView is { } current && screens.Length == current.MonitorLayout.Monitors.Length)
+            screens = null;
+        _selectedRemoteScreens = screens;
+        _selectedRemoteScreenIds = screens is null || _dualView is not { } activeView ? null :
+            screens.Select(index => activeView.MonitorLayout.ScreenIds[index]).ToArray();
+        _dualLayoutMenu.Close();
+        _dualView?.SelectMonitors(screens);
+        SyncDualLayoutChecks();
+        if (_fullScreen)
+            UpdateFullScreenOutputs();
+        UpdateDualDesktopSize();
+    }
+
+    private void SyncDualLayoutChecks()
+    {
+        bool Matches(ToolStripMenuItem choice) => choice.Name == MultipleScreensChoice
+            ? _selectedRemoteScreens is { Length: > 1 } selected && !_dualLayoutMenu.Items.OfType<ToolStripMenuItem>()
+                .Any(other => other.Tag is int[] screens && screens.SequenceEqual(selected))
+            : choice.Tag is int[] screens ? screens.SequenceEqual(_selectedRemoteScreens ?? []) : _selectedRemoteScreens is null;
+        foreach (var choice in _dualLayoutMenu.Items.OfType<ToolStripMenuItem>())
+        {
+            choice.Checked = choice.DropDownItems.Count == 0 && Matches(choice);
+            foreach (var nested in choice.DropDownItems.OfType<ToolStripMenuItem>())
+                nested.Checked = Matches(nested);
+        }
+    }
+
+    private const string MultipleScreensChoice = "MultipleScreens";
+
+    private void ChooseMultipleScreens(IReadOnlyList<ResolutionPreset> resolutions)
+    {
+        _dualLayoutMenu.Close();
+        using var dialog = new ScreenSelectionDialog(resolutions, _selectedRemoteScreens);
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            SelectRemoteScreens(dialog.SelectedScreens);
     }
 
     private void UpdateDualDesktopSize()
@@ -286,6 +325,15 @@ internal sealed partial class SessionWindow
             AddDualLayoutChoice($"画面 {index + 1}（{resolutions[index]}）", [index]);
         if (resolutions.Length > 2)
             _dualLayoutMenu.Items.Add(new ToolStripSeparator());
+        if (resolutions.Length > MaximumCombinationScreens)
+        {
+            // Five or more screens have 25 or more combinations; one checklist replaces the shortcuts.
+            var multiple = new ToolStripMenuItem("複数選択…") { Name = MultipleScreensChoice };
+            multiple.Click += (_, _) => ChooseMultipleScreens(resolutions);
+            _dualLayoutMenu.Items.Add(multiple);
+            SyncDualLayoutChecks();
+            return;
+        }
         for (int countSelected = 2; countSelected < resolutions.Length; countSelected++)
         {
             var group = resolutions.Length == 4 ? new ToolStripMenuItem($"{countSelected}画面を表示") : null;

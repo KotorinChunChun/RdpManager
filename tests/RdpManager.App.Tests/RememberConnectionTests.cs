@@ -43,9 +43,14 @@ internal static partial class Program
             var picker = ControlOf<ResolutionComboBox>(dialog);
             var width = ControlOf<NumericUpDown>(dialog, input => input.AccessibleName == "横幅");
             var aspect = ControlOf<CheckBox>(dialog, check => check.Text == "縦横比を固定");
-            Require(!rememberControl.Checked && !width.Enabled && picker.Visible && width.Visible &&
-                picker.PointToScreen(Point.Empty).Y < width.PointToScreen(Point.Empty).Y && aspect.Left < width.Left,
-                "A reopened profile lost its opt-out or displayed the custom inputs in the wrong position.");
+            Require(!rememberControl.Checked, "A reopened profile lost its opt-out.");
+            var pickerBounds = picker.RectangleToScreen(picker.ClientRectangle);
+            var aspectBounds = aspect.RectangleToScreen(aspect.ClientRectangle);
+            var widthBounds = width.RectangleToScreen(width.ClientRectangle);
+            Require(!width.Enabled && picker.Visible && aspect.Visible && width.Visible &&
+                pickerBounds.Right <= aspectBounds.Left && aspectBounds.Right <= widthBounds.Left &&
+                pickerBounds.Top < widthBounds.Bottom && widthBounds.Top < pickerBounds.Bottom,
+                "The aspect lock and disabled custom inputs were not on the right of the resolution picker.");
             picker.SelectedItem = ResolutionComboBox.CustomChoice;
             typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", flags)!.Invoke(picker, [EventArgs.Empty]);
             Require(width.Enabled, "The custom selection did not enable the numeric input.");

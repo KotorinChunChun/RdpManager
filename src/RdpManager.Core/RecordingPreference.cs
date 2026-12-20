@@ -18,10 +18,10 @@ public sealed record RecordingPreference(string Directory, RecordingFormat Forma
             throw new InvalidDataException($"録画タイトルは制御文字を含まない{TitleMaxLength}文字以内で入力してください。");
         if (Microphone is not null && (string.IsNullOrWhiteSpace(Microphone) || Microphone.Length > 512 || Microphone.Any(char.IsControl)))
             throw new InvalidDataException("録画する録音機器の指定を確認してください。");
-        if (ScreenIds is { } ids && (ids.Length == 0 || ids.Length > VirtualMonitorLimits.MaximumCount ||
+        if (ScreenIds is { } ids && (ids.Length == 0 || ids.Length > VirtualMonitorLimits.StoredMaximumCount ||
             ids.Any(id => id == Guid.Empty) || ids.Distinct().Count() != ids.Length))
             throw new InvalidDataException("録画する画面の指定が正しくありません。");
-        if (ScreenMask < 0 || ScreenMask >= 1 << VirtualMonitorLimits.MaximumCount)
+        if (ScreenMask < 0 || ScreenMask >= 1 << VirtualMonitorLimits.StoredMaximumCount)
             throw new InvalidDataException("録画する画面を確認してください。");
         if (!Enum.IsDefined(Format) || (Format == RecordingFormat.Mp4 ? Fps != 30 : Fps is not (1 or 2 or 5 or 10)) ||
             Format != RecordingFormat.Mp4 && (Microphone is not null || RemoteAudio))

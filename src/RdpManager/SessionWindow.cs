@@ -30,7 +30,7 @@ internal sealed partial class SessionWindow : Form
     private long _restartDeadline;
     private int _retryAttempt;
     private int _retrySeconds;
-    private readonly Action<SessionWindow>? _selectClipboardTarget;
+    private readonly Action<SessionWindow, bool>? _selectClipboardTarget;
     private readonly Func<SessionWindow, bool>? _isClipboardTarget;
     private readonly System.Windows.Forms.Timer _clipboardTimer = new() { Interval = 900 };
     private readonly TextClipboardSync _textClipboard = new();
@@ -47,6 +47,8 @@ internal sealed partial class SessionWindow : Form
     private readonly TableLayoutPanel _detailRow;
     private readonly Button _detailRetry;
     private readonly Button _cancelCredentials;
+    private readonly Button _cancelClipboardTransfer;
+    private bool _clipboardTransferVisible;
     private readonly ToolTip _hint = new();
     private readonly Button _retry;
     private readonly Button _rollback;
@@ -89,6 +91,7 @@ internal sealed partial class SessionWindow : Form
     private SettingsRequest _request;
     private SessionOptions? _working;
     private SessionOptions? _backup;
+    private SettingsRequest? _layoutBackup;
     private SettingsRequest? _resizePending;
     private SettingsRequest? _afterDisconnect;
     private string? _fatalError;
@@ -162,7 +165,7 @@ internal sealed partial class SessionWindow : Form
         Action<Guid> markConnected, Func<Guid, SessionOptions, bool> saveDefaults, Action updated,
         ResolutionPresetStore? resolutions = null, Action<SessionWindow>? hideHost = null, bool isTest = false,
         ScreenshotPreferences? screenshots = null, Func<bool>? connectionMenuOpen = null,
-        Func<GlobalPreferences>? preferences = null, Action<SessionWindow>? selectClipboardTarget = null,
+        Func<GlobalPreferences>? preferences = null, Action<SessionWindow, bool>? selectClipboardTarget = null,
         Func<SessionWindow, bool>? isClipboardTarget = null, Action<string, string>? recordHistory = null,
         Action<SessionWindow>? closeDetached = null, Action<SessionWindow, Point>? detachAt = null,
         Func<Guid, bool, bool>? saveClipboardOverride = null, Func<Guid, int?, bool>? savePinColor = null,
@@ -278,7 +281,12 @@ internal sealed partial class SessionWindow : Form
         _retry = new ToolbarButton("再接続", ToolbarIcon.Reconnect, _hint, (_, _) => Start(_request), primary: true);
         _rollback = new ToolbarButton("元の設定で再接続", ToolbarIcon.Undo, _hint, (_, _) =>
         {
-            if (_backup is not null)
+            if (_layoutBackup is { } layout)
+            {
+                _layoutBackup = null;
+                Start(layout with { SaveDefault = false, MatchWindow = false });
+            }
+            else if (_backup is not null)
                 Start(_request with { Options = _backup, SaveDefault = false, MatchWindow = false });
         });
         _disconnectButton = new ToolbarButton("切断", ToolbarIcon.Disconnect, _hint, (_, _) => RequestToolbarClose());
@@ -300,6 +308,8 @@ internal sealed partial class SessionWindow : Form
         _detailRetry.Visible = false;
         _cancelCredentials = Ui.Button("中止", (_, _) => RequestDisconnect());
         _cancelCredentials.Visible = false;
+        _cancelClipboardTransfer = Ui.Button("転送を中止", (_, _) => CancelClipboardTransfer());
+        _cancelClipboardTransfer.Visible = false;
         _detailRow = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -309,7 +319,7 @@ internal sealed partial class SessionWindow : Form
         _detailRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _detailRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _detailRow.Controls.Add(_detail, 0, 0);
-        _detailRow.Controls.Add(Ui.Row(_detailRetry, _cancelCredentials), 1, 0);
+        _detailRow.Controls.Add(Ui.Row(_detailRetry, _cancelCredentials, _cancelClipboardTransfer), 1, 0);
         _layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent);
         _layout.Controls.Add(_toolbar, 0, 0);
         _layout.Controls.Add(_detailRow, 0, 1);
@@ -338,7 +348,7 @@ internal sealed partial class SessionWindow : Form
         _detailRow.VisibleChanged += (_, _) => FitDetachedWindow();
         _surface.EnterRemote += () =>
         {
-            _selectClipboardTarget?.Invoke(this);
+            ActivateClipboardInput();
             _view?.Focus();
             _dualView?.Focus();
         };
@@ -362,10 +372,12 @@ internal sealed partial class SessionWindow : Form
         SetStatus("接続待ち", notify: false);
     }
 
-    internal void FocusLocally()
+    internal void FocusLocally() => _surface.Focus();
+
+    private void ActivateClipboardInput()
     {
-        _selectClipboardTarget?.Invoke(this);
-        _surface.Focus();
+        if (HasConnection && _presentation.Visible)
+            _selectClipboardTarget?.Invoke(this, true);
     }
 
     internal event Action? RemoteInputFocused;
@@ -418,7 +430,7 @@ internal sealed partial class SessionWindow : Form
             _keyMenu.Close();
         bool canRetry = !HasConnection && !busy && !IsAwaitingCredentials;
         _toolbar.SetAvailable(canRetry, _retry);
-        _toolbar.SetAvailable(canRetry && _backup is not null && _backup != _request.Options, _rollback);
+        _toolbar.SetAvailable(canRetry && (_layoutBackup is not null && _layoutBackup != _request || _backup is not null && _backup != _request.Options), _rollback);
         ScheduleAutomaticResize();
         if (notify)
             _updated();
@@ -442,6 +454,7 @@ internal sealed partial class SessionWindow : Form
         _detailRetry.Text = IsAwaitingCredentials ? CredentialRetryCommand : "再接続";
         _detailRetry.Visible = retry;
         _cancelCredentials.Visible = retry && IsAwaitingCredentials;
+        _cancelClipboardTransfer.Visible = show && _clipboardTransferVisible;
         _detailRow.Visible = show;
     }
 
@@ -455,6 +468,7 @@ internal sealed partial class SessionWindow : Form
         _fileDrop?.Close();
         _clipboardTimer.Stop();
         _textClipboard.Reset();
+        _clipboardTransferVisible = false;
         if (_dualView is { } dual)
         {
             _dualView = null;

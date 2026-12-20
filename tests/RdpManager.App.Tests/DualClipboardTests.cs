@@ -2,6 +2,8 @@ using System.Collections.Specialized;
 using System.Diagnostics;
 using System.Drawing.Imaging;
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using System.Text.Json;
 using RdpManager.Core;
@@ -12,42 +14,124 @@ internal static class DualClipboardTests
     private sealed record Notice(string Kind, uint Id, uint Offer, string[] Paths);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    internal static int Run(string executable)
+    internal static int Run(string executable, bool large = false, bool boundary = false, long fileBytes = 820_000_000)
     {
-        using var form = new Form { Text = "クリップボードのRDP回帰試験" };
+        using var loop = new ApplicationContext();
+        using var timer = new System.Windows.Forms.Timer { Interval = 1 };
         using var directory = new TemporaryDirectory();
         int result = 1;
-        form.Shown += async (_, _) =>
+        timer.Tick += async (_, _) =>
         {
+            timer.Stop();
             try
             {
-                await VerifyAsync(form, directory.Root, executable, dual: false);
-                await VerifyAsync(form, directory.Root, executable, dual: true);
+                if (!large)
+                    await VerifyAsync(directory.Root, executable, dual: false);
+                await VerifyAsync(directory.Root, executable, dual: true, large, boundary, fileBytes);
                 result = 0;
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); }
-            finally { form.Close(); }
+            finally { loop.ExitThread(); }
         };
-        Application.Run(form);
+        timer.Start();
+        Application.Run(loop);
         return result;
     }
 
-    private static async Task VerifyAsync(Form form, string directory, string executable, bool dual)
+    internal static int VerifyTimeout()
+    {
+        using var loop = new ApplicationContext();
+        using var timer = new System.Windows.Forms.Timer { Interval = 1 };
+        using var root = new TemporaryDirectory();
+        Exception? error = null;
+        timer.Tick += async (_, _) =>
+        {
+            timer.Stop();
+            try
+            {
+                using var local = new FixtureClipboard();
+                var sent = new List<string>();
+                using var clipboard = new DualMonitorClipboard(ClipboardMode.Manual, payload =>
+                {
+                    using var command = JsonDocument.Parse(payload);
+                    sent.Add(command.RootElement.GetProperty("action").GetString()!);
+                    return true;
+                }, local, root.Root, noProgressLimit: TimeSpan.FromMilliseconds(650));
+                Notice("ready", 0);
+                Task<bool> active = clipboard.TransferAsync(false, () => true);
+                for (ulong transferred = 1; transferred <= 4; transferred++)
+                {
+                    await Task.Delay(200);
+                    Notice("progress", 1, transferred);
+                }
+                Notice("noOffer", 1);
+                await ExpectUnavailable(active);
+                Ensure(!sent.Contains("cancel"), "Fresh file progress did not extend the deadline.");
+                Task<bool> stalled = clipboard.TransferAsync(false, () => true);
+                for (int repeat = 0; repeat < 6 && !stalled.IsCompleted; repeat++)
+                {
+                    await Task.Delay(180);
+                    Notice("progress", 2, 1);
+                }
+                try
+                {
+                    await stalled.WaitAsync(TimeSpan.FromSeconds(3));
+                    throw new InvalidOperationException("A stalled transfer succeeded.");
+                }
+                catch (IOException)
+                {
+                    Ensure(sent.Contains("cancel"), "A timed-out transfer did not send cancellation.");
+                }
+                Console.WriteLine("PASS clipboard deadline renewed by fresh bytes and expired despite repeated progress notifications.");
+
+                void Notice(string kind, uint id, ulong bytes = 0) => clipboard.Receive(JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    kind, id, offer = 1, paths = Array.Empty<string>(),
+                    progress = new { bytes, total = 32, file = "fixture.bin", to_remote = false }
+                }));
+            }
+            catch (Exception ex) { error = ex; }
+            finally { loop.ExitThread(); }
+        };
+        timer.Start();
+        Application.Run(loop);
+        if (error is null) return 0;
+        Console.Error.WriteLine(error);
+        return 1;
+    }
+
+    private static async Task VerifyAsync(string directory, string executable, bool dual, bool large = false, bool boundary = false, long fileBytes = 820_000_000)
     {
         string root = Path.Combine(directory, dual ? "remote-two" : "remote-one");
         Directory.CreateDirectory(root);
         var start = new ProcessStartInfo(Path.GetFullPath(executable))
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+            StandardOutputEncoding = Encoding.UTF8,
             RedirectStandardError = true, RedirectStandardInput = true
         };
         start.ArgumentList.Add(dual ? "--serve-clipboard-dual" : "--serve-clipboard-single");
         start.ArgumentList.Add(root);
         using var remote = Process.Start(start)!;
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(65));
+        using var deadline = new CancellationTokenSource(large ? TimeSpan.FromMinutes(12) : TimeSpan.FromSeconds(65));
         try
         {
             string[] ready = (await remote.StandardOutput.ReadLineAsync(deadline.Token))!.Split(' ');
+            var notices = System.Threading.Channels.Channel.CreateUnbounded<Notice>();
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    while (await remote.StandardOutput.ReadLineAsync(deadline.Token) is { } line)
+                    {
+                        Notice? notice = JsonSerializer.Deserialize<Notice>(line, Json);
+                        if (notice is not null && notice.Kind != "progress")
+                            notices.Writer.TryWrite(notice);
+                    }
+                    notices.Writer.TryComplete();
+                }
+                catch (Exception ex) { notices.Writer.TryComplete(ex); }
+            });
             var profile = new Profile { Host = "127.0.0.1", Port = int.Parse(ready[0]), UserName = "monitor-fixture",
                 Options = new(800, 600, AudioChoice.Disabled, AudioChoice.Disabled) };
             var layout = dual ? EmbeddedMonitorLayout.Legacy(new(800, 600)) :
@@ -55,7 +139,7 @@ internal static class DualClipboardTests
             using var local = new FixtureClipboard();
             using var view = new DualMonitorView(layout, ClipboardMode.Manual, local,
                 clipboardDirectory: Path.Combine(directory, dual ? "local-two" : "local-one"));
-            form.Controls.Add(view);
+            _ = view.Handle;
             var clipboard = view.NativeClipboard!;
             var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Task<RdpDisconnectInfo?> session = view.RunAsync(profile, Convert.FromHexString(ready[1]),
@@ -65,14 +149,29 @@ internal static class DualClipboardTests
             await ReadUntil(notice => notice.Kind == "ready");
             bool current = true;
             uint request = 0;
-            await CheckDirection(automatic: false);
+            DateTime started = DateTime.UtcNow;
+            if (large) clipboard.ProgressChanged += progress =>
+            {
+                if (progress is { } value && (value.Bytes % (256 * 1024 * 1024) == 0 || value.Bytes == value.Total))
+                    Console.WriteLine($"{(DateTime.UtcNow - started).TotalSeconds:F1}s {(value.ToRemote ? "send" : "receive")} {value.Bytes:n0} / {value.Total:n0}");
+            };
+            if (!boundary)
+                await CheckDirection(automatic: false);
+            if (large)
+            {
+                if (fileBytes == 820_000_000) await CheckDelayedRanges();
+                view.Dispose();
+                await session.WaitAsync(deadline.Token);
+                if (!boundary) Console.WriteLine($"PASS loopback 2 screens: {fileBytes:n0} bytes in each direction, SHA-256 matched.");
+                return;
+            }
             await CheckDirection(automatic: true);
             clipboard.SetMode(ClipboardMode.ManualText);
             uint textOnlyOffer = clipboard.RemoteOffer;
             string[] singleImage = MakeRemotePayload("image", ++request);
             await Command("push", request, "image", singleImage);
             await ReadUntil(notice => notice.Id == request && notice.Kind == "sent");
-            await WaitUntil(() => clipboard.RemoteOffer != textOnlyOffer, "image-only offer");
+            await WaitUntil(() => clipboard.RemoteOffer != textOnlyOffer && clipboard.HasRemoteContent, "image-only offer");
             await ExpectUnavailable(clipboard.TransferAsync(false, () => current));
             clipboard.SetMode(ClipboardMode.Off);
             uint savedSequence = local.Sequence;
@@ -86,7 +185,7 @@ internal static class DualClipboardTests
             string[] pending = MakeRemotePayload("text", ++request);
             await Command("push", request, "text", pending);
             await ReadUntil(notice => notice.Id == request && notice.Kind == "sent");
-            await WaitUntil(() => clipboard.RemoteOffer != before, "new text offer");
+            await WaitUntil(() => clipboard.RemoteOffer != before && clipboard.HasRemoteContent, "new text offer");
             Task canceled = clipboard.TransferAsync(false, () => current);
             current = false;
             clipboard.Reset();
@@ -101,10 +200,85 @@ internal static class DualClipboardTests
             await session.WaitAsync(deadline.Token);
             Console.WriteLine($"PASS {(dual ? 2 : 1)} screens: CLIPRDR text, image pixels, file bytes in both directions, manual/automatic, text-only, disabled and tab cancellation.");
 
+            async Task CheckDelayedRanges()
+            {
+                clipboard.SetMode(ClipboardMode.AutomaticAll);
+                local.SupportsVirtualFiles = true;
+                uint before = clipboard.RemoteOffer;
+                long length = boundary ? (1L << 32) + 4096 : 820_000_000;
+                long[] positions = boundary ? [0, (1L << 31) - 2048, (1L << 32) - 2048, 1L << 32] : [0, 300_000_000, 819_995_904];
+                string[] incoming;
+                if (boundary)
+                {
+                    request++;
+                    string path = Path.Combine(root, "boundary.bin");
+                    using (var sparse = File.Create(path))
+                    {
+                        Ensure(DeviceIoControl(sparse.SafeFileHandle, 0x900c4, 0, 0, 0, 0, out _, 0),
+                            "The mock transfer directory does not support sparse files.");
+                        sparse.SetLength(length);
+                        var buffer = new byte[4096];
+                        var random = new Random(155);
+                        foreach (long position in positions)
+                        {
+                            sparse.Position = position;
+                            random.NextBytes(buffer);
+                            sparse.Write(buffer);
+                        }
+                    }
+                    incoming = [path];
+                }
+                else
+                    incoming = MakeRemotePayload("files", ++request);
+                await Command("push", request, "files", incoming);
+                await ReadUntil(notice => notice.Id == request && notice.Kind == "sent");
+                await WaitUntil(() => clipboard.RemoteOffer != before && clipboard.HasRemoteContent, "remote virtual file offer");
+                var completed = Directory.EnumerateDirectories(clipboard.DirectoryPath, "received-*")
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                await clipboard.TickAsync(() => current);
+                RemoteClipboardFiles data = local.Virtual ?? throw new IOException("No virtual file list was published.");
+                Ensure(Directory.EnumerateDirectories(clipboard.DirectoryPath, "received-*").All(completed.Contains),
+                    "A remote copy fetched the file before paste.");
+                byte[] descriptors = data.CreateDescriptors();
+                Ensure(BitConverter.ToInt32(descriptors) == incoming.Length &&
+                    ((ulong)BitConverter.ToUInt32(descriptors, 4 + 64) << 32 |
+                        BitConverter.ToUInt32(descriptors, 4 + 68)) == (ulong)length, "OLE descriptors lost the file length.");
+                IEnumFORMATETC formats = data.EnumFormatEtc(DATADIR.DATADIR_GET);
+                var entries = new FORMATETC[3];
+                var count = new int[1];
+                Ensure(formats.Next(3, entries, count) == 0 &&
+                    entries.Count(entry => entry.tymed == TYMED.TYMED_ISTREAM) == 1,
+                    "OLE did not enumerate the virtual file format.");
+                var chosen = entries.Single(entry => entry.tymed == TYMED.TYMED_ISTREAM);
+                chosen.lindex = 0;
+                data.GetData(ref chosen, out STGMEDIUM medium);
+                try
+                {
+                    var stream = (IStream)Marshal.GetObjectForIUnknown(medium.unionmember);
+                    // A paste consumer reads from outside the owning UI thread.
+                    await Task.Run(() =>
+                    {
+                        using var source = File.OpenRead(incoming[0]);
+                        var wanted = new byte[4096];
+                        var actual = new byte[wanted.Length];
+                        foreach (long offset in positions)
+                        {
+                            source.Position = offset;
+                            source.ReadExactly(wanted);
+                            stream.Seek(offset, 0, 0);
+                            stream.Read(actual, actual.Length, 0);
+                            Ensure(actual.SequenceEqual(wanted), "Delayed OLE range did not match the source.");
+                        }
+                    }, deadline.Token);
+                }
+                finally { Marshal.Release(medium.unionmember); }
+                Console.WriteLine($"PASS loopback delayed OLE: {length:n0}-byte descriptor and data at {string.Join(", ", positions)}.");
+            }
+
             async Task CheckDirection(bool automatic)
             {
                 clipboard.SetMode(automatic ? ClipboardMode.AutomaticAll : ClipboardMode.Manual);
-                foreach (string kind in new[] { "text", "image", "files" })
+                foreach (string kind in large ? new[] { "files" } : new[] { "text", "image", "files" })
                 {
                     string[] original = MakeRemotePayload(kind, ++request);
                     local.Set(kind, original);
@@ -112,19 +286,27 @@ internal static class DualClipboardTests
                     else await clipboard.TransferAsync(true, () => current);
                     await ReadUntil(notice => notice.Kind == "offer");
                     await Command("pull", request);
-                    Notice uploaded = await ReadUntil(notice => notice.Id == request);
+                    Notice uploaded = await ReadUntil(notice => notice.Id == request && notice.Kind != "progress");
                     Ensure(uploaded.Kind == kind, $"client to fixture {kind} reported {uploaded.Kind}");
                     VerifyFiles(kind, original, uploaded.Paths);
+                    if (large) Console.WriteLine("PASS loopback local → RDP SHA-256");
 
                     uint lastOffer = clipboard.RemoteOffer;
                     uint lastSequence = local.Sequence;
                     string[] incoming = MakeRemotePayload(kind, ++request);
                     await Command("push", request, kind, incoming);
                     await ReadUntil(notice => notice.Id == request && notice.Kind == "sent");
-                    await WaitUntil(() => clipboard.RemoteOffer != lastOffer, "remote offer");
+                    await WaitUntil(() => clipboard.RemoteOffer != lastOffer && clipboard.HasRemoteContent, "remote offer");
                     Ensure(local.Sequence == lastSequence, "An offer changed the clipboard before the selected action.");
                     if (automatic) await clipboard.TickAsync(() => current);
-                    else await clipboard.TransferAsync(false, () => current);
+                    else
+                    {
+                        try { await clipboard.TransferAsync(false, () => current); }
+                        catch (Exception ex) when (large)
+                        {
+                            throw new IOException($"接続先からの転送で失敗しました。試験開始から {(DateTime.UtcNow - started).TotalSeconds:F1} 秒。{ex.Message}", ex);
+                        }
+                    }
                     Ensure(local.Sequence == lastSequence + 1, $"Remote {kind} did not reach the clipboard.");
                     if (kind == "text")
                         Ensure(local.Content.GetText() == File.ReadAllText(incoming.Single()), "日本語テキストが変化しました。");
@@ -136,6 +318,7 @@ internal static class DualClipboardTests
                             "Clipboard image dimensions or pixels changed.");
                     }
                     else VerifyFiles(kind, incoming, local.Content.GetFileDropList().Cast<string>().ToArray());
+                    if (large) Console.WriteLine("PASS loopback RDP → local SHA-256");
                     if (automatic)
                     {
                         await clipboard.TickAsync(() => current);
@@ -151,7 +334,19 @@ internal static class DualClipboardTests
                     string files = Path.Combine(root, $"local-{id}");
                     Directory.CreateDirectory(files);
                     string[] paths = [Path.Combine(files, "日本語.bin"), Path.Combine(files, "空.txt")];
-                    File.WriteAllBytes(paths[0], Enumerable.Range(0, 280_000).Select(n => (byte)(n + id)).ToArray());
+                    if (large)
+                    {
+                        using var payload = File.Create(paths[0]);
+                        var buffer = new byte[1_000_000];
+                        var random = new Random((int)id);
+                        for (long offset = 0; offset < fileBytes; offset += buffer.Length)
+                        {
+                            random.NextBytes(buffer);
+                            payload.Write(buffer, 0, (int)Math.Min(buffer.Length, fileBytes - offset));
+                        }
+                    }
+                    else
+                        File.WriteAllBytes(paths[0], Enumerable.Range(0, 280_000).Select(n => (byte)(n + id)).ToArray());
                     File.WriteAllBytes(paths[1], []);
                     return paths;
                 }
@@ -177,11 +372,8 @@ internal static class DualClipboardTests
 
             async Task<Notice> ReadUntil(Func<Notice, bool> condition)
             {
-                while (await remote.StandardOutput.ReadLineAsync(deadline.Token) is { } line)
-                {
-                    Notice? notice = JsonSerializer.Deserialize<Notice>(line, Json);
-                    if (notice is not null && condition(notice)) return notice;
-                }
+                await foreach (Notice notice in notices.Reader.ReadAllAsync(deadline.Token))
+                    if (condition(notice)) return notice;
                 throw new IOException("The RDP clipboard fixture ended before replying.");
             }
 
@@ -217,10 +409,20 @@ internal static class DualClipboardTests
             {
                 Ensure(kind != "files" || Path.GetFileName(expected[index]) == Path.GetFileName(received[index]),
                     "A transmitted filename changed.");
-                Ensure(SHA256.HashData(File.ReadAllBytes(expected[index])).SequenceEqual(
-                    SHA256.HashData(File.ReadAllBytes(received[index]))), $"The transmitted {kind} bytes changed.");
+                Ensure(Hash(expected[index]).SequenceEqual(Hash(received[index])), $"The transmitted {kind} bytes changed.");
             }
         }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle file, uint code,
+        nint input, int inputSize, nint output, int outputSize, out int returned, nint overlapped);
+
+    private static byte[] Hash(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return SHA256.HashData(stream);
     }
 
     private static async Task ExpectUnavailable(Task operation)
@@ -239,7 +441,20 @@ internal static class DualClipboardTests
     {
         public uint Sequence { get; private set; }
         internal DataObject Content { get; private set; } = new();
-        public IDataObject Read() => Content;
+        public bool SupportsVirtualFiles { get; set; }
+        internal RemoteClipboardFiles? Virtual { get; private set; }
+        public void WriteVirtual(RemoteClipboardFiles data)
+        {
+            Virtual = data;
+            Sequence++;
+        }
+        public void ReleaseVirtual(RemoteClipboardFiles data)
+        {
+            if (Virtual != data) return;
+            Virtual = null;
+            Sequence++;
+        }
+        public System.Windows.Forms.IDataObject Read() => Content;
 
         public void Write(DataObject data)
         {

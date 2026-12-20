@@ -2056,12 +2056,15 @@ internal static partial class Program
             var height = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "高さ");
             var aspect = ControlOf<CheckBox>(form, check => check.Text == "縦横比を固定");
             Require(width.Visible && !width.Enabled && aspect.Left < width.Left &&
-                resolution.PointToScreen(Point.Empty).Y < width.PointToScreen(Point.Empty).Y,
+                resolution.PointToScreen(Point.Empty).X < aspect.PointToScreen(Point.Empty).X &&
+                Math.Abs(resolution.PointToScreen(Point.Empty).Y - width.PointToScreen(Point.Empty).Y) < 12,
                 "The monitor resolution selector, ratio lock and numeric inputs are not in order.");
             resolution.SelectedItem = ResolutionComboBox.CustomChoice;
             typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .Invoke(resolution, [EventArgs.Empty]);
-            Require(width.Enabled && height.Enabled, "Custom did not enable the numeric fields.");
+            Require(width.Enabled && height.Enabled && resolution.Items.OfType<ResolutionPreset>().Contains(new(1920, 1080)) &&
+                !resolution.Items.Contains(ResolutionComboBox.ShowAllChoice),
+                "Custom did not enable numeric input and temporarily expand the candidate list.");
             aspect.Checked = false;
             width.Value = 900;
             height.Value = 1500;

@@ -246,7 +246,7 @@ internal static partial class Program
             form.PerformLayout();
             var count = ControlOf<NumericUpDown>(form, input => input.AccessibleName == "リモート画面の枚数");
             var remote = ControlOf<Panel>(form, panel => panel.AccessibleName == "リモート画面の配置");
-            var local = ControlOf<Panel>(form, panel => panel.AccessibleName == "手元のモニター");
+            var local = ControlOf<Panel>(form, panel => panel.AccessibleName == "最大化時のモニター");
             var sizes = ControlOf<ResolutionComboBox>(form);
             var remoteBounds = remote.RectangleToScreen(remote.ClientRectangle);
             var localBounds = local.RectangleToScreen(local.ClientRectangle);

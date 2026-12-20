@@ -16,6 +16,30 @@ internal sealed class ToolbarButton : Button
     internal bool OpensMenu { get; }
     internal bool? ToggleState { get; private set; }
     internal Control CommandAnchor => _commandAnchor ?? this;
+    private string? _unavailableReason;
+
+    /// <summary>
+    /// Shows the command as unavailable while keeping the button enabled, so that its tooltip can explain why.
+    /// Clicks are ignored while a reason is set.
+    /// </summary>
+    internal void SetUnavailable(string? reason, ToolTip hint)
+    {
+        if (_unavailableReason == reason)
+            return;
+        _unavailableReason = reason;
+        AccessibleDescription = reason;
+        hint.SetToolTip(this, reason is null ? AccessibleName : $"{AccessibleName}（使用不可）\n{reason}");
+        AccessibilityNotifyClients(AccessibleEvents.DescriptionChange, -1);
+        Invalidate();
+    }
+
+    internal bool IsUnavailable => _unavailableReason is not null;
+
+    protected override void OnClick(EventArgs e)
+    {
+        if (_unavailableReason is null)
+            base.OnClick(e);
+    }
 
     internal ToolbarButton(string name, ToolbarIcon icon, ToolTip hint, EventHandler? click = null,
         bool opensMenu = false, bool primary = false)
@@ -42,7 +66,7 @@ internal sealed class ToolbarButton : Button
         _icon = icon;
         AccessibleName = name;
         ForeColor = ToggleState == true ? Color.White : CommandColor(icon);
-        hint.SetToolTip(this, name);
+        hint.SetToolTip(this, _unavailableReason is null ? name : $"{name}（使用不可）\n{_unavailableReason}");
         AccessibilityNotifyClients(AccessibleEvents.NameChange, -1);
         Invalidate();
     }
@@ -64,7 +88,7 @@ internal sealed class ToolbarButton : Button
         float center = ClientSize.Width / 2f - (showArrow ? 6 * scale : 0);
         g.TranslateTransform(center - 10 * scale, (ClientSize.Height - 20 * scale) / 2f);
         g.ScaleTransform(scale, scale);
-        Color color = Enabled ? ForeColor : SystemColors.GrayText;
+        Color color = Enabled && _unavailableReason is null ? ForeColor : SystemColors.GrayText;
         using var pen = new Pen(color, 1.55f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
         using var fill = new SolidBrush(color);
         DrawIcon(g, pen, fill);

@@ -39,10 +39,12 @@ internal sealed class EmbeddedMonitorLayout
     internal static EmbeddedMonitorLayout FromGeometry(Rectangle[] rectangles, bool[] ratioLocks, MonitorDisplay[]? displays = null,
         int primaryIndex = 0, Guid[]? screenIds = null)
     {
-        if (rectangles.Length is < 1 or > VirtualMonitorLimits.MaximumCount || ratioLocks.Length != rectangles.Length ||
+        if (rectangles.Length is < 1 or > VirtualMonitorLimits.MaximumCount)
+            throw new InvalidDataException($"アプリ内の画面は1～{VirtualMonitorLimits.MaximumCount}枚で指定してください。");
+        if (ratioLocks.Length != rectangles.Length ||
             (uint)primaryIndex >= rectangles.Length || (screenIds is not null && screenIds.Length != rectangles.Length) ||
             !MonitorGeometry.IsValid(rectangles))
-            throw new InvalidDataException("画面は1～8枚で、重ねずに辺を接して配置してください。");
+            throw new InvalidDataException("画面を重ねず、辺を接して配置してください。");
         var origin = rectangles[0].Location;
         return new(rectangles.Select(rectangle => new Rectangle(rectangle.X - origin.X, rectangle.Y - origin.Y,
             rectangle.Width, rectangle.Height)).ToArray(), displays, ratioLocks, customGeometry: true, primaryIndex, screenIds);
@@ -83,7 +85,7 @@ internal sealed class EmbeddedMonitorLayout
         MonitorPosition[]? positions = null)
     {
         if (displays.Length is < 1 or > VirtualMonitorLimits.MaximumCount)
-            throw new InvalidDataException("アプリ内の画面は1～8枚で指定してください。");
+            throw new InvalidDataException($"アプリ内の画面は1～{VirtualMonitorLimits.MaximumCount}枚で指定してください。");
         DesktopMonitor[] outputs = DesktopMonitorMap.Resolve(displays.Select(display => display.DeviceName).ToArray(),
             current, positions);
         var rectangles = outputs.Select((monitor, index) => new Rectangle(monitor.Bounds.Location,

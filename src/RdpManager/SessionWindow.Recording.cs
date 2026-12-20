@@ -20,11 +20,22 @@ internal sealed partial class SessionWindow
 
     internal const string OpenLastRecordingLabel = "録画フォルダを開く";
 
+    internal static string RecordingScreenLimitReason =>
+        $"リモート画面が{VirtualMonitorLimits.MaximumRecordingCount + 1}枚以上の接続では録画を使えません。" +
+        "画面ごとに動画エンコーダーを起動して無圧縮の画像を渡すため、画面数に比例して負荷が増え、録画が欠けるおそれがあります。" +
+        $"録画するときは、画面構成を{VirtualMonitorLimits.MaximumRecordingCount}枚以下にしてください。";
+
+    private bool RecordingBlockedByScreenCount =>
+        _dualView is { } view && view.MonitorLayout.Monitors.Length > VirtualMonitorLimits.MaximumRecordingCount;
+
     private void ShowRecordingMenu(Control anchor)
     {
         while (_recordMenu.Items.Count > 0) _recordMenu.Items[0].Dispose();
-        _recordMenu.Items.Add("録画設定から開始…", null, async (_, _) => await OpenRecordingEditorAsync(anchor))
-            .Enabled = HasConnection && _dualView is not null && _recording is null && _recordingSave is null && !_openingRecording;
+        var start = _recordMenu.Items.Add("録画設定から開始…", null, async (_, _) => await OpenRecordingEditorAsync(anchor));
+        start.Enabled = HasConnection && _dualView is not null && _recording is null && _recordingSave is null && !_openingRecording &&
+            !RecordingBlockedByScreenCount;
+        if (RecordingBlockedByScreenCount)
+            start.ToolTipText = RecordingScreenLimitReason;
         _recordMenu.Items.Add(new ToolStripSeparator());
         _recordMenu.Items.Add(OpenLastRecordingLabel, null, (_, _) =>
         {
@@ -46,6 +57,11 @@ internal sealed partial class SessionWindow
         if (_dualView is not { HasRecordingFrame: true } view)
         {
             ReportError($"「{ProfileName}」の自動録画を開始できません。「画面構成・表示先」でアプリ内の複数画面か「1画面で録画対応の接続を使う」を選んでください。");
+            return;
+        }
+        if (RecordingBlockedByScreenCount)
+        {
+            ReportError($"「{ProfileName}」の自動録画を開始できません。{RecordingScreenLimitReason}");
             return;
         }
 
@@ -209,6 +225,8 @@ internal sealed partial class SessionWindow
     {
         if (_recording is not null || !HasConnection || _dualView is not { HasRecordingFrame: true } view)
             throw new InvalidOperationException("この接続から録画を開始できません。");
+        if (RecordingBlockedByScreenCount)
+            throw new InvalidOperationException(RecordingScreenLimitReason);
         options.ToPreference().Validate();
         if (options.CombineScreens)
             _ = CompositeCapture.Validate(view.MonitorLayout.Monitors, options.Format);
@@ -320,6 +338,8 @@ internal sealed partial class SessionWindow
                 button.Parent?.PerformLayout();
             }
             button.Enabled = recording || HasConnection && !_openingRecording && _recordingSave is null;
+            button.SetUnavailable(!recording && RecordingBlockedByScreenCount ? RecordingScreenLimitReason : null, _hint);
         }
+        _recordMenuButton.SetUnavailable(!recording && RecordingBlockedByScreenCount ? RecordingScreenLimitReason : null, _hint);
     }
 }

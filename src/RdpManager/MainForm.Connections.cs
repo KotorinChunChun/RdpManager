@@ -309,7 +309,7 @@ internal sealed partial class MainForm
         var effective = EffectiveConnection(profile);
         var window = new SessionWindow(effective.Profile, options ?? effective.Profile.Options, saveDefault, MarkConnected, SaveDefaults,
             WindowUpdated, _resolutions, window => MoveSessionToHost(window, _sessionTabs), _isTest, _screenshots, () => _tileMenu?.Visible == true,
-            () => _global, SetClipboardTarget, current => _clipboardTarget == current,
+            () => _global, SetClipboardTarget, current => _clipboardTarget == current && _clipboardTargetActive,
             (action, detail) => RecordHistory(profile.Id, action, detail), ChooseDetachedClose,
             (session, point) => SeparateSession(session, point), SaveClipboardOverride, SavePinColor,
             _lastRecordings, this, SwitchToStandardFullScreenAsync, _captureHistory, SaveRemoteKeyFavorites,
@@ -331,7 +331,12 @@ internal sealed partial class MainForm
         {
             _active.Remove(profile.Id);
             if (_clipboardTarget == window)
+            {
+                _clipboardSelection++;
                 _clipboardTarget = null;
+                _clipboardHandoff = null;
+                _clipboardTargetActive = false;
+            }
             if (_active.Count == 0)
                 _focusRelease.Dispose();
             RemoveTab(window);
@@ -377,13 +382,50 @@ internal sealed partial class MainForm
         MoveSessionToHost(window, currentHost ?? _sessionTabs);
     }
 
-    private void SetClipboardTarget(SessionWindow current)
+    private async void SetClipboardTarget(SessionWindow current, bool remoteInput)
     {
-        if (_clipboardTarget == current)
+        if (_keepTabPlacement || _closing || !current.HasConnection)
             return;
-        _clipboardTarget?.ResetClipboardSync();
+        if (_clipboardTarget == current)
+        {
+            if (remoteInput)
+            {
+                if (_clipboardTargetActive) current.ResumeClipboardSync();
+            }
+            else
+            {
+                _clipboardSelection++;
+                _clipboardTargetActive = true;
+                _clipboardHandoff = null;
+            }
+            return;
+        }
+
+        var previous = _clipboardTarget;
+        Task? pending = _clipboardHandoff;
+        bool forward = remoteInput && current.AutomaticClipboardEnabled &&
+            (pending is not null || _clipboardTargetActive &&
+                previous is { HasConnection: true, AutomaticClipboardEnabled: true });
+        int selection = ++_clipboardSelection;
         _clipboardTarget = current;
-        current.ResetClipboardSync();
+        _clipboardTargetActive = !forward;
+        _clipboardHandoff = forward
+            ? pending ?? previous!.DeactivateClipboardSyncAsync(CanFinishHandoff)
+            : null;
+        if (_clipboardHandoff is { } handoff)
+            await handoff;
+        else if (previous is not null)
+            await previous.DeactivateClipboardSyncAsync(null);
+
+        if (_clipboardSelection != selection || _clipboardTarget != current)
+            return;
+        _clipboardHandoff = null;
+        _clipboardTargetActive = true;
+        if (remoteInput && !_closing && !current.IsDisposed && current.CanUseClipboardPresentation)
+            current.ResumeClipboardSync(forward);
+
+        bool CanFinishHandoff() => !_closing && !_clipboardTargetActive &&
+            _clipboardTarget is { IsDisposed: false, CanUseClipboardPresentation: true, AutomaticClipboardEnabled: true };
     }
 
     private void MarkConnected(Guid id)

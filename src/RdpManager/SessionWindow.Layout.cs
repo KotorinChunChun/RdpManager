@@ -238,7 +238,8 @@ internal sealed partial class SessionWindow
         var originalDestinations = ResolveFullScreenDestinations(monitors);
         using var dialog = new FullScreenDestinationEditor(monitors, originalDestinations,
             _selectedRemoteMonitor, current, size, _resolution.Presets, options.LockAspectRatio,
-            new MonitorSelection(UsesDualMonitor ? MonitorMode.EmbeddedDual : MonitorMode.Single));
+            new MonitorSelection(UsesDualMonitor ? MonitorMode.EmbeddedDual : MonitorMode.Single),
+            recordingActive: _recording is not null);
         if (await SettingsWindow.ShowAsync(_presentation.FindForm() ?? this, dialog, anchor) != DialogResult.OK || _closing || IsDisposed)
             return;
         if (dialog.SelectionResult.UsesStandardFullScreen)
@@ -247,6 +248,12 @@ internal sealed partial class SessionWindow
                 await _switchToStandard(this, dialog.SelectionResult);
             else
                 ReportError("標準RDPを開くには接続管理から接続してください。");
+            return;
+        }
+        if (_recording is not null && dialog.LayoutResult is { } requested &&
+            requested.Monitors.Length > VirtualMonitorLimits.MaximumRecordingCount)
+        {
+            ReportError($"録画中は{VirtualMonitorLimits.MaximumRecordingCount + 1}枚以上の画面構成に変更できません。録画を停止してから変更してください。{RecordingScreenLimitReason}");
             return;
         }
         var previous = current ?? EmbeddedMonitorLayout.FromGeometry([new Rectangle(0, 0, size.Width, size.Height)],
@@ -300,6 +307,10 @@ internal sealed partial class SessionWindow
                 SaveDefault = false, MatchWindow = false, MonitorLayout = layout, FullScreenDestinations = destinations,
                 UseEmbeddedMonitor = embedded,
                 MonitorChange = change, ResolutionOnly = resolutionOnly, RememberLayout = true
+            }, beforeDisconnect: () =>
+            {
+                _layoutBackup = _request;
+                return true;
             });
         }
     }

@@ -7,7 +7,11 @@ public enum MonitorMode { Single, All, Selected, EmbeddedDual }
 
 public static class VirtualMonitorLimits
 {
-    public const int MaximumCount = 8;
+    public const int MaximumCount = 15;
+    // Preserve settings created by the 16-screen development builds.
+    internal const int StoredMaximumCount = 16;
+    // Recording starts one encoder per screen; layouts with more screens cannot be recorded.
+    public const int MaximumRecordingCount = 4;
     public const int MaximumSide = 8192;
     public const int MaximumFrameSide = 32766;
     public const long MaximumFramePixels = 32L * 1024 * 1024;
@@ -30,7 +34,7 @@ public sealed record MonitorLayoutPreference(RemoteMonitor[] Screens, string[] D
 
     internal void Validate(MonitorMode mode)
     {
-        if (Screens is not { Length: >= 1 and <= VirtualMonitorLimits.MaximumCount } ||
+        if (Screens is not { Length: >= 1 and <= VirtualMonitorLimits.StoredMaximumCount } ||
             (uint)PrimaryIndex >= Screens.Length || Destinations is null || Destinations.Length != Screens.Length ||
             Screens.Where(screen => screen.Id != Guid.Empty).Select(screen => screen.Id).Distinct().Count() !=
                 Screens.Count(screen => screen.Id != Guid.Empty) ||
@@ -45,6 +49,8 @@ public sealed record MonitorLayoutPreference(RemoteMonitor[] Screens, string[] D
 public readonly record struct MonitorSelection(MonitorMode Mode, string? Ids = null, MonitorDisplay[]? Displays = null,
     MonitorLayoutPreference? Layout = null, MonitorPosition[]? Positions = null)
 {
+    public const int MaximumStandardCount = 16;
+
     [JsonIgnore]
     public bool UsesStandardFullScreen => Mode is MonitorMode.All or MonitorMode.Selected;
 
@@ -58,8 +64,8 @@ public readonly record struct MonitorSelection(MonitorMode Mode, string? Ids = n
         string[] fields = (value ?? "").Split(',', StringSplitOptions.TrimEntries);
         var ids = new List<int>(fields.Length);
         var seen = new HashSet<int>();
-        if (fields.Length > 16)
-            throw new InvalidDataException("モニターは16枚まで指定できます。");
+        if (fields.Length > MaximumStandardCount)
+            throw new InvalidDataException($"モニターは{MaximumStandardCount}枚まで指定できます。");
         foreach (string field in fields)
         {
             if (!int.TryParse(field, NumberStyles.None, CultureInfo.InvariantCulture, out int id) || !seen.Add(id))
@@ -82,7 +88,7 @@ public readonly record struct MonitorSelection(MonitorMode Mode, string? Ids = n
         bool standard = Mode == MonitorMode.Selected;
         if (Displays is { } displays &&
             (Mode is not (MonitorMode.Selected or MonitorMode.EmbeddedDual) ||
-             displays.Length < 1 || displays.Length > (standard ? 16 : VirtualMonitorLimits.MaximumCount) ||
+             displays.Length < 1 || displays.Length > (standard ? MaximumStandardCount : VirtualMonitorLimits.StoredMaximumCount) ||
              displays.Select(item => item.DeviceName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != displays.Length ||
              displays.Any(item => string.IsNullOrWhiteSpace(item.DeviceName) || item.DeviceName.Any(char.IsControl) ||
                  item.Resolution is { IsValid: false } || standard && item.Resolution is not null)))

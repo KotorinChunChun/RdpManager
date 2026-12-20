@@ -142,15 +142,19 @@ internal sealed partial class SessionWindow
         }
         try
         {
-            var view = new RdpView { AccessibleName = "リモート画面", TabStop = false };
+            var view = new RdpView
+            {
+                AccessibleName = "リモート画面", TabStop = false,
+                LimitAutomaticClipboardToActiveSession = _selectClipboardTarget is not null
+            };
             _view = view;
             view.Enter += (_, _) =>
             {
-                _selectClipboardTarget?.Invoke(this);
                 view.BeginInvoke(() =>
                 {
-                    if (_view == view && HasRemoteFocus(NativeInput.FocusedWindow))
-                        RemoteInputFocused?.Invoke();
+                    if (_view != view || !HasRemoteFocus(NativeInput.FocusedWindow)) return;
+                    ActivateClipboardInput();
+                    RemoteInputFocused?.Invoke();
                 });
             };
             view.LoginCompleted += (_, _) => { if (_view == view) LoginCompleted(); };
@@ -199,6 +203,7 @@ internal sealed partial class SessionWindow
         if (_closing || HasConnection)
             return;
         HasConnection = true;
+        _layoutBackup = null;
         bool recovered = _credentialRecovery;
         _credentialRecovery = false;
         _retryAttempt = 0;
@@ -209,7 +214,7 @@ internal sealed partial class SessionWindow
             _updated();
         }
         _recordHistory?.Invoke("ログオン成功", "");
-        _clipboardTimer.Enabled = _view?.ClipboardMode == ClipboardMode.AutomaticText || _dualView?.NativeClipboard is not null;
+        _clipboardTimer.Enabled = _view?.ClipboardMode is ClipboardMode.AutomaticText or ClipboardMode.AutomaticAll || _dualView?.NativeClipboard is not null;
         LayoutDesktop();
         _markConnected(_profile.Id);
         _ = CompleteSettingsAsync(_request, _working);

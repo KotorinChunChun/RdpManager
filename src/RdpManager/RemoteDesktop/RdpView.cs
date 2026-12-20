@@ -22,6 +22,9 @@ public sealed class RdpView : AxHost
     internal bool RemoteAudioChannelRegistered { get; private set; }
     internal bool SupportsEnlargement { get; private set; }
     internal ClipboardMode ClipboardMode { get; private set; } = ClipboardMode.Off;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool LimitAutomaticClipboardToActiveSession { get; init; }
+    private bool _managedClipboardActive;
 
     public event EventHandler? LoginCompleted;
     public event Action<int>? Disconnected;
@@ -267,7 +270,19 @@ public sealed class RdpView : AxHost
             catch (COMException) { advanced.RedirectClipboard = false; }
         }
         else if (ClipboardMode == ClipboardMode.AutomaticAll)
+        {
             advanced.RedirectClipboard = true;
+            _managedClipboardActive = false;
+            if (LimitAutomaticClipboardToActiveSession)
+            {
+                try
+                {
+                    object manual = true;
+                    extended.SetProperty("ManualClipboardSyncEnabled", ref manual);
+                }
+                catch (COMException) { advanced.RedirectClipboard = false; }
+            }
+        }
         try
         {
             // Enable SmartSizing above 100% before connecting. The viewport controls when enlargement is used.
@@ -316,7 +331,7 @@ public sealed class RdpView : AxHost
     {
         if (GetOcx() is not IRdpExtendedSettings extended)
             return false;
-        if (ClipboardMode == ClipboardMode.Manual)
+        if (ClipboardMode == ClipboardMode.Manual || (LimitAutomaticClipboardToActiveSession && ClipboardMode == ClipboardMode.AutomaticAll))
             return RdpClipboard.Transfer(extended, toRemote);
         if (ClipboardMode != ClipboardMode.AutomaticAll)
             return false;
@@ -328,6 +343,56 @@ public sealed class RdpView : AxHost
             manual = false;
             extended.SetProperty("ManualClipboardSyncEnabled", ref manual);
         }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
+    private uint _managedSequence;
+    private long _clipboardWaitUntil;
+
+    internal void SetAutomaticClipboardActive(bool active, bool forward = false)
+    {
+        if (!LimitAutomaticClipboardToActiveSession || ClipboardMode != ClipboardMode.AutomaticAll ||
+            (_managedClipboardActive == active && !forward)) return;
+        _managedClipboardActive = active && !LocalClipboardIsDisabled();
+        _managedSequence = GetClipboardSequenceNumber();
+        _clipboardWaitUntil = 0;
+        if (_managedClipboardActive && forward)
+            SyncAutomaticClipboard(forward: true);
+    }
+
+    // Keep ActiveX in manual mode. Its CanSync flags identify outstanding clipboard changes.
+    internal void SyncAutomaticClipboard(bool forward = false)
+    {
+        if (!_managedClipboardActive || !IsConnected || LocalClipboardIsDisabled()) return;
+        uint current = GetClipboardSequenceNumber();
+        try
+        {
+            if (forward || current != _managedSequence)
+            {
+                _clipboardWaitUntil = 0;
+                if (TransferClipboard(true) || !forward)
+                    _managedSequence = current;
+                return;
+            }
+            if (Environment.TickCount64 >= _clipboardWaitUntil && TransferClipboard(false))
+            {
+                _managedSequence = GetClipboardSequenceNumber();
+                _clipboardWaitUntil = _managedSequence == current ? Environment.TickCount64 + 400 : 0;
+            }
+        }
+        catch (COMException) { /* A clipboard failure must not end the session. */ }
+    }
+
+    internal async Task FinishClipboardHandoffAsync(Func<bool> current)
+    {
+        if (!_managedClipboardActive || !current()) return;
+        if (_managedSequence == GetClipboardSequenceNumber()) SyncAutomaticClipboard();
+        uint before = _managedSequence;
+        long deadline = _clipboardWaitUntil;
+        SetAutomaticClipboardActive(false);
+        while (Environment.TickCount64 < deadline && current() && GetClipboardSequenceNumber() == before)
+            await Task.Delay(20);
     }
 
     internal bool CanUseNativeManualClipboard() => GetOcx() is object client && RdpClipboard.IsAvailable(client);

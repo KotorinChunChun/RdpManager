@@ -42,12 +42,18 @@ internal static partial class Program
     private static void VerifyVirtualMonitors0152()
     {
         VerifyConnectionProgress();
-        var dimensions = Enumerable.Range(0, 8).Select(index =>
+        const int maximum = VirtualMonitorLimits.MaximumCount;
+        Require(maximum == 15, "The embedded connection must accept at most fifteen screens.");
+        var dimensions = Enumerable.Range(0, maximum).Select(index =>
             new Rectangle(0, 0, index % 2 == 0 ? 1024 : 720, index % 3 == 0 ? 900 : 600)).ToArray();
-        for (int count = 1; count <= 8; count++)
+        for (int count = 1; count <= maximum; count++)
         {
-            Rectangle[] grid = MonitorGeometry.ArrangeGrid(dimensions[..count]);
+            Rectangle[] grid = MonitorGeometry.ArrangeGrid(dimensions[..count], (count + 1) / 2);
             Require(MonitorGeometry.IsValid(grid), $"Grid with {count} mixed-size screens was invalid.");
+            var grids = MonitorGridPicker.Choices(dimensions[..count], Enumerable.Repeat(true, count).ToArray());
+            Require(grids.Length == count && grids.All(choice => choice.Error is null &&
+                choice.Geometry.Select(screen => screen.Size).SequenceEqual(dimensions[..count].Select(screen => screen.Size))),
+                $"Not every mixed-size grid option preserved size and connectivity at {count} screens.");
             for (int primary = 0; primary < count; primary++)
             {
                 var layout = EmbeddedMonitorLayout.FromGeometry(grid, Enumerable.Repeat(true, count).ToArray(), primaryIndex: primary);
@@ -63,18 +69,50 @@ internal static partial class Program
                     reloaded.Monitors.SequenceEqual(layout.Monitors), "Saved screen identity or primary did not survive.");
             }
         }
+        var extra = MonitorGeometry.ArrangeGrid(dimensions.Append(new Rectangle(0, 0, 800, 600)).ToArray(), 4);
         try
         {
-            var ninth = dimensions.Append(new Rectangle(0, 0, 800, 600)).ToArray();
-            _ = EmbeddedMonitorLayout.FromGeometry(MonitorGeometry.ArrangeLine(ninth), new bool[9]);
-            throw new InvalidOperationException("A ninth embedded screen was accepted.");
+            _ = EmbeddedMonitorLayout.FromGeometry(extra, new bool[maximum + 1]);
+            throw new InvalidOperationException("A sixteenth embedded screen was accepted.");
+        }
+        catch (InvalidDataException error) { Require(error.Message.Contains("15枚"), "The new limit was not explained."); }
+
+        var standard = MonitorSelection.FromSelectedIds(string.Join(",", Enumerable.Range(0, 16)));
+        var nativeOutputs = extra.Select((bounds, index) => new MonitorDisplay($"Fixture {index}")).ToArray();
+        new Profile { Name = "Standard by ID", Host = "fixture.invalid", Monitors = standard }.Validate();
+        new Profile { Name = "Standard by name", Host = "fixture.invalid",
+            Monitors = new(MonitorMode.Selected, Displays: nativeOutputs,
+                Positions: extra.Select(bounds => new MonitorPosition(bounds.X, bounds.Y)).ToArray()) }.Validate();
+        try
+        {
+            _ = MonitorSelection.FromSelectedIds(string.Join(",", Enumerable.Range(0, 17)));
+            throw new InvalidOperationException("A seventeenth standard RDP monitor was accepted.");
         }
         catch (InvalidDataException) { }
 
+        var savedDevelopmentLayout = new MonitorSelection(MonitorMode.EmbeddedDual, Layout: new(
+            extra.Select(bounds => new RemoteMonitor(bounds.X, bounds.Y, new(bounds.Width, bounds.Height))).ToArray(),
+            Enumerable.Repeat("fixture", extra.Length).ToArray()));
+        new Profile { Name = "Saved development layout", Host = "fixture.invalid", Monitors = savedDevelopmentLayout }.Validate();
+        try
+        {
+            _ = EmbeddedMonitorLayout.FromSession(savedDevelopmentLayout, new Size(800, 600), null, []);
+            throw new InvalidOperationException("A stored sixteen-screen layout reached the embedded connection.");
+        }
+        catch (InvalidDataException error) { Require(error.Message.Contains("15枚"), "The saved layout has no recovery guidance."); }
+
         Rectangle[] adjacent = [new(0, 0, 800, 600), new(800, 0, 1024, 768)];
-        Require(MonitorGeometry.Snap(adjacent, 1, new Point(804, 4), 10) == new Point(800, 0) &&
-            MonitorGeometry.Snap(adjacent, 1, new Point(1020, 60), 10) == new Point(1020, 60),
+        Require(MonitorGeometry.Snap(adjacent, new HashSet<int> { 1 }, new Point(4, 4), 10) == Point.Empty &&
+            MonitorGeometry.Snap(adjacent, new HashSet<int> { 1 }, new Point(220, 60), 10) == new Point(220, 60),
             "Snapping did not align nearby edges or moved a distant screen.");
+        Rectangle[] group = [new(0, 100, 800, 900), new(800, 0, 500, 600),
+            new(820, 600, 700, 600), new(1300, 0, 500, 600)];
+        var selected = new HashSet<int> { 1, 3 };
+        Require(MonitorGeometry.Snap(group, selected, new Point(4, 5), 10) == Point.Empty,
+            "A multi-screen drag failed to snap each axis to a different stationary screen.");
+        Rectangle[] moved = MonitorGeometry.Translate(group, selected, new Point(21, 33));
+        Require(moved[0] == group[0] && moved[2] == group[2] && moved[3].Left - moved[1].Left == 500 &&
+            moved[1].Location == new Point(821, 33), "The selected screens did not translate as one rigid group.");
         Require(ResolutionPresetStore.DefaultLabels[new ResolutionPreset(8192, 8192)] == "RDP規格上限" &&
             ResolutionPresetStore.DefaultSizes.Contains(new ResolutionPreset(8192, 4096)),
             "The specification limit and usable fallback are not represented as presets.");
@@ -83,9 +121,23 @@ internal static partial class Program
         _ = editor.Handle;
         editor.PerformLayout();
         var countField = ControlOf<NumericUpDown>(editor, field => field.AccessibleName == "リモート画面の枚数");
-        countField.Value = 8;
-        ButtonNamed(editor, "格子状に整列").PerformClick();
-        Require(countField.Maximum == 8 && editor.FormBorderStyle == FormBorderStyle.Sizable,
-            "The display configuration editor did not offer eight screens in a resizable window.");
+        countField.Value = maximum;
+        _ = ButtonNamed(editor, "格子状に整列 ▼");
+        var choices = MonitorGridPicker.Choices(Enumerable.Repeat(new Rectangle(0, 0, 1920, 1080), maximum).ToArray(),
+            Enumerable.Repeat(true, maximum).ToArray());
+        Require(choices.Length == maximum && choices[3].Rows == 4 && choices[3].Error is null &&
+            choices[5].Rows == 3 && choices[5].Empty == 3 && choices[5].Error is not null,
+            "Grid picker accepted a layout above the desktop area limit or lost valid choices.");
+        using var recording = new FullScreenDestinationEditor([local], [local], 0, null, new(800, 600),
+            new ResolutionPresetStore(), recordingActive: true);
+        _ = recording.Handle;
+        var recordingCount = ControlOf<NumericUpDown>(recording, field => field.AccessibleName == "リモート画面の枚数");
+        recordingCount.Value = 4;
+        Require(((Button)recording.AcceptButton!).Enabled, "A four-screen layout could not be selected while recording.");
+        recordingCount.Value = 5;
+        Require(!((Button)recording.AcceptButton!).Enabled, "An active recording did not block an unsupported fifth screen.");
+        Require(countField.Maximum == maximum && !ButtonNamed(editor, "画面を追加").Enabled &&
+            editor.FormBorderStyle == FormBorderStyle.Sizable,
+            "The display configuration editor allowed the fifteenth screen to be exceeded.");
     }
 }

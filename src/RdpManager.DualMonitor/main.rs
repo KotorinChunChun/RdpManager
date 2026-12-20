@@ -45,6 +45,7 @@ struct RecordingAudio {
     playback: Option<RdpsndBackend>,
 }
 
+const MAX_EMBEDDED_MONITORS: usize = 15;
 const RECORDING_PCM: AudioFormat = AudioFormat {
     format: WaveFormat::PCM,
     n_channels: 2,
@@ -400,9 +401,10 @@ fn parse_layout(args: &[String]) -> anyhow::Result<(Vec<Monitor>, u16, u16)> {
             .collect::<anyhow::Result<Vec<_>>>()?,
     };
     ensure!(
-        (1..=8).contains(&rectangles.len()) && rectangles[0][..2] == [0, 0],
-        "Invalid primary monitor or monitor count"
+        (1..=MAX_EMBEDDED_MONITORS).contains(&rectangles.len()),
+        "Embedded monitor count must be between 1 and {MAX_EMBEDDED_MONITORS}"
     );
+    ensure!(rectangles[0][..2] == [0, 0], "Invalid primary monitor");
     let mut monitors = Vec::with_capacity(rectangles.len());
     for (index, [left, top, width, height]) in rectangles.into_iter().enumerate() {
         ensure!(
@@ -458,7 +460,9 @@ fn pump_input(input: &RdpInputSender, width: u16, height: u16, audio: &AtomicBoo
         let x = u16::from_le_bytes([first, second]);
         let y = u16::from_le_bytes([third, fourth]);
         if kind == b'P' {
-            let mut bytes = vec![0; usize::from(x)];
+            let length = u32::from_le_bytes([first, second, third, fourth]) as usize;
+            if length == 0 || length > 2 * 1024 * 1024 { break; }
+            let mut bytes = vec![0; length];
             if reader.read_exact(&mut bytes).is_err() {
                 break;
             }

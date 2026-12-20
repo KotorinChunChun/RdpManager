@@ -23,6 +23,9 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private string? _globalLoadFailure;
     private string? _failureDetails;
     private SessionWindow? _clipboardTarget;
+    private int _clipboardSelection;
+    private bool _clipboardTargetActive;
+    private Task? _clipboardHandoff;
     private readonly bool _isTest;
     private readonly List<Profile> _profiles = [];
     private readonly List<SessionTile> _tiles = [];

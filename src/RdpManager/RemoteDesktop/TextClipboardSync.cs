@@ -8,13 +8,38 @@ internal sealed class TextClipboardSync
     private string? _remoteSequence;
     private uint _localSequence;
     private bool _busy;
+    private bool _forward;
     private int _generation;
 
-    internal void Reset()
+    internal void Reset(bool forward = false)
     {
+        _forward = forward;
         _view = null;
         _remoteSequence = null;
         _generation++;
+    }
+
+    internal async Task DeactivateForHandoffAsync(RdpView view, Func<bool> isCurrent)
+    {
+        uint local = GetClipboardSequenceNumber();
+        string? seen = _view == view && local == _localSequence ? _remoteSequence : null;
+        Reset();
+        int generation = _generation;
+        if (seen is null || !isCurrent())
+            return;
+
+        try
+        {
+            var result = Parse(await view.ReadRemoteClipboardAsync(seen).WaitAsync(TimeSpan.FromMilliseconds(400)));
+            if (result.Sequence != seen && result.Text.Length != 0 && generation == _generation &&
+                isCurrent() && local == GetClipboardSequenceNumber() && !RdpView.LocalClipboardIsDisabled())
+                Clipboard.SetText(result.Text, TextDataFormat.UnicodeText);
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or
+            ExternalException or TimeoutException or OperationCanceledException)
+        {
+            // Continue the handoff with the latest value already present on this PC.
+        }
     }
 
     internal async Task TickAsync(RdpView view, Func<bool> isCurrent)
@@ -27,12 +52,27 @@ internal sealed class TextClipboardSync
         {
             if (_view != view)
             {
-                _localSequence = GetClipboardSequenceNumber();
+                uint initial = GetClipboardSequenceNumber();
+                bool forward = _forward;
+                _forward = false;
                 var remote = Parse(await view.RemoteClipboardSequenceAsync());
                 if (isCurrent() && generation == _generation)
                 {
                     _view = view;
                     _remoteSequence = remote.Sequence;
+                    _localSequence = initial;
+                    if (forward)
+                    {
+                        string text = Clipboard.GetText(TextDataFormat.UnicodeText);
+                        uint sequence = GetClipboardSequenceNumber();
+                        if (text.Length != 0 && isCurrent() && generation == _generation)
+                        {
+                            var sent = Parse(await view.WriteRemoteClipboardAsync(text));
+                            if (isCurrent() && generation == _generation)
+                                _remoteSequence = sent.Sequence;
+                        }
+                        if (isCurrent() && generation == _generation) _localSequence = sequence;
+                    }
                 }
                 return;
             }
@@ -43,9 +83,12 @@ internal sealed class TextClipboardSync
                 string text = Clipboard.GetText(TextDataFormat.UnicodeText);
                 if (GetClipboardSequenceNumber() != local)
                     return;
-                if (text.Length > 0 && isCurrent())
-                    _remoteSequence = Parse(await view.WriteRemoteClipboardAsync(text)).Sequence;
-                _localSequence = local;
+                if (text.Length > 0 && isCurrent() && generation == _generation)
+                {
+                    var sent = Parse(await view.WriteRemoteClipboardAsync(text));
+                    if (isCurrent() && generation == _generation) _remoteSequence = sent.Sequence;
+                }
+                if (isCurrent() && generation == _generation) _localSequence = local;
                 return;
             }
 

@@ -13,6 +13,8 @@ internal sealed class ResolutionComboBox : ComboBox
     private IReadOnlyDictionary<ResolutionPreset, string> _labels = ResolutionPresetStore.DefaultLabels;
     private readonly PopupList _popup;
     private IReadOnlyList<ResolutionPreset>? _allChoices;
+    private IReadOnlyList<ResolutionPreset> _filteredChoices = [];
+    private bool _customExpanded;
     private IReadOnlyList<string>? _groupOrder;
     private bool _includeAutomatic;
     private bool _includeCustom;
@@ -75,13 +77,30 @@ internal sealed class ResolutionComboBox : ComboBox
         _includeAutomatic = includeAutomatic;
         _includeCustom = includeCustom;
         _allChoices = allChoices is not null && allChoices.Except(choices).Any() ? allChoices : null;
+        _filteredChoices = choices;
+        _customExpanded = false;
+        Populate(choices, _allChoices is not null);
+    }
+
+    internal void SetCustomExpansion(bool expanded)
+    {
+        var all = _allChoices;
+        if (_customExpanded == expanded || all is null || !_includeCustom) return;
+        object? selected = SelectedItem;
+        _customExpanded = expanded;
+        Populate(WithCurrent(expanded ? all : _filteredChoices, selected), showAll: !expanded);
+        SelectedItem = selected;
+    }
+
+    private void Populate(IReadOnlyList<ResolutionPreset> choices, bool showAll)
+    {
         Items.Clear();
         _headings.Clear();
-        if (includeAutomatic)
+        if (_includeAutomatic)
             Items.Add(AutomaticChoice);
-        if (_allChoices is not null)
+        if (showAll)
             Items.Add(ShowAllChoice);
-        if (includeCustom)
+        if (_includeCustom)
             Items.Add(CustomChoice);
         foreach (var group in OrderedGroups(choices))
         {
@@ -148,6 +167,7 @@ internal sealed class ResolutionComboBox : ComboBox
         if (!Equals(SelectedItem, ShowAllChoice) || _allChoices is not { } all)
         {
             base.OnSelectionChangeCommitted(e);
+            SetCustomExpansion(Equals(SelectedItem, CustomChoice));
             return;
         }
 

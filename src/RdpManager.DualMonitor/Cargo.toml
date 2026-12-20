@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22.1"
 bytemuck = "1"
 ironrdp-client = { path = "../ironrdp-client", features = ["rustls", "rdpdr", "clipboard", "sound"] }
 ironrdp-cfg = { path = "../ironrdp-cfg" }

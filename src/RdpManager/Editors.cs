@@ -246,8 +246,9 @@ internal sealed class ProfileEditor : EditorForm
         AddField("グループ", _group);
         AddField("タグ", _tags);
         var presets = resolutions ?? new ResolutionPresetStore();
-        AddField("解像度", _resolutionChoice);
-        AddField("", _options.SizeInput);
+        _resolutionChoice.Width = 158;
+        var resolutionFields = Ui.Row(_resolutionChoice, _options.SizeInput);
+        AddField("解像度", resolutionFields);
         AddField("", _remember);
         var resolutionSummary = new Label { AutoSize = true, MaximumSize = new Size(420, 0),
             AccessibleName = "画面別の解像度" };
@@ -258,21 +259,25 @@ internal sealed class ProfileEditor : EditorForm
                 _options.SetResolution(size, _options.AspectLock.Checked);
             SetCustomAvailable();
         };
-        void SetCustomAvailable() =>
-            _options.SetSizeEditable(Equals(_resolutionChoice.SelectedItem, ResolutionComboBox.CustomChoice));
+        void SetCustomAvailable()
+        {
+            bool custom = Equals(_resolutionChoice.SelectedItem, ResolutionComboBox.CustomChoice);
+            _resolutionChoice.SetCustomExpansion(custom);
+            _options.SetSizeEditable(custom);
+        }
         void RefreshResolutionFields(bool automatic)
         {
             SessionOptions options = _options.Read();
             string? summary = FullScreenDestinationEditor.DescribeResolutions(Result.Monitors, options);
             resolutionSummary.Text = summary ?? "";
             SetFieldVisible(resolutionSummary, summary is not null);
-            SetFieldVisible(_options.SizeInput, summary is null);
-            SetFieldVisible(_resolutionChoice, summary is null);
+            SetFieldVisible(resolutionFields, summary is null);
             if (summary is not null) return;
             _resolutionChoice.LoadChoices(presets, new(options.Width, options.Height), includeCustom: true, includeAutomatic: true);
             if (automatic) _resolutionChoice.SelectedItem = ResolutionComboBox.AutomaticChoice;
             SetCustomAvailable();
         }
+        var autoRecording = Ui.Button("");
         var monitors = Ui.Button(FullScreenDestinationEditor.Describe(profile.Monitors));
         monitors.AccessibleName = "画面構成・表示先";
         monitors.Click += async (_, _) =>
@@ -286,6 +291,7 @@ internal sealed class ProfileEditor : EditorForm
                     _options.SetResolution(editor.SelectedResolution, layout.RatioLocks[0]);
                 monitors.Text = FullScreenDestinationEditor.Describe(Result.Monitors);
                 RefreshResolutionFields(automatic: false);
+                RefreshAutoRecording();
                 _refreshPasswordStatus?.Invoke();
             }
         };
@@ -296,7 +302,17 @@ internal sealed class ProfileEditor : EditorForm
         AddField("スピーカー", _options.Output);
         AddField("接続先の再生機器", _options.RemoteOutput.Control);
         AddField("クリップボード", _clipboard);
-        var autoRecording = Ui.Button(profile.AutoRecording is null ? "無効" : "有効");
+        RefreshAutoRecording();
+        void RefreshAutoRecording()
+        {
+            MonitorSelection selected = Result.Monitors;
+            int limit = VirtualMonitorLimits.MaximumRecordingCount;
+            bool unavailable = selected.Mode == MonitorMode.EmbeddedDual &&
+                (selected.Layout?.Screens.Length ?? selected.Displays?.Length ?? 2) > limit;
+            autoRecording.Enabled = !unavailable;
+            autoRecording.Text = unavailable ? $"{limit + 1}画面以上は対象外" : Result.AutoRecording is null ? "無効" : "有効";
+            autoRecording.AccessibleDescription = unavailable ? $"録画するには{limit}画面以下を選んでください。" : null;
+        }
         autoRecording.Click += async (_, _) =>
         {
             autoRecording.Enabled = false;
@@ -323,7 +339,7 @@ internal sealed class ProfileEditor : EditorForm
                 configureAuto: true, saved: Result.AutoRecording, monitors: layout?.Monitors, screenIds: layout?.ScreenIds);
             if (await SettingsWindow.ShowAsync(this, editor) != DialogResult.OK || IsDisposed) return;
             Result = Result with { AutoRecording = editor.AutoEnabled ? editor.Result?.ToPreference() : null };
-            autoRecording.Text = Result.AutoRecording is null ? "無効" : "有効";
+            RefreshAutoRecording();
         };
         AddField("自動録画", autoRecording);
         var inheritance = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };

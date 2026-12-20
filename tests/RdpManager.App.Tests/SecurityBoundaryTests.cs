@@ -95,17 +95,26 @@ internal static partial class Program
             File.WriteAllText(textFile, "機密テキスト");
             MethodInfo apply = typeof(DualMonitorClipboard).GetMethod("Apply", BindingFlags.Instance | BindingFlags.NonPublic)!;
             Type noticeType = typeof(DualMonitorClipboard).GetNestedType("Notice", BindingFlags.NonPublic)!;
-            object textNotice = Activator.CreateInstance(noticeType, "text", 1u, 1u, new[] { textFile })!;
+            object DecodeNotice(string kind, uint id, string file) => JsonSerializer.Deserialize(
+                JsonSerializer.SerializeToUtf8Bytes(new { kind, id, offer = id, paths = new[] { file } }),
+                noticeType, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+            object textNotice = DecodeNotice("text", 1, textFile);
             apply.Invoke(clipboard, [textNotice, false]);
             Require(clipSink.Text == "機密テキスト" && !File.Exists(textFile) && !Directory.Exists(Path.Combine(ownedDir, "received-1")),
                 "Received clipboard text file remained on disk after copying to clipboard.");
 
+            string empty = Path.Combine(Directory.CreateDirectory(Path.Combine(ownedDir, "received-3", "0")).FullName, "empty.txt");
+            File.WriteAllText(empty, string.Empty);
+            uint sequence = clipSink.Sequence;
+            Require(apply.Invoke(clipboard, [DecodeNotice("text", 3, empty), false]) is false &&
+                clipSink.Sequence == sequence && clipSink.Text == "機密テキスト" && !File.Exists(empty),
+                "An empty remote text offer must leave the local clipboard intact and release its temporary file.");
             string imgDir = Path.Combine(ownedDir, "received-2", "0");
             Directory.CreateDirectory(imgDir);
             string imgFile = Path.Combine(imgDir, "画像.png");
             using (var img = new Bitmap(4, 4))
                 img.Save(imgFile, ImageFormat.Png);
-            object imgNotice = Activator.CreateInstance(noticeType, "image", 2u, 2u, new[] { imgFile })!;
+            object imgNotice = DecodeNotice("image", 2, imgFile);
             apply.Invoke(clipboard, [imgNotice, false]);
             Require(clipSink.HasImage && !File.Exists(imgFile) && !Directory.Exists(Path.Combine(ownedDir, "received-2")),
                 "Received clipboard image file remained on disk after copying to clipboard.");

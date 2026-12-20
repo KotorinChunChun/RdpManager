@@ -303,6 +303,8 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
                     | "--serve-mixed-audio"
                     | "--serve-single"
                     | "--serve-four"
+                    | "--serve-fifteen"
+                    | "--serve-sixteen"
             )
         );
     let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])?;
@@ -331,6 +333,15 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
             }
         }
         Some("--serve-single" | "--serve-tools-single" | "--serve-clipboard-single") => layout.truncate(1),
+        Some("--serve-fifteen" | "--serve-sixteen") => {
+            let count = if mode == Some("--serve-fifteen") { 15 } else { 16 };
+            layout = (0..count).map(|index| {
+                let left = index % 4 * 640;
+                let top = index / 4 * 480;
+                Monitor { left, top, right: left + 639, bottom: top + 479,
+                    flags: if index == 0 { MonitorFlags::PRIMARY } else { MonitorFlags::empty() } }
+            }).collect();
+        }
         Some("--serve-four") => layout.extend((2..4).map(|index| Monitor {
             left: index * i32::from(MONITOR_WIDTH),
             top: 0,

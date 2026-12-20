@@ -22,33 +22,47 @@ internal static class MonitorGeometry
         return reachable.Count == screens.Count;
     }
 
-    internal static Point Snap(IReadOnlyList<Rectangle> screens, int index, Point target, int tolerance)
+    internal static Point Snap(IReadOnlyList<Rectangle> screens, IReadOnlySet<int> selection, Point delta, int tolerance)
     {
-        Rectangle moving = new(target, screens[index].Size);
-        var candidates = new List<Point>();
-        for (int other = 0; other < screens.Count; other++)
+        var x = new HashSet<int>();
+        var y = new HashSet<int>();
+        foreach (int index in selection)
         {
-            if (other == index) continue;
-            Rectangle reference = screens[other];
-            if (moving.Bottom > reference.Top - tolerance && moving.Top < reference.Bottom + tolerance)
+            Rectangle moving = screens[index];
+            moving.Offset(delta);
+            for (int other = 0; other < screens.Count; other++)
             {
-                int y = Aligned(target.Y, reference.Top, reference.Bottom - moving.Height);
-                candidates.Add(new Point(reference.Right, y));
-                candidates.Add(new Point(reference.Left - moving.Width, y));
-            }
-            if (moving.Right > reference.Left - tolerance && moving.Left < reference.Right + tolerance)
-            {
-                int x = Aligned(target.X, reference.Left, reference.Right - moving.Width);
-                candidates.Add(new Point(x, reference.Bottom));
-                candidates.Add(new Point(x, reference.Top - moving.Height));
+                if (selection.Contains(other)) continue;
+                Rectangle fixedScreen = screens[other];
+                if (moving.Bottom + tolerance > fixedScreen.Top && moving.Top - tolerance < fixedScreen.Bottom)
+                    Add(x, moving.Left, moving.Right, fixedScreen.Left, fixedScreen.Right);
+                if (moving.Right + tolerance > fixedScreen.Left && moving.Left - tolerance < fixedScreen.Right)
+                    Add(y, moving.Top, moving.Bottom, fixedScreen.Top, fixedScreen.Bottom);
             }
         }
-        return candidates.Where(point => Math.Abs(point.X - target.X) <= tolerance && Math.Abs(point.Y - target.Y) <= tolerance)
-            .OrderBy(point => Math.Abs(point.X - target.X) + Math.Abs(point.Y - target.Y)).FirstOrDefault(target);
 
-        int Aligned(int value, int start, int end) => new[] { start, end }
-            .Where(candidate => Math.Abs(candidate - value) <= tolerance).OrderBy(candidate => Math.Abs(candidate - value))
-            .FirstOrDefault(value);
+        foreach (var adjustment in from dx in x.Append(0).Distinct()
+                                   from dy in y.Append(0).Distinct()
+                                   orderby (x.Contains(dx) ? 0 : 1) + (y.Contains(dy) ? 0 : 1),
+                                           Math.Abs(dx) + Math.Abs(dy)
+                                   select new Point(delta.X + dx, delta.Y + dy))
+        {
+            if (IsValid(Translate(screens, selection, adjustment))) return adjustment;
+        }
+        return delta;
+
+        void Add(HashSet<int> candidates, int start, int end, int referenceStart, int referenceEnd)
+        {
+            foreach (int offset in new[] { referenceStart - start, referenceEnd - start, referenceStart - end, referenceEnd - end })
+                if (Math.Abs(offset) <= tolerance) candidates.Add(offset);
+        }
+    }
+
+    internal static Rectangle[] Translate(IReadOnlyList<Rectangle> screens, IReadOnlySet<int> selection, Point delta)
+    {
+        var next = screens.ToArray();
+        foreach (int index in selection) next[index].Offset(delta);
+        return next;
     }
 
     internal static Rectangle[] ArrangeLine(IReadOnlyList<Rectangle> screens, IReadOnlyList<int>? order = null, bool vertical = false)
@@ -64,25 +78,32 @@ internal static class MonitorGeometry
         return next;
     }
 
-    internal static Rectangle[] ArrangeGrid(IReadOnlyList<Rectangle> screens)
+    internal static Rectangle[] ArrangeGrid(IReadOnlyList<Rectangle> screens, int columns)
     {
-        if (screens.Count <= 2) return screens.Count == 1 ? [screens[0]] : ArrangeLine(screens);
-        int columns = (screens.Count + 1) / 2;
-        // The rows share a horizontal edge; their leftmost tiles connect the rows.
+        ArgumentOutOfRangeException.ThrowIfLessThan(columns, 1);
         var result = new Rectangle[screens.Count];
-        int x = 0;
-        for (int column = 0; column < columns; column++)
+        int y = 0;
+        int nextX = 0;
+        for (int start = 0; start < screens.Count; start += columns)
         {
-            Size size = screens[column].Size;
-            result[column] = new Rectangle(x, -size.Height, size.Width, size.Height);
-            x += size.Width;
-        }
-        x = 0;
-        for (int index = columns; index < screens.Count; index++)
-        {
-            Size size = screens[index].Size;
-            result[index] = new Rectangle(x, 0, size.Width, size.Height);
-            x += size.Width;
+            int end = Math.Min(screens.Count, start + columns);
+            int rowWidth = Enumerable.Range(start, end - start).Sum(index => screens[index].Width);
+            int x = 0;
+            if (start > 0 && rowWidth <= nextX)
+                x = nextX;
+            int nextY = 0;
+            for (int index = start; index < end; index++)
+            {
+                Size size = screens[index].Size;
+                result[index] = new Rectangle(x, y, size.Width, size.Height);
+                x += size.Width;
+                if (result[index].Bottom > nextY)
+                {
+                    nextY = result[index].Bottom;
+                    nextX = result[index].Left;
+                }
+            }
+            y = nextY;
         }
         return result;
     }

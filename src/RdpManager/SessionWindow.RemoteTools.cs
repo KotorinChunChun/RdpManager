@@ -10,10 +10,43 @@ internal sealed partial class SessionWindow
 {
     private CompressionSettingsWindow? _compressionSettings;
 
-    internal void ResetClipboardSync()
+    internal bool CanUseClipboardPresentation => HasConnection && _presentation.Visible;
+
+    internal bool AutomaticClipboardEnabled => PreferredClipboardMode != ClipboardMode.Off &&
+        !RdpView.LocalClipboardIsDisabled() &&
+        IsAutomatic(_view?.ClipboardMode ?? _dualView?.NativeClipboard?.Mode ?? ClipboardMode.Off);
+
+    internal async Task DeactivateClipboardSyncAsync(Func<bool>? handoffCurrent)
     {
-        _textClipboard.Reset();
-        _dualView?.NativeClipboard?.Reset();
+        if (_view is { ClipboardMode: ClipboardMode.AutomaticText } view && handoffCurrent is not null)
+            await _textClipboard.DeactivateForHandoffAsync(view, handoffCurrent);
+        else
+            _textClipboard.Reset();
+        if (_view is { ClipboardMode: ClipboardMode.AutomaticAll } standard && handoffCurrent is not null)
+            await standard.FinishClipboardHandoffAsync(handoffCurrent);
+        else
+            _view?.SetAutomaticClipboardActive(false);
+        if (_dualView?.NativeClipboard is not { } native) return;
+        if (handoffCurrent is null)
+            native.Deactivate();
+        else
+            await native.DeactivateForHandoffAsync(handoffCurrent);
+    }
+
+    internal void ResumeClipboardSync(bool forward = false)
+    {
+        if (!AutomaticClipboardEnabled)
+            return;
+
+        if (forward)
+        {
+            _textClipboard.Reset(forward: true);
+            _dualView?.NativeClipboard?.Activate();
+        }
+
+        _view?.SetAutomaticClipboardActive(true, forward);
+        if (forward && (_dualView?.NativeClipboard is not null || _view?.ClipboardMode == ClipboardMode.AutomaticText))
+            _ = SyncClipboardAsync();
     }
 
     internal void ShowCompressionSettings()
@@ -79,7 +112,7 @@ internal sealed partial class SessionWindow
     {
         if (!CanTransferClipboard)
             return;
-        _selectClipboardTarget?.Invoke(this);
+        _selectClipboardTarget?.Invoke(this, false);
         if (_dualView?.NativeClipboard is { } native)
         {
             await SyncNativeClipboardAsync(native, toRemote);
@@ -174,7 +207,9 @@ internal sealed partial class SessionWindow
         _clipboardToggle.SetToggle(IsAutomatic(mode));
         _clipboardToggle.Enabled = !busy && mode != ClipboardMode.Off && (!HasConnection || ready);
         _hint.SetToolTip(_clipboardToggle, ClipboardUnavailableReason ?? "クリップボードの常時双方向同期");
-        _toolbar.SetAvailable(mode is ClipboardMode.Manual or ClipboardMode.ManualText, _clipboardSend, _clipboardReceive);
+        _toolbar.SetAvailable(mode is ClipboardMode.Manual or ClipboardMode.ManualText, _clipboardSend);
+        _toolbar.SetAvailable(mode is ClipboardMode.Manual or ClipboardMode.ManualText ||
+            mode == ClipboardMode.AutomaticAll && UsesDualMonitor, _clipboardReceive);
         _clipboardSend.Enabled = _clipboardReceive.Enabled = !busy && CanTransferClipboard;
     }
 
@@ -191,13 +226,19 @@ internal sealed partial class SessionWindow
     }
 
     private bool IsClipboardTarget(RdpView view) =>
-        HasConnection && _view == view && _presentation.Visible && _isClipboardTarget?.Invoke(this) != false;
+        HasConnection && _view == view && _presentation.Visible && _isClipboardTarget?.Invoke(this) != false &&
+        PreferredClipboardMode != ClipboardMode.Off && !RdpView.LocalClipboardIsDisabled();
 
     private async Task SyncClipboardAsync()
     {
         if (_dualView?.NativeClipboard is { } native)
         {
             await SyncNativeClipboardAsync(native);
+            return;
+        }
+        if (_view is { ClipboardMode: ClipboardMode.AutomaticAll } standard && IsClipboardTarget(standard))
+        {
+            standard.SyncAutomaticClipboard();
             return;
         }
         if (_view is not { ClipboardMode: ClipboardMode.AutomaticText } view || !IsClipboardTarget(view))
@@ -220,13 +261,14 @@ internal sealed partial class SessionWindow
     {
         bool IsCurrent() => HasConnection && _dualView?.NativeClipboard == clipboard &&
             _presentation.Visible && _isClipboardTarget?.Invoke(this) != false &&
-            PreferredClipboardMode != ClipboardMode.Off;
+            PreferredClipboardMode != ClipboardMode.Off && !RdpView.LocalClipboardIsDisabled();
         try
         {
             if (toRemote is bool direction)
             {
                 if (await clipboard.TransferAsync(direction, IsCurrent) && IsCurrent())
-                    ReportError("クリップボードを同期しました。", error: false);
+                    ReportError(direction && clipboard.CanCancel
+                        ? "接続先から貼り付けると転送が始まります。" : "クリップボードを同期しました。", error: false);
             }
             else
                 await clipboard.TickAsync(IsCurrent);
@@ -236,6 +278,33 @@ internal sealed partial class SessionWindow
             if (IsCurrent())
                 ReportError($"クリップボードを同期できません。{ex.Message}");
         }
+    }
+
+    private long _lastClipboardProgress;
+    private void ShowClipboardProgress(DualMonitorClipboard.TransferProgress? progress)
+    {
+        if (progress is null)
+        {
+            if (_clipboardTransferVisible)
+            {
+                _clipboardTransferVisible = false;
+                ReportError("");
+            }
+            return;
+        }
+        long now = Environment.TickCount64;
+        if (_clipboardTransferVisible && now - _lastClipboardProgress < 200) return;
+        _lastClipboardProgress = now;
+        _clipboardTransferVisible = true;
+        string direction = progress.ToRemote ? "接続先へ送信" : "接続先から受信";
+        string total = progress.Total == 0 ? "" : $" / {progress.Total / 1048576d:N1} MiB";
+        ReportError($"{direction}　{progress.File}　{progress.Bytes / 1048576d:N1} MiB{total}", error: false);
+    }
+
+    private void CancelClipboardTransfer()
+    {
+        _dualView?.NativeClipboard?.CancelTransfer();
+        ReportError("ファイル転送を中止しました。", error: false);
     }
 
     private void SyncCaptureCommand()

@@ -8,9 +8,9 @@ use std::{
 };
 
 use anyhow::{Context, ensure};
+use base64::Engine as _;
 use ironrdp_cliprdr::{
     backend::{ClipboardMessage, CliprdrBackend, CliprdrBackendFactory},
-    chunked_fetch::{ChunkedFetch, ChunkedFetchProgress},
     is_windows_device_name,
     pdu::{
         ClipboardFileAttributes, ClipboardFormat, ClipboardFormatId, ClipboardFormatName,
@@ -25,9 +25,12 @@ use tokio::sync::mpsc;
 
 const CHUNK: u32 = 256 * 1024;
 const MAX_FILES: usize = 32;
-const MAX_FILES_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_FILES_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+const LEGACY_FILE_LIMIT: u64 = 2 * 1024 * 1024 * 1024 - 1;
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TEXT_BYTES: u64 = 1024 * 1024;
+const MAX_RELAY_REQUESTS: usize = 8;
+const MAX_RELAY_CHUNK: u32 = CHUNK * 4;
 
 #[derive(Deserialize)]
 pub(crate) struct Command {
@@ -39,6 +42,20 @@ pub(crate) struct Command {
     paths: Vec<PathBuf>,
     #[serde(default)]
     text_only: bool,
+    #[serde(default)]
+    delayed: bool,
+    #[serde(default)]
+    offer: u32,
+    #[serde(default)]
+    index: usize,
+    #[serde(default)]
+    offset: u64,
+    #[serde(default)]
+    count: u32,
+    #[serde(default)]
+    files: Vec<VirtualFile>,
+    #[serde(default)]
+    data: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -47,6 +64,38 @@ pub(crate) struct Notice {
     id: u32,
     offer: u32,
     paths: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<Progress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<Vec<VirtualFile>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relay: Option<RelayRequest>,
+}
+
+#[derive(Debug, Serialize)]
+struct RelayRequest {
+    source: u32,
+    index: usize,
+    offset: u64,
+    count: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct VirtualFile {
+    name: String,
+    size: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct Progress {
+    bytes: u64,
+    total: u64,
+    file: String,
+    to_remote: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +110,43 @@ enum Representation {
 enum Local {
     Text(String),
     Image(Vec<u8>),
-    Files(Vec<PathBuf>),
+    Files(Arc<Mutex<FileOffer>>),
+}
+
+#[derive(Debug)]
+struct FileOffer {
+    id: u32,
+    paths: Option<Vec<PathBuf>>,
+    files: Vec<VirtualFile>,
+    sent: Vec<Vec<(u64, u64)>>,
+    bytes: u64,
+    total: u64,
+}
+
+impl FileOffer {
+    fn mark_sent(&mut self, index: usize, start: u64, count: u64) -> bool {
+        let end = start + count;
+        let mut merged = (start, end);
+        let mut fresh = count;
+        self.sent[index].retain(|&(left, right)| {
+            if left > merged.1 || right < merged.0 {
+                return true;
+            }
+            fresh -= end.min(right).saturating_sub(start.max(left));
+            merged = (merged.0.min(left), merged.1.max(right));
+            false
+        });
+        self.sent[index].push(merged);
+        self.bytes += fresh;
+        fresh != 0
+    }
+}
+
+#[derive(Debug)]
+struct RelayRange {
+    offer: Arc<Mutex<FileOffer>>,
+    request: FileContentsRequest,
+    count: u32,
 }
 
 #[derive(Debug)]
@@ -70,8 +155,30 @@ struct Download {
     lock: Option<u32>,
     files: Vec<FileDescriptor>,
     completed: Vec<PathBuf>,
-    fetch: Option<ChunkedFetch>,
+    fetch: Option<Fetch>,
     remaining: u64,
+    bytes: u64,
+    total: u64,
+    limit: u64,
+    directory: PathBuf,
+    retain: bool,
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        // Close the handle before removing an interrupted transfer on Windows.
+        self.fetch = None;
+        if !self.retain {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Fetch {
+    request: FileContentsRequest,
+    size: Option<u64>,
+    output: Option<File>,
 }
 
 #[derive(Debug, Default)]
@@ -80,11 +187,16 @@ struct State {
     capabilities: Option<Flags>,
     offer: u32,
     remote: Vec<ClipboardFormat>,
-    pending: Option<(u32, u32, Representation)>,
+    pending: Option<(u32, u32, Representation, bool)>,
+    virtual_files: Option<(u32, Vec<VirtualFile>, Option<u32>)>,
+    range: Option<(u32, u32, u32, u32)>,
     download: Option<Download>,
     local: Option<Local>,
-    locks: HashMap<u32, Vec<PathBuf>>,
+    local_id: u32,
+    locks: HashMap<u32, Arc<Mutex<FileOffer>>>,
     next_stream: u32,
+    next_relay: u32,
+    relay: HashMap<u32, RelayRange>,
 }
 
 #[derive(Clone)]
@@ -123,6 +235,21 @@ impl Bridge {
             id,
             offer,
             paths,
+            detail: None,
+            progress: None,
+            files: None, data: None, relay: None,
+        });
+    }
+
+    fn failed(&self, kind: &'static str, id: u32, offer: u32, error: &anyhow::Error) {
+        let _ = self.notices.try_send(Notice {
+            kind, id, offer, paths: vec![], detail: Some(format!("{error:#}")), progress: None, files: None, data: None, relay: None,
+        });
+    }
+
+    fn progress(&self, id: u32, offer: u32, progress: Progress) {
+        let _ = self.notices.try_send(Notice {
+            kind: "progress", id, offer, paths: vec![], detail: None, progress: Some(progress), files: None, data: None, relay: None,
         });
     }
 
@@ -136,10 +263,12 @@ impl Bridge {
         let offer = state.offer;
         let outcome = match command.action.as_str() {
             "push" if state.ready => {
-                if self.push(&mut state, command).is_ok() {
-                    "sent"
-                } else {
-                    "sendFailed"
+                match self.push(&mut state, command) {
+                    Ok(()) => "sent",
+                    Err(error) => {
+                        self.failed("sendFailed", id, offer, &error);
+                        return;
+                    }
                 }
             }
             "pull" if state.ready => {
@@ -149,7 +278,7 @@ impl Bridge {
                     select_format(&state, command.text_only)
                 {
                     if self.send(ClipboardMessage::SendInitiatePaste(format)) {
-                        state.pending = Some((id, offer, representation));
+                        state.pending = Some((id, offer, representation, command.delayed));
                         return;
                     }
                     "receiveFailed"
@@ -157,7 +286,35 @@ impl Bridge {
                     "noOffer"
                 }
             }
+            "range" if state.ready => {
+                if let Err(error) = self.request_range(&mut state, &command) {
+                    self.failed("rangeFailed", id, offer, &error);
+                }
+                return;
+            }
+            "relay-range" => {
+                self.finish_relay(&mut state, id, command.data.as_deref());
+                return;
+            }
             "cancel" => {
+                let matches = |offer: &Arc<Mutex<FileOffer>>| offer.lock().expect("clipboard file offer").id == id;
+                if state.local_id == id {
+                    state.local = None;
+                    state.local_id = 0;
+                }
+                state.locks.retain(|_, offer| !matches(offer));
+                let mut streams = Vec::new();
+                state.relay.retain(|_, relay| {
+                    if !matches(&relay.offer) { return true; }
+                    streams.push(relay.request.stream_id);
+                    false
+                });
+                for stream in streams {
+                    let _ = self.send(ClipboardMessage::SendFileContentsResponse(FileContentsResponse::new_error(stream)));
+                }
+                if state.range.is_some_and(|range| range.0 == id) {
+                    state.range = None;
+                }
                 if let Some(pending) = state.pending.as_mut().filter(|pending| pending.0 == id) {
                     // The outstanding reply has no request ID. Retain its slot until it arrives.
                     pending.0 = 0;
@@ -174,6 +331,23 @@ impl Bridge {
             _ => "unavailable",
         };
         self.notice(outcome, id, offer, vec![]);
+    }
+
+    fn request_range(&self, state: &mut State, command: &Command) -> anyhow::Result<()> {
+        let (offer, files, lock) = state.virtual_files.as_ref().context("接続先のファイル一覧が失効しました")?;
+        ensure!(*offer == command.offer && state.offer == command.offer, "接続先のコピー内容が変更されました。");
+        ensure!(state.range.is_none() && state.download.is_none(), "別のファイルを取得中です。");
+        let file = files.get(command.index).context("転送するファイルが見つかりません")?;
+        ensure!((1..=CHUNK).contains(&command.count) && command.offset <= file.size &&
+            u64::from(command.count) <= file.size - command.offset, "ファイルの読み取り範囲が無効です。");
+        state.next_stream = state.next_stream.wrapping_add(1);
+        let request = FileContentsRequest {
+            stream_id: state.next_stream, index: command.index as i32, flags: FileContentsFlags::RANGE,
+            position: command.offset, requested_size: command.count, data_id: *lock,
+        };
+        ensure!(self.send(ClipboardMessage::SendFileContentsRequest(request)), "転送要求を送信できません。");
+        state.range = Some((command.id, *offer, state.next_stream, command.count));
+        Ok(())
     }
 
     fn push(&self, state: &mut State, command: Command) -> anyhow::Result<()> {
@@ -206,16 +380,17 @@ impl Bridge {
                         .capabilities
                         .is_some_and(|flags| flags.contains(Flags::STREAM_FILECLIP_ENABLED))
                 );
-                ensure!((1..=MAX_FILES).contains(&command.paths.len()));
+                ensure!((1..=MAX_FILES).contains(&command.paths.len()), "一度に送信できるファイルは32個までです。");
                 let mut total = 0_u64;
                 let mut files = Vec::with_capacity(command.paths.len());
                 for path in &command.paths {
-                    let metadata = fs::metadata(path)?;
-                    ensure!(metadata.is_file());
+                    let metadata = fs::metadata(path).context("送信ファイルを読み取れません")?;
+                    ensure!(metadata.is_file(), "フォルダーはクリップボード転送できません。");
+                    check_file_size(metadata.len(), file_limit(state))?;
                     total = total
                         .checked_add(metadata.len())
                         .context("clipboard size")?;
-                    ensure!(total <= MAX_FILES_BYTES);
+                    ensure!(total <= MAX_FILES_BYTES, "一度に転送できる合計容量は16 GiBまでです。");
                     let name = path
                         .file_name()
                         .and_then(|name| name.to_str())
@@ -227,16 +402,70 @@ impl Bridge {
                             .with_file_size(metadata.len()),
                     );
                 }
+                let metadata = command.paths.iter().zip(&files).map(|(path, file)| VirtualFile {
+                    name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    size: file.file_size.unwrap_or(0),
+                }).collect();
+                let offer = FileOffer {
+                    id: command.id, paths: Some(command.paths), files: metadata,
+                    sent: vec![vec![]; files.len()], total, bytes: 0,
+                };
                 (
-                    Local::Files(command.paths),
+                    Local::Files(Arc::new(Mutex::new(offer))),
                     ClipboardMessage::SendInitiateFileCopy(files),
                 )
+            }
+            "virtual" => {
+                ensure!(state.capabilities.is_some_and(|flags| flags.contains(Flags::STREAM_FILECLIP_ENABLED)));
+                ensure!((1..=MAX_FILES).contains(&command.files.len()), "一度に送信できるファイルは32個までです。");
+                let mut total = 0_u64;
+                let mut descriptors = Vec::with_capacity(command.files.len());
+                for file in &command.files {
+                    ensure!(safe_filename(&file.name));
+                    check_file_size(file.size, file_limit(state))?;
+                    total = total.checked_add(file.size).context("clipboard size")?;
+                    ensure!(total <= MAX_FILES_BYTES, "一度に転送できる合計容量は16 GiBまでです。");
+                    descriptors.push(FileDescriptor::new(&file.name)
+                        .with_attributes(ClipboardFileAttributes::NORMAL).with_file_size(file.size));
+                }
+                let sent = vec![vec![]; command.files.len()];
+                let offer = FileOffer { id: command.id, paths: None, files: command.files, sent, total, bytes: 0 };
+                (Local::Files(Arc::new(Mutex::new(offer))), ClipboardMessage::SendInitiateFileCopy(descriptors))
             }
             _ => anyhow::bail!("unsupported clipboard format"),
         };
         ensure!(self.send(message));
         state.local = Some(local);
+        state.local_id = command.id;
         Ok(())
+    }
+
+    fn finish_relay(&self, state: &mut State, id: u32, data: Option<&str>) {
+        let Some(relay) = state.relay.remove(&id) else { return; };
+        let mut offer = relay.offer.lock().expect("clipboard file offer");
+        let bytes = data.and_then(|value| base64::engine::general_purpose::STANDARD.decode(value).ok());
+        if let Some(bytes) = bytes.filter(|bytes| bytes.len() == relay.count as usize) {
+            let response = FileContentsResponse::new_data_response(relay.request.stream_id, bytes);
+            self.send_file_response(&mut offer, state.offer, &relay.request, response);
+        } else {
+            let _ = self.send(ClipboardMessage::SendFileContentsResponse(FileContentsResponse::new_error(relay.request.stream_id)));
+            self.failed("sendFailed", offer.id, state.offer, &anyhow::anyhow!("コピー元のファイルを読み取れませんでした。"));
+        }
+    }
+
+    fn send_file_response(&self, files: &mut FileOffer, offer: u32, request: &FileContentsRequest, response: FileContentsResponse<'static>) {
+        let index = request.index as usize;
+        let supplied = response.data().len() as u64;
+        if self.send(ClipboardMessage::SendFileContentsResponse(response)) &&
+            request.flags == FileContentsFlags::RANGE && supplied != 0 && files.mark_sent(index, request.position, supplied)
+        {
+            self.progress(files.id, offer, Progress {
+                bytes: files.bytes, total: files.total, file: files.files[index].name.clone(), to_remote: true,
+            });
+            if files.bytes == files.total {
+                self.notice("provided", files.id, offer, vec![]);
+            }
+        }
     }
 
     fn save(&self, id: u32, index: usize, name: &str, bytes: &[u8]) -> anyhow::Result<PathBuf> {
@@ -258,39 +487,35 @@ impl Bridge {
     fn request_file(&self, state: &mut State, mut download: Download) -> anyhow::Result<()> {
         while let Some(file) = download.files.get(download.completed.len()) {
             let index = download.completed.len();
-            if file.file_size == Some(0) {
-                download
-                    .completed
-                    .push(self.save(download.id, index, &file.name, &[])?);
-                continue;
-            }
-
             state.next_stream = state.next_stream.wrapping_add(1);
-            let stream = state.next_stream;
-            let mut fetch = match file.file_size {
-                Some(size) => ChunkedFetch::new(
-                    stream,
-                    index as i32,
-                    size,
-                    CHUNK,
-                    download.lock,
-                    download.remaining,
-                ),
-                None => ChunkedFetch::new_with_size_query(
-                    stream,
-                    index as i32,
-                    CHUNK,
-                    download.lock,
-                    download.remaining,
-                ),
+            let mut fetch = Fetch {
+                request: FileContentsRequest {
+                    stream_id: state.next_stream,
+                    index: index as i32,
+                    flags: FileContentsFlags::SIZE,
+                    position: 0,
+                    requested_size: 8,
+                    data_id: download.lock,
+                },
+                size: file.file_size,
+                output: None,
             };
-            let request = fetch.next_request().context("clipboard file size")?;
-            ensure!(self.send(ClipboardMessage::SendFileContentsRequest(request)));
+            if let Some(size) = fetch.size {
+                check_file_size(size, download.limit)?;
+                ensure!(size <= download.remaining, "一度に転送できる合計容量は16 GiBまでです。");
+                if size == 0 {
+                    download.completed.push(self.save(download.id, index, &file.name, &[])?);
+                    continue;
+                }
+                fetch.request_range(size);
+            }
+            ensure!(self.send(ClipboardMessage::SendFileContentsRequest(fetch.request.clone())), "転送要求を送信できません。");
             download.fetch = Some(fetch);
             state.download = Some(download);
             return Ok(());
         }
-        self.notice("files", download.id, state.offer, download.completed);
+        download.retain = true;
+        self.notice("files", download.id, state.offer, std::mem::take(&mut download.completed));
         Ok(())
     }
 }
@@ -307,6 +532,7 @@ impl CliprdrBackend for Bridge {
     }
     fn client_capabilities(&self) -> Flags {
         Flags::STREAM_FILECLIP_ENABLED | Flags::CAN_LOCK_CLIPDATA | Flags::FILECLIP_NO_FILE_PATHS
+            | Flags::HUGE_FILE_SUPPORT_ENABLED
     }
     fn on_ready(&mut self) {
         self.state.lock().expect("clipboard state").ready = true;
@@ -323,10 +549,15 @@ impl CliprdrBackend for Bridge {
         let mut state = self.state.lock().expect("clipboard state");
         state.offer = state.offer.wrapping_add(1);
         state.remote = formats.to_vec();
+        state.virtual_files = None;
+        if let Some((id, _, _, _)) = state.range.take() {
+            self.failed("rangeFailed", id, state.offer, &anyhow::anyhow!("接続先のコピー内容が変更されました。"));
+        }
         if let Some(download) = state.download.take() {
             self.notice("receiveFailed", download.id, state.offer, vec![]);
         }
-        self.notice("offer", 0, state.offer, vec![]);
+        let kind = if formats.is_empty() { "emptyOffer" } else { "offer" };
+        self.notice(kind, 0, state.offer, vec![]);
     }
     fn on_format_data_request(&mut self, request: FormatDataRequest) {
         let state = self.state.lock().expect("clipboard state");
@@ -348,7 +579,7 @@ impl CliprdrBackend for Bridge {
     }
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
         let mut state = self.state.lock().expect("clipboard state");
-        let Some((id, offer, representation)) = state.pending.take() else {
+        let Some((id, offer, representation, _)) = state.pending.take() else {
             return;
         };
         if id == 0 {
@@ -390,84 +621,142 @@ impl CliprdrBackend for Bridge {
         }
     }
     fn on_file_contents_request(&mut self, request: FileContentsRequest) {
-        let state = self.state.lock().expect("clipboard state");
-        let paths = match request.data_id {
+        let mut state = self.state.lock().expect("clipboard state");
+        let active = match request.data_id {
             Some(lock) => state.locks.get(&lock),
             None => match &state.local {
-                Some(Local::Files(paths)) => Some(paths),
+                Some(Local::Files(offer)) => Some(offer),
                 _ => None,
             },
-        };
-        let response = paths
-            .and_then(|files| files.get(usize::try_from(request.index).ok()?))
-            .and_then(|path| file_response(path, &request).ok())
-            .unwrap_or_else(|| FileContentsResponse::new_error(request.stream_id));
-        let _ = self.send(ClipboardMessage::SendFileContentsResponse(response));
+        }.cloned();
+        let stream = request.stream_id;
+        let index = request.index as usize;
+        if let Some(active) = active {
+            let mut offer = active.lock().expect("clipboard file offer");
+            if let Some(metadata) = offer.files.get(index) {
+                let size = metadata.size;
+                if let Some(paths) = &offer.paths {
+                    match file_response(&paths[index], size, &request) {
+                        Ok(response) => {
+                            self.send_file_response(&mut offer, state.offer, &request, response);
+                            return;
+                        }
+                        Err(error) => self.failed("sendFailed", offer.id, state.offer, &error),
+                    }
+                } else if request.flags == FileContentsFlags::SIZE {
+                    let _ = self.send(ClipboardMessage::SendFileContentsResponse(FileContentsResponse::new_size_response(stream, size)));
+                    return;
+                } else if request.flags == FileContentsFlags::RANGE && request.position <= size {
+                    let count = u64::from(request.requested_size).min(size - request.position);
+                    if count == 0 {
+                        let _ = self.send(ClipboardMessage::SendFileContentsResponse(FileContentsResponse::new_data_response(stream, Vec::new())));
+                        return;
+                    }
+                    if count <= u64::from(MAX_RELAY_CHUNK) && state.relay.len() < MAX_RELAY_REQUESTS {
+                        let count = count as u32;
+                        state.next_relay = state.next_relay.wrapping_add(1);
+                        let id = state.next_relay;
+                        let relay = RelayRequest { source: offer.id, index, offset: request.position, count };
+                        if self.notices.try_send(Notice {
+                            kind: "relay", id, offer: state.offer, paths: vec![], detail: None,
+                            progress: None, files: None, data: None, relay: Some(relay),
+                        }).is_ok() {
+                            drop(offer);
+                            state.relay.insert(id, RelayRange { offer: active, request, count });
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let _ = self.send(ClipboardMessage::SendFileContentsResponse(FileContentsResponse::new_error(stream)));
     }
     fn on_file_contents_response(&mut self, response: FileContentsResponse<'_>) {
         let mut state = self.state.lock().expect("clipboard state");
-        if state
-            .download
-            .as_ref()
-            .and_then(|download| download.fetch.as_ref())
-            .is_none_or(|fetch| fetch.stream_id() != response.stream_id())
+        if let Some((id, offer, stream, count)) = state.range
+            && stream == response.stream_id()
+        {
+            state.range = None;
+            let data = response.data();
+            if response.is_error() || data.is_empty() || data.len() > count as usize {
+                self.failed("rangeFailed", id, offer, &anyhow::anyhow!("要求した範囲を接続先から取得できませんでした。"));
+            } else {
+                let _ = self.notices.try_send(Notice {
+                    kind: "range", id, offer, paths: vec![], detail: None, progress: None, files: None, relay: None,
+                    data: Some(base64::engine::general_purpose::STANDARD.encode(data)),
+                });
+            }
+            return;
+        }
+        if state.download.as_ref().and_then(|download| download.fetch.as_ref())
+            .is_none_or(|fetch| fetch.request.stream_id != response.stream_id())
         {
             return;
         }
         let mut download = state.download.take().expect("clipboard file request");
         let id = download.id;
         let mut fetch = download.fetch.take().expect("clipboard file fetch");
-        let result = match fetch.on_response(&response) {
-            ChunkedFetchProgress::InProgress => {
-                if fetch.next_request().is_some_and(|request| {
-                    self.send(ClipboardMessage::SendFileContentsRequest(request))
-                }) {
+        match fetch.write(&mut download, &response) {
+            Ok(false) => {
+                if self.send(ClipboardMessage::SendFileContentsRequest(fetch.request.clone())) {
+                    if fetch.request.position > 0 {
+                        self.progress(id, state.offer, Progress {
+                            bytes: download.bytes, total: download.total,
+                            file: download.files[download.completed.len()].name.clone(), to_remote: false,
+                        });
+                    }
                     download.fetch = Some(fetch);
                     state.download = Some(download);
                     return;
                 }
-                false
+                self.failed("receiveFailed", id, state.offer, &anyhow::anyhow!("転送要求を送信できません。"));
             }
-            ChunkedFetchProgress::Complete => {
-                let index = download.completed.len();
-                let bytes = fetch.into_data();
-                download.remaining -= bytes.len() as u64;
-                match self.save(id, index, &download.files[index].name, &bytes) {
-                    Ok(path) => {
-                        download.completed.push(path);
-                        self.request_file(&mut state, download).is_ok()
-                    }
-                    Err(_) => false,
+            Ok(true) => {
+                let file = &download.files[fetch.request.index as usize];
+                self.progress(id, state.offer, Progress {
+                    bytes: download.bytes, total: download.total, file: file.name.clone(), to_remote: false,
+                });
+                if let Err(error) = self.request_file(&mut state, download) {
+                    self.failed("receiveFailed", id, state.offer, &error);
                 }
             }
-            ChunkedFetchProgress::Failed => false,
-        };
-        if !result {
-            self.notice("receiveFailed", id, state.offer, vec![]);
+            Err(error) => self.failed("receiveFailed", id, state.offer, &error),
         }
     }
     fn on_remote_file_list(&mut self, files: &[FileDescriptor], lock: Option<u32>) {
         let mut state = self.state.lock().expect("clipboard state");
-        let Some((id, offer, Representation::Files)) = state.pending.take() else {
+        let Some((id, offer, Representation::Files, delayed)) = state.pending.take() else {
             return;
         };
         if id == 0 {
             return;
         }
-        if offer != state.offer
-            || !(1..=MAX_FILES).contains(&files.len())
-            || files.iter().any(|file| {
-                !safe_filename(&file.name)
-                    || file
-                        .attributes
-                        .is_some_and(|flags| flags.contains(ClipboardFileAttributes::DIRECTORY))
-            })
-        {
-            self.notice("receiveFailed", id, state.offer, vec![]);
+        let limit = file_limit(&state);
+        if let Err(error) = validate_files(files, limit) {
+            self.failed("receiveFailed", id, state.offer, &error);
             return;
         }
-        if self
-            .request_file(
+        if offer != state.offer {
+            self.failed("receiveFailed", id, state.offer, &anyhow::anyhow!("接続先のクリップボードが更新されました。"));
+            return;
+        }
+        if delayed {
+            let files = files.iter().map(|file| file.file_size.map(|size| VirtualFile { name: file.name.clone(), size }))
+                .collect::<Option<Vec<_>>>();
+            if let Some(files) = files {
+                let notice_files = files.iter().map(|file| VirtualFile { name: file.name.clone(), size: file.size }).collect();
+                state.virtual_files = Some((offer, files, lock));
+                let _ = self.notices.try_send(Notice {
+                    kind: "virtual", id, offer, paths: vec![], detail: None, progress: None, relay: None,
+                    files: Some(notice_files), data: None,
+                });
+            } else {
+                self.failed("receiveFailed", id, offer, &anyhow::anyhow!(
+                    "接続先がファイルの容量を提示しませんでした。「接続先から受信」を使ってください。"));
+            }
+            return;
+        }
+        if let Err(error) = self.request_file(
                 &mut state,
                 Download {
                     id,
@@ -476,11 +765,15 @@ impl CliprdrBackend for Bridge {
                     completed: vec![],
                     fetch: None,
                     remaining: MAX_FILES_BYTES,
+                    total: files.iter().filter_map(|file| file.file_size).try_fold(0u64, |total, size| total.checked_add(size)).unwrap_or(u64::MAX),
+                    bytes: 0,
+                    limit,
+                    directory: self.root.join(format!("received-{id}")),
+                    retain: false,
                 },
             )
-            .is_err()
         {
-            self.notice("receiveFailed", id, state.offer, vec![]);
+            self.failed("receiveFailed", id, state.offer, &error);
         }
     }
     fn on_lock(&mut self, id: LockDataId) {
@@ -511,6 +804,94 @@ impl CliprdrBackend for Bridge {
             self.notice("receiveFailed", download.id, state.offer, vec![]);
         }
     }
+}
+
+impl Fetch {
+    fn request_range(&mut self, size: u64) {
+        self.request.flags = FileContentsFlags::RANGE;
+        self.request.requested_size = (size - self.request.position).min(u64::from(CHUNK)) as u32;
+    }
+
+    fn write(&mut self, download: &mut Download, response: &FileContentsResponse<'_>) -> anyhow::Result<bool> {
+        ensure!(!response.is_error(), "接続先がファイルの読み取りを拒否しました（{}件目、位置 {} バイト）。",
+            self.request.index + 1, self.request.position);
+        let index = download.completed.len();
+        let file = &download.files[index];
+        let folder = download.directory.join(index.to_string());
+        let partial = folder.join(".part");
+        if self.size.is_none() {
+            let size = response.data_as_size().context("接続先からファイルの容量を取得できません")?;
+            check_file_size(size, download.limit)?;
+            ensure!(size <= download.remaining, "一度に転送できる合計容量は16 GiBまでです。");
+            download.total += size;
+            self.size = Some(size);
+            if size != 0 {
+                self.request_range(size);
+                return Ok(false);
+            }
+        }
+        let size = self.size.expect("validated clipboard size");
+        if self.output.is_none() {
+            fs::create_dir_all(&folder).context("受信用フォルダーを作成できません")?;
+            self.output = Some(OpenOptions::new().write(true).create_new(true).open(&partial)
+                .context("受信用ファイルを作成できません")?);
+        }
+        if size != 0 {
+            let bytes = response.data();
+            ensure!(!bytes.is_empty() && bytes.len() <= self.request.requested_size as usize,
+                "接続先から要求範囲と異なるデータを受信しました。");
+            self.output.as_mut().expect("clipboard output").write_all(bytes)
+                .context("受信ファイルを書き込めません。空き容量とアクセス権を確認してください")?;
+            self.request.position += bytes.len() as u64;
+            download.bytes += bytes.len() as u64;
+            if self.request.position < size {
+                self.request_range(size);
+                return Ok(false);
+            }
+        }
+        let output = self.output.take().expect("clipboard output");
+        output.sync_all().context("受信ファイルを保存できません")?;
+        drop(output);
+        // Use a distinct subdirectory so even a source named '.part' cannot collide.
+        let final_folder = folder.join("complete");
+        fs::create_dir(&final_folder)?;
+        let path = final_folder.join(&file.name);
+        fs::rename(partial, &path).context("受信ファイルを確定できません")?;
+        download.completed.push(path);
+        download.remaining -= size;
+        Ok(true)
+    }
+}
+
+fn file_limit(state: &State) -> u64 {
+    if state.capabilities.is_some_and(|flags| flags.contains(Flags::HUGE_FILE_SUPPORT_ENABLED)) {
+        MAX_FILES_BYTES
+    } else {
+        LEGACY_FILE_LIMIT
+    }
+}
+
+fn check_file_size(size: u64, limit: u64) -> anyhow::Result<()> {
+    ensure!(size <= limit, "{}",
+        if limit == LEGACY_FILE_LIMIT { "接続先と大容量転送を合意できません。1ファイルは2 GiB未満にしてください。" }
+        else { "一度に転送できる容量は16 GiBまでです。" });
+    Ok(())
+}
+
+fn validate_files(files: &[FileDescriptor], limit: u64) -> anyhow::Result<()> {
+    ensure!((1..=MAX_FILES).contains(&files.len()), "一度に受信できるファイルは32個までです。");
+    let mut total = 0u64;
+    for file in files {
+        ensure!(safe_filename(&file.name), "接続先から無効なファイル名が届きました。");
+        ensure!(!file.attributes.is_some_and(|flags| flags.contains(ClipboardFileAttributes::DIRECTORY)),
+            "フォルダーはクリップボード転送できません。");
+        if let Some(size) = file.file_size {
+            check_file_size(size, limit)?;
+            total = total.checked_add(size).context("受信するファイルの合計容量が大きすぎます")?;
+            ensure!(total <= MAX_FILES_BYTES, "一度に転送できる合計容量は16 GiBまでです。");
+        }
+    }
+    Ok(())
 }
 
 fn select_format(state: &State, text_only: bool) -> Option<(ClipboardFormatId, Representation)> {
@@ -556,23 +937,26 @@ fn safe_filename(name: &str) -> bool {
 
 fn file_response(
     path: &Path,
+    expected_size: u64,
     request: &FileContentsRequest,
 ) -> anyhow::Result<FileContentsResponse<'static>> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
+    ensure!(size == expected_size, "提供したファイルの容量が変更されました。再度コピーしてください。");
     if request.flags == FileContentsFlags::SIZE {
         return Ok(FileContentsResponse::new_size_response(
             request.stream_id,
             size,
         ));
     }
-    let count = u64::from(request.requested_size);
     ensure!(
-        request.flags == FileContentsFlags::RANGE
-            && count <= u64::from(CHUNK) * 4
-            && request.position <= size
-            && count <= size - request.position
+        request.flags == FileContentsFlags::RANGE && request.position <= size,
+        "接続先がファイルの範囲外を要求しました。"
     );
+    // Windows Explorer can request a full block at the end of a file. The request is
+    // an upper bound; return only the remaining bytes and count those in upload progress.
+    let count = u64::from(request.requested_size).min(size - request.position);
+    ensure!(count <= u64::from(CHUNK) * 4, "接続先のファイル読み出し要求が分割サイズの上限を超えました。");
     file.seek(SeekFrom::Start(request.position))?;
     let mut bytes = vec![0; count as usize];
     file.read_exact(&mut bytes)?;
@@ -580,4 +964,33 @@ fn file_response(
         request.stream_id,
         bytes,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_windows_explorer_partial_final_range_and_eof() -> anyhow::Result<()> {
+        let path = std::env::temp_dir().join(format!("rdpmanager-clipboard-tail-{}.bin", std::process::id()));
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&path)?;
+        struct RemoveFixture(PathBuf);
+        impl Drop for RemoveFixture {
+            fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
+        }
+        let _fixture = RemoveFixture(path.clone());
+        file.write_all(b"abcdefghij")?;
+        drop(file);
+        let mut request = FileContentsRequest {
+            stream_id: 1, index: 0, flags: FileContentsFlags::RANGE, position: 8,
+            requested_size: CHUNK, data_id: None,
+        };
+        let reply = file_response(&path, 10, &request)?;
+        assert_eq!(reply.data(), b"ij");
+        request.position = 10;
+        assert!(file_response(&path, 10, &request)?.data().is_empty());
+        request.position = 11;
+        assert!(file_response(&path, 10, &request).is_err());
+        Ok(())
+    }
 }

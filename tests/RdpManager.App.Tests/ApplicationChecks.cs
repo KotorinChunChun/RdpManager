@@ -13,6 +13,20 @@ internal static partial class Program
             return DualMonitorTest.RunSingleScreenKeys(keyFixture);
         if (args is ["--dual-clipboard-check", var clipboardFixture])
             return DualClipboardTests.Run(clipboardFixture);
+        if (args is ["--dual-large-clipboard-check", var largeClipboardFixture])
+            return DualClipboardTests.Run(largeClipboardFixture, large: true);
+
+        if (args is ["--dual-clipboard-boundary-check", var boundaryFixture])
+            return DualClipboardTests.Run(boundaryFixture, large: true, boundary: true);
+
+        if (args is ["--dual-clipboard-very-large-check", var veryLargeFixture])
+            return DualClipboardTests.Run(veryLargeFixture, large: true, fileBytes: (1L << 32) + 4096);
+        if (args is ["--clipboard-handoff-check"])
+            return ClipboardHandoffTests.Run();
+        if (args is ["--clipboard-handoff-check", var handoffFixture])
+            return ClipboardHandoffTests.Run(handoffFixture);
+        if (args is ["--clipboard-timeout-check"])
+            return DualClipboardTests.VerifyTimeout();
 
         bool observeGateway = args is ["--gateway-transport-loopback"];
         if (observeGateway)
@@ -123,7 +137,7 @@ internal static partial class Program
             new("connection-options", () => VerifyConnectionOptionsEditor(Catalog()), "Session options editor records apply scope and device modes"),
             new("remote-audio-settings", () => VerifyRemoteEndpointEditor(Catalog()), "Remote output list and stored device are separate from client playback settings"),
             new("audio-toolbar", VerifyQuickAudioControls, "Toolbar audio icons show full choices and apply the selected device"),
-            new("virtual-monitors-0152", VerifyVirtualMonitors0152, "Eight remote screens, layout validation, protocol primary and preset limits"),
+            new("virtual-monitors-0152", VerifyVirtualMonitors0152, "Fifteen embedded screens, sixteen standard monitors, layout and preset limits"),
             new("display-policy-0152", VerifyDisplayPolicy0152, "Dialog bounds, reconnect classification, recording text and full-screen tab bounds"),
             new("disconnect", VerifyDisconnectConfirmation, "Disconnect in a tab asks for confirmation and cancellation keeps the session"),
             new("screenshot", () => VerifyScreenshotPreferences(Catalog(), directory), "Screenshot folder settings and optional PNG use the specified path"),
