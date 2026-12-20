@@ -725,9 +725,13 @@ internal sealed partial class MainForm
         var editor = new ProfileEditor(profile, IsProfileInUse(profile.Id), value =>
         {
             Profile? current = _profiles.Find(item => item.Id == profile.Id);
-            if (current is null ? original is not null : current with { LastConnectedAt = original?.LastConnectedAt } != original)
+            if (current is null ? original is not null : current with { LastConnectedAt = original?.LastConnectedAt, LastWindowDetached = original?.LastWindowDetached } != original)
                 return "編集中に接続先の設定が変更されました。設定を開き直してください。";
-            return SaveProfile(value with { LastConnectedAt = current?.LastConnectedAt ?? value.LastConnectedAt })
+            return SaveProfile(value with
+            {
+                LastConnectedAt = current?.LastConnectedAt ?? value.LastConnectedAt,
+                LastWindowDetached = current?.LastWindowDetached
+            })
                 ? null : _catalogSaveError ?? "接続先を保存できませんでした。";
         }, isNew: original is null, globalClipboard: _global.Clipboard, resolutions: _resolutions, passwords: _passwords,
             enterCredentials: original is null ? null : owner => OpenWithNewCredentialsAsync(profile, owner));
@@ -737,7 +741,7 @@ internal sealed partial class MainForm
     private void DuplicateProfile(Profile profile)
     {
         string name = ProfileClipboard.AvailableDuplicateName(profile.Name, _profiles.Select(item => item.Name), _profiles.Count + 2)!;
-        EditProfile(profile with { Id = Guid.NewGuid(), Name = name, LastConnectedAt = null });
+        EditProfile(profile with { Id = Guid.NewGuid(), Name = name, LastConnectedAt = null, LastWindowDetached = null });
     }
 
     private bool SaveProfile(Profile profile, bool reportSuccess = true)

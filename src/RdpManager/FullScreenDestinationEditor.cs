@@ -402,10 +402,11 @@ internal sealed class FullScreenDestinationEditor : EditorForm
                 .Concat(Enumerable.Range(previous, count - previous)).ToArray();
             var grid = MonitorGeometry.ArrangeGrid(order.Select(i => _geometry[i]).ToArray(), columns);
             var origin = _geometry[order[0]].Location;
-            for (int i = previous; i < count; i++)
+            // A wider last row can change its start when the preceding row has mixed heights.
+            for (int i = 0; i < count; i++)
             {
                 grid[i].Offset(origin);
-                _geometry[i] = grid[i];
+                _geometry[order[i]] = grid[i];
             }
         }
         CreateRemoteTiles();
@@ -740,16 +741,16 @@ internal sealed class FullScreenDestinationEditor : EditorForm
                 ids.Length > 1 && ids[^1] - ids[0] == ids.Length - 1 ? $"画面 {ids[0]}～{ids[^1]}" :
                 $"画面 {string.Join(", ", ids)}";
             FitLabel(tile, $"{tile.AccessibleName}\n{compact}",
-                $"{monitor.Number}{(monitor.Primary ? " 主" : "")}\n{(ids.Length > 0 && !UsesStandard ? $"{ids.Length}枚" : compact)}");
+                $"{monitor.Number}{(monitor.Primary ? " 主" : "")}\n{(ids.Length > 0 && !UsesStandard ? $"{ids.Length}枚" : compact)}", monitor.Number.ToString());
         }
     }
 
-    private void FitLabel(Button tile, string full, string compact)
+    private void FitLabel(Button tile, string full, string compact, string? minimum = null)
     {
         var available = new Size(Math.Max(1, tile.Width - LogicalToDeviceUnits(6)),
             Math.Max(1, tile.Height - LogicalToDeviceUnits(5)));
         const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
-        foreach (string label in new[] { full, compact })
+        foreach (string label in new[] { full, compact, minimum ?? compact }.Distinct())
             for (float points = Font.SizeInPoints; points >= 5; points -= 1)
             {
                 if (!_diagramFonts.TryGetValue(points, out Font? font))

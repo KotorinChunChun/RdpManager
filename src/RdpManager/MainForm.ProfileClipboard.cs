@@ -76,6 +76,7 @@ internal sealed partial class MainForm
                         {
                             Id = match.Id,
                             LastConnectedAt = match.LastConnectedAt,
+                            LastWindowDetached = match.LastWindowDetached,
                             AutoRecording = match.AutoRecording
                         };
                         first ??= match.Id;
@@ -85,7 +86,7 @@ internal sealed partial class MainForm
                         return;
                     name = duplicate;
                 }
-                var added = copied with { Id = Guid.NewGuid(), Name = name, LastConnectedAt = null };
+                var added = copied with { Id = Guid.NewGuid(), Name = name, LastConnectedAt = null, LastWindowDetached = null };
                 updated.Add(added);
                 first ??= added.Id;
             }

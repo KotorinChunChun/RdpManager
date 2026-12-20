@@ -66,6 +66,7 @@ internal static partial class Program
         Wheel(-120);
         Require(field.Value == 4, "Wheel down skipped a screen.");
         ButtonNamed(dialog, "画面を追加").PerformClick();
+        ButtonNamed(dialog, "画面を追加").PerformClick();
         dialog.AssignAll(right);
         var tile = ButtonNamed(dialog, "モニター 1（主）");
         Require(tile.AccessibleDescription!.Contains("画面 5") && tile.Text.Length != 0 &&
@@ -76,13 +77,14 @@ internal static partial class Program
             distribute.Right <= distribute.Parent!.ClientSize.Width, "Destination buttons are clipped.");
         distribute.PerformClick();
         ((Button)dialog.AcceptButton!).PerformClick();
-        Require(dialog.LayoutResult is { } result && result.Monitors.Length == 5 &&
+        Require(dialog.LayoutResult is { } result && result.Monitors.Length == 6 &&
             result.Monitors[4].Location == new Point(0, 1200) &&
+            result.Monitors[5].Location == new Point(800, 1200) &&
             result.ScreenIds.Take(4).SequenceEqual(layout.ScreenIds) &&
             dialog.Result.Distinct().Count() == 3, "Grid growth or display assignment failed.");
         Require(MonitorGeometry.AssignByPosition(layout.Monitors, [right.Bounds, left.Bounds])
             .SequenceEqual(new[] { 1, 0, 1, 0 }), "Physical monitor order overrode geometry.");
-        Console.WriteLine($"PASS grid 2x2 + 1, wheel, snap, assignment at {dialog.DeviceDpi} dpi");
+        Console.WriteLine($"PASS grid 2x2 + 2, wheel, snap, assignment at {dialog.DeviceDpi} dpi");
     }
 
     private static void VerifyVirtualMonitors0152()

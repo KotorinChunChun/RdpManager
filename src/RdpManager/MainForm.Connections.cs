@@ -353,7 +353,16 @@ internal sealed partial class MainForm
             Caption = profile.Name, ProfileId = profile.Id, Handle = window.Handle,
             ProcessId = DesktopWindows.GetProcessId(window.Handle), Managed = window
         });
-        ActivateSession(window);
+        if (registration.RememberLastConnection && registration.LastWindowDetached is bool detached)
+        {
+            window.PrefersTab = !detached;
+            if (detached)
+                KeepTabPlacement(window.ShowDetached);
+            else
+                MoveSessionToHost(window, _sessionTabs);
+        }
+        else
+            ActivateSession(window);
         if (credentials is { } supplied)
             window.StartInitialWithCredentials(supplied);
         else
@@ -432,7 +441,27 @@ internal sealed partial class MainForm
     {
         _focusRelease.Refresh();
         if (_profiles.Find(profile => profile.Id == id) is Profile current)
+        {
+            if (_active.TryGetValue(id, out var window))
+                current = WithWindowPlacement(current, window);
             SaveProfile(current with { LastConnectedAt = DateTimeOffset.UtcNow }, reportSuccess: false);
+        }
+    }
+
+    private static Profile WithWindowPlacement(Profile current, SessionWindow window)
+    {
+        if (!current.RememberLastConnection || window.Registration is not { } registration ||
+            !SameRegistration(registration, current) || current.LastWindowDetached == !window.IsInMainWindow)
+            return current;
+        return current with { LastWindowDetached = !window.IsInMainWindow };
+    }
+
+    private void RememberWindowPlacement(SessionWindow window)
+    {
+        if (!window.HasConnection || _closing || _exitInProgress ||
+            _profiles.Find(p => p.Id == window.ProfileId) is not { } current) return;
+        var updated = WithWindowPlacement(current, window);
+        if (!ReferenceEquals(current, updated)) SaveProfile(updated, reportSuccess: false);
     }
 
     private bool SaveDefaults(Guid id, SessionOptions options)

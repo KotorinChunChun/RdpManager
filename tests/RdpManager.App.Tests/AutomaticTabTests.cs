@@ -39,13 +39,35 @@ internal static partial class Program
         {
             var receiver = ShowSession(profiles[0]);
             var incoming = ShowSession(profiles[1]);
-            separate.Invoke(manager, [incoming, null]);
+            Application.DoEvents();
+            var connected = typeof(SessionWindow).GetProperty("HasConnection", flags)!;
+            connected.SetValue(incoming, true);
+            var tab = tabs.GetTabRect(tabs.SelectedIndex);
+            var point = new Point(tab.Left + tab.Width / 2, tab.Top + tab.Height / 2);
+            var area = Screen.FromPoint(tabs.PointToScreen(point)).WorkingArea;
+            typeof(Control).GetMethod("OnMouseDoubleClick", flags)!.Invoke(tabs,
+                [new MouseEventArgs(MouseButtons.Left, 2, point.X, point.Y, 0)]);
+            Application.DoEvents();
+            connected.SetValue(incoming, false);
+            var saved = store.Load().Single(p => p.Id == incoming.ProfileId);
+            Require(saved.LastWindowDetached == true && incoming.Visible && area.Contains(incoming.Bounds),
+                $"Double click did not remember or contain detached window {incoming.Bounds} in {area}.");
+            var left = new Rectangle(-1280, -100, 1280, 680);
+            Require(SessionWindow.CenteredBounds(left, new Size(1920, 1080)) == left, "Wrong screen for large window.");
+            incoming.DisconnectAndClose();
+            incoming = ShowSession(saved with { RememberLastConnection = false });
+            Require(incoming.IsInMainWindow, "Opt-out still opened a detached window.");
+            incoming.DisconnectAndClose();
+            incoming = ShowSession(saved);
+            Require(incoming.Visible && !pages.ContainsKey(incoming), "Saved placement not restored.");
+            Console.WriteLine("PASS Double click, saved detached placement, opt-out and negative coordinates");
             manager.Activate();
             incoming.Activate();
             Application.DoEvents();
             Require(incoming.Visible && !pages.ContainsKey(incoming), "An independent window merged without a maximized target.");
 
             manager.WindowState = FormWindowState.Maximized;
+            connected.SetValue(incoming, true);
             manager.Activate();
             Application.DoEvents();
             if (NativeInput.GetForegroundWindow() == manager.Handle)
@@ -62,7 +84,15 @@ internal static partial class Program
                 Console.WriteLine("SKIP Native foreground activation (Windows foreground access unavailable)");
             }
 
+            connected.SetValue(incoming, true);
             activate.Invoke(manager, [incoming]);
+            connected.SetValue(incoming, false);
+            var main = store.Load().Single(p => p.Id == incoming.ProfileId);
+            Require(main.LastWindowDetached == false, "Rejoining did not save the main window.");
+            incoming.DisconnectAndClose();
+            incoming = ShowSession(main);
+            Require(incoming.IsInMainWindow, "Saved main tab not restored.");
+            Console.WriteLine("PASS Rejoined and reopened in main window");
             Require(tabs.SelectedTab?.Tag == incoming && tabs.Visible && manager.WindowState == FormWindowState.Maximized,
                 "App activation did not show the detached session in the maximized manager.");
             separate.Invoke(manager, [incoming, null]);

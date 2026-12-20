@@ -9,7 +9,7 @@ public static class ProfileClipboard
 
     public static string Format(IEnumerable<Profile> profiles)
     {
-        var data = profiles.Select(profile => profile with { LastConnectedAt = null, AutoRecording = null }).ToArray();
+        var data = profiles.Select(profile => profile with { LastConnectedAt = null, LastWindowDetached = null, AutoRecording = null }).ToArray();
         string text = Header + "\n" + JsonSerializer.Serialize(data, ProfileStore.JsonOptions);
         if (text.Length > MaximumLength)
             throw new InvalidDataException("一度にコピーできるサイズを超えています。");

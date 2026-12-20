@@ -61,6 +61,7 @@ public sealed record Profile
     public string Tags { get; init; } = "";
     public bool Favorite { get; init; }
     public bool RememberLastConnection { get; init; } = true;
+    public bool? LastWindowDetached { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool AutomaticResolution { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

@@ -102,6 +102,21 @@ internal sealed partial class SessionWindow
         FocusLocally();
     }
 
+    internal static Rectangle CenteredBounds(Rectangle area, Size size)
+    {
+        int width = Math.Min(area.Width, size.Width), height = Math.Min(area.Height, size.Height);
+        return new Rectangle(area.Left + (area.Width - width) / 2, area.Top + (area.Height - height) / 2, width, height);
+    }
+
+    internal void PlaceInside(Rectangle area)
+    {
+        WindowState = FormWindowState.Normal;
+        Bounds = CenteredBounds(area, Size);
+        FitDetachedWindow();
+        Bounds = CenteredBounds(area, Size);
+        RememberResizableBounds();
+    }
+
     internal void PlaceAt(Point point)
     {
         WindowState = FormWindowState.Normal;

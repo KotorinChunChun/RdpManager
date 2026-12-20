@@ -32,11 +32,14 @@ internal sealed partial class MainForm
         tabs.MouseDoubleClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left && TabAt(tabs, e.Location) is { Tag: { } item } page)
+            {
+                var click = tabs.PointToScreen(e.Location);
                 BeginInvoke(() =>
                 {
                     if (!_closing && !_exitInProgress && page.Parent == tabs)
-                        SeparateSession(item);
+                        DetachSession(item, null, Screen.FromPoint(click));
                 });
+            }
         };
         tabs.MouseUp += (_, e) =>
         {
@@ -85,7 +88,9 @@ internal sealed partial class MainForm
         e.DrawFocusRectangle();
     }
 
-    private void SeparateSession(object item, Point? position = null)
+    private void SeparateSession(object item, Point? position = null) => DetachSession(item, position, null);
+
+    private void DetachSession(object item, Point? position, Screen? destination)
     {
         if (item is SessionWindow { IsDisposed: false } window)
         {
@@ -95,14 +100,28 @@ internal sealed partial class MainForm
                 window.MoveToTab(null);
                 RemoveTab(window);
                 window.ShowDetached();
-                if (position is Point point)
+                if (destination is not null)
+                    window.PlaceInside(destination.WorkingArea);
+                else if (position is Point point)
                     window.PlaceAt(point);
             });
+            RememberWindowPlacement(window);
             RefreshTiles();
         }
         else if (item is SessionTile external)
         {
-            RestoreExternalTab(external, activate: true);
+            if (RestoreExternalTab(external, activate: true) && destination is not null &&
+                DesktopWindows.GetPlacement(external.Handle) is { } placement)
+            {
+                var native = placement.Native;
+                var rect = native.NormalPosition;
+                var area = destination.WorkingArea;
+                var bounds = SessionWindow.CenteredBounds(area, new Size(rect.Right - rect.Left, rect.Bottom - rect.Top));
+                // WINDOWPLACEMENT uses workspace coordinates, excluding docked toolbars.
+                bounds.Offset(destination.Bounds.Left - area.Left, destination.Bounds.Top - area.Top);
+                native.NormalPosition = new NativeRectangle(bounds);
+                DesktopWindows.RestorePlacement(external.Handle, new WindowPlacement(external.Handle, placement.ProcessId, native));
+            }
         }
     }
 
@@ -229,6 +248,7 @@ internal sealed partial class MainForm
                 managed.RefreshPlacementTools();
             }
             ShowHostedPage(host, page);
+            RememberWindowPlacement(managed);
             RefreshTiles();
             return true;
         }
