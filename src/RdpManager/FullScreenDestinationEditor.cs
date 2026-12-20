@@ -740,17 +740,17 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             string compact = UsesStandard || ids.Length == 0 ? tile.AccessibleDescription ?? "" :
                 ids.Length > 1 && ids[^1] - ids[0] == ids.Length - 1 ? $"画面 {ids[0]}～{ids[^1]}" :
                 $"画面 {string.Join(", ", ids)}";
-            FitLabel(tile, $"{tile.AccessibleName}\n{compact}",
+            FitLabel(tile, $"{tile.AccessibleName}\n{tile.AccessibleDescription}", $"{tile.AccessibleName}\n{compact}",
                 $"{monitor.Number}{(monitor.Primary ? " 主" : "")}\n{(ids.Length > 0 && !UsesStandard ? $"{ids.Length}枚" : compact)}", monitor.Number.ToString());
         }
     }
 
-    private void FitLabel(Button tile, string full, string compact, string? minimum = null)
+    private void FitLabel(Button tile, params string[] labels)
     {
         var available = new Size(Math.Max(1, tile.Width - LogicalToDeviceUnits(6)),
             Math.Max(1, tile.Height - LogicalToDeviceUnits(5)));
         const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
-        foreach (string label in new[] { full, compact, minimum ?? compact }.Distinct())
+        foreach (string label in labels.Distinct())
             for (float points = Font.SizeInPoints; points >= 5; points -= 1)
             {
                 if (!_diagramFonts.TryGetValue(points, out Font? font))
