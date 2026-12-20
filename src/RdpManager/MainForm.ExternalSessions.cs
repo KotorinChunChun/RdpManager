@@ -267,7 +267,7 @@ internal sealed partial class MainForm
     private async Task EditExternalDisplaysAsync(SessionTile tile, Profile profile)
     {
         var opening = tile.Monitors.UsesStandardFullScreen ? tile.Monitors : profile.Monitors;
-        using var editor = new FullScreenDestinationEditor(opening, profile.Options, _resolutions);
+        using var editor = new FullScreenDestinationEditor(opening, profile.Options, _resolutions) { GatewayConfigured = profile.GatewayHost.Length > 0 };
         if (editor.ShowDialog(this) != DialogResult.OK || _closing)
             return;
         var selected = editor.SelectionResult;

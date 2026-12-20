@@ -283,7 +283,7 @@ internal sealed class ProfileEditor : EditorForm
         monitors.Click += async (_, _) =>
         {
             using var editor = new FullScreenDestinationEditor(Result.Monitors, _options.Read(),
-                resolutions ?? new ResolutionPresetStore());
+                resolutions ?? new ResolutionPresetStore()) { GatewayConfigured = Result.GatewayHost.Length > 0 };
             if (await SettingsWindow.ShowAsync(this, editor) == DialogResult.OK && !IsDisposed)
             {
                 Result = Result with { Monitors = editor.SelectionResult };
@@ -476,6 +476,8 @@ internal sealed class ProfileEditor : EditorForm
 
     protected override void ReadValues()
     {
+        if (Result.GatewayHost.Length > 0 && Result.Monitors.Mode == MonitorMode.EmbeddedDual)
+            throw new InvalidDataException("RD Gatewayでは「画面構成・表示先」でWindows標準（ActiveX）を選択してください。");
         if (string.IsNullOrWhiteSpace(_host.Text))
             throw new InvalidDataException("PC名またはIPアドレスを入力してください。");
         string host = _host.Text.Trim();

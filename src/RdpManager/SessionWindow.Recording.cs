@@ -56,7 +56,7 @@ internal sealed partial class SessionWindow
         _autoRecordingEvaluated = true;
         if (_dualView is not { HasRecordingFrame: true } view)
         {
-            ReportError($"「{ProfileName}」の自動録画を開始できません。「画面構成・表示先」でアプリ内の複数画面か「1画面で録画対応の接続を使う」を選んでください。");
+            ReportError($"「{ProfileName}」の自動録画を開始できません。「画面構成・表示先」で接続エンジンにIronRDPを選んでください。");
             return;
         }
         if (RecordingBlockedByScreenCount)
@@ -176,9 +176,20 @@ internal sealed partial class SessionWindow
     private async Task OpenRecordingEditorAsync(Control? anchor = null)
     {
         if (!HasConnection || _recording is not null || _openingRecording || _recordingSave is not null) return;
+        if (!UsesDualMonitor)
+        {
+            if (_profile.GatewayHost.Length > 0)
+                ReportError("録画にはIronRDPが必要です。RD Gatewayでは使用できません。");
+            else
+            {
+                using var notice = new NoticeDialog("録画にはIronRDPへの変更と再接続が必要です。変更後にもう一度録画を開始してください。", true, "画面構成・表示先");
+                if (notice.ShowDialog(PlacementOwner) == DialogResult.OK) EditFullScreenDestination(anchor);
+            }
+            return;
+        }
         if (_dualView is not { HasRecordingFrame: true } view)
         {
-            ReportError("この接続方式からは元解像度の画素を取得できません。「画面構成・表示先」でアプリ内の複数画面か「1画面で録画対応の接続を使う」を選んでください。");
+            ReportError("この接続方式からは元解像度の画素を取得できません。「画面構成・表示先」で接続エンジンにIronRDPを選んでください。");
             return;
         }
         _openingRecording = true;

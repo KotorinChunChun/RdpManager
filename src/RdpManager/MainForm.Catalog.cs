@@ -854,6 +854,15 @@ internal sealed partial class MainForm
         }
     }
 
+    private MonitorSelection DefaultMonitors()
+    {
+        if (_global.NewConnectionEngine == "External") return new(MonitorMode.All);
+        if (_global.NewConnectionEngine != "IronRDP") return default;
+        var size = _global.NewConnectionOptions ?? SessionOptions.Default;
+        return new(MonitorMode.EmbeddedDual, Layout: new(
+            [new(0, 0, new(size.Width, size.Height), size.LockAspectRatio)], [Screen.FromControl(this).DeviceName]));
+    }
+
     private void ShowAddCommands(Control anchor)
     {
         var menu = NewMenu();
@@ -861,6 +870,7 @@ internal sealed partial class MainForm
         menu.Items.Add("新規", null, (_, _) => EditProfile(new Profile
         {
             Group = SelectedGroup ?? "",
+            Monitors = DefaultMonitors(),
             Options = _global.NewConnectionOptions ?? SessionOptions.Default
         })).Enabled = _loadError is null;
         menu.Items.Add("複製", null, (_, _) => WithProfile(DuplicateProfile)).Enabled = SelectedProfile() is not null;

@@ -254,7 +254,7 @@ internal sealed partial class SessionWindow
         using var dialog = new FullScreenDestinationEditor(monitors, originalDestinations,
             _selectedRemoteMonitor, current, size, _resolution.Presets, options.LockAspectRatio,
             new MonitorSelection(UsesDualMonitor ? MonitorMode.EmbeddedDual : MonitorMode.Single),
-            recordingActive: _recording is not null);
+            recordingActive: _recording is not null) { GatewayConfigured = _profile.GatewayHost.Length > 0 };
         if (await SettingsWindow.ShowAsync(_presentation.FindForm() ?? this, dialog, anchor) != DialogResult.OK || _closing || IsDisposed)
             return;
         if (dialog.SelectionResult.UsesStandardFullScreen)
@@ -313,7 +313,7 @@ internal sealed partial class SessionWindow
             string change = DescribeMonitorChanges(previous, layout);
             if (!sameClient)
             {
-                string mode = embedded ? "録画対応" : "通常の1画面";
+                string mode = embedded ? FullScreenDestinationEditor.IronName : FullScreenDestinationEditor.ActiveName;
                 change = string.Join("\n", new[] { change, $"アプリ内の接続方式　{mode}" }.Where(line => line.Length > 0));
             }
             Reconnect(_request with

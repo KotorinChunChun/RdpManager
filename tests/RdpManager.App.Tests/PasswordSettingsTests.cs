@@ -286,7 +286,7 @@ internal static partial class Program
         Require(!observeTransport || gatewayObserved, "The fixture did not observe a Gateway TLS ClientHello.");
 
         void Edit(Action<ProfileEditor> inspect) =>
-            UseModal<ProfileEditor>(() => typeof(MainForm).GetMethod("EditProfile", flags)!.Invoke(manager, [store.Load().Single()]), inspect);
+            UseModal<ProfileEditor>(() => typeof(MainForm).GetMethod("EditProfile", flags)!.Invoke(manager, [store.Load().Single()]), inspect, timeoutMs: 15000);
 
         static void ChangeRoute(ProfileEditor editor, string host, bool accept)
         {

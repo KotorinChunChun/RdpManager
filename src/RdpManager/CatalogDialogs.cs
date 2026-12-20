@@ -116,6 +116,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
         AutoSize = true, MaximumSize = new Size(400, 0), AccessibleName = "更新の確認結果"
     };
     private SessionOptions? _newConnectionOptions;
+    private string? _newEngine;
     private readonly GlobalPreferenceStore _store;
     private readonly TextBox? _loadFailure;
     internal GlobalPreferences Settings { get; private set; }
@@ -146,10 +147,10 @@ internal sealed class GlobalSettingsEditor : EditorForm
         AddField("新規接続先", Ui.Button("初期値を編集", (_, _) =>
         {
             var editor = new NewConnectionDefaultsEditor(_newConnectionOptions ?? SessionOptions.Default,
-                resolutions ?? new ResolutionPresetStore());
+                resolutions ?? new ResolutionPresetStore(), _newEngine);
             SettingsWindow.Show(this, editor, result =>
             {
-                if (result == DialogResult.OK) _newConnectionOptions = editor.Options;
+                if (result == DialogResult.OK) { _newConnectionOptions = editor.Options; _newEngine = editor.Engine; }
             });
         }));
         AddField("クリップボード", _clipboard);
@@ -222,6 +223,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
     {
         Settings = settings;
         _newConnectionOptions = settings.NewConnectionOptions;
+        _newEngine = settings.NewConnectionEngine;
         _clipboard.SelectedIndex = (int)settings.Clipboard;
         _reconnect.Checked = settings.AutoReconnect;
         _confirmReconnect.Checked = settings.ConfirmReconnect;
@@ -256,6 +258,7 @@ internal sealed class GlobalSettingsEditor : EditorForm
         var settings = new GlobalPreferences((ClipboardMode)_clipboard.SelectedIndex, false, _reconnect.Checked,
             _confirmReconnect.Checked, _newConnectionOptions, rgb)
         {
+            NewConnectionEngine = _newEngine,
             GroupDefaults = Settings.GroupDefaults,
             LegacyNestedGroups = Settings.LegacyNestedGroups,
             ShowCatalogAccounts = _showAccounts.Checked,
@@ -298,8 +301,18 @@ internal sealed class NewConnectionDefaultsEditor : EditorForm
     private readonly CheckBox _enlarge = new() { Text = "拡大表示", AutoSize = true };
     internal SessionOptions Options { get; private set; }
 
-    internal NewConnectionDefaultsEditor(SessionOptions options, ResolutionPresetStore resolutions) : base("新規接続先の初期値")
+    private readonly ComboBox _engine = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly ComboBox _opening = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    internal string? Engine => _opening.SelectedIndex == 1 ? "External" : _engine.SelectedIndex == 1 ? "IronRDP" : null;
+    internal NewConnectionDefaultsEditor(SessionOptions options, ResolutionPresetStore resolutions, string? engine = null) : base("新規接続先の初期値")
     {
+        _opening.Items.AddRange(["RdpManager内", "Windows標準RDPで全画面"]);
+        _engine.Items.AddRange([FullScreenDestinationEditor.ActiveName, FullScreenDestinationEditor.IronName]);
+        AddField("開き方", _opening);
+        AddField("接続エンジン", _engine);
+        _opening.SelectedIndexChanged += (_, _) => SetFieldVisible(_engine, _opening.SelectedIndex == 0);
+        _opening.SelectedIndex = engine == "External" ? 1 : 0;
+        _engine.SelectedIndex = engine == "IronRDP" ? 1 : 0;
         Options = options;
         _fields = new OptionsFields(options);
         _shrink.Checked = options.ShrinkToFit;

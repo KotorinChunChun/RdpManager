@@ -19,6 +19,9 @@ public sealed record GlobalPreferences(ClipboardMode Clipboard = ClipboardMode.A
     int? DesktopBackgroundRgb = null)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NewConnectionEngine { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, GroupConnectionDefaults>? GroupDefaults { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

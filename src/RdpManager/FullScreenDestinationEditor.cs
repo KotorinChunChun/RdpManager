@@ -19,7 +19,30 @@ internal sealed class FullScreenDestinationEditor : EditorForm
     private string? _standardPrimary;
     private bool _missingStandardIds;
 
-    private readonly CheckBox _recordingConnection = new() { Text = "1画面で録画対応の接続を使う", AutoSize = true };
+    internal const string IronName = "IronRDP（録画・複数画面対応）";
+    internal const string ActiveName = "Windows標準（ActiveX）";
+    private readonly ComboBox _engine = new() { AccessibleName = "接続エンジン", Width = 252, DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly Label _engineReason = Ui.Label("");
+    private readonly Control _engineRow;
+    private bool Iron => _engine.SelectedIndex == 1;
+    internal bool GatewayConfigured;
+
+    private void SyncEngine()
+    {
+        bool multiple = _sizes.Count > 1;
+        if (GatewayConfigured) _engine.SelectedIndex = 0;
+        else if (multiple) _engine.SelectedIndex = 1;
+        _engine.Enabled = !GatewayConfigured && !multiple && !_recordingActive;
+        _engineReason.Text = GatewayConfigured ? "RD GatewayではIronRDPを使えません" :
+            multiple ? "複数画面にはIronRDPが必要です" : _recordingActive ? "録画中は変更できません" : "";
+        _engineReason.Visible = _engineReason.Text.Length > 0;
+        SetFieldVisible(_engineRow, !UsesStandard);
+    }
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        RefreshMode();
+    }
     private readonly Label _localCount = Ui.Label("");
     private readonly Label _selectedDetails = new() { AutoSize = true, MaximumSize = new Size(540, 0),
         AccessibleName = "選択中の画面と表示先" };
@@ -116,7 +139,8 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         _standardScope.SelectedIndex = saved is { Mode: MonitorMode.Selected } ? 1 : 0;
         ReadStandardSelection(saved);
         _sizes = layout is null ? [singleSize] : [.. layout.Resolutions];
-        _recordingConnection.Checked = _sizes.Count == 1 && saved is { Mode: MonitorMode.EmbeddedDual };
+        _engine.Items.AddRange([ActiveName, IronName]);
+        _engine.SelectedIndex = _sizes.Count > 1 || saved is { Mode: MonitorMode.EmbeddedDual } ? 1 : 0;
         _placement = [.. placement];
         _geometry = layout is null ? [new Rectangle(0, 0, singleSize.Width, singleSize.Height)] : [.. layout.Monitors];
         _ratioLocks = layout is null ? [singleRatioLock] : [.. layout.RatioLocks];
@@ -204,7 +228,8 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         _configurationNotice.MaximumSize = new Size(530, 0);
         AddField("開き方", _opening);
         AddField("リモート画面の枚数", _countRow);
-        AddField("", _recordingConnection);
+        _engineRow = Ui.Row(_engine, _engineReason);
+        AddField("接続エンジン", _engineRow);
         AddField("リモート画面の配置", _remoteMap);
         var arrangeTools = Ui.Row(Ui.Button("横一列", (_, _) => Arrange(MonitorGeometry.ArrangeLine(_geometry))),
             Ui.Button("上端をY=0に揃える", (_, _) => Arrange(_geometry.Select(rectangle => new Rectangle(rectangle.X, 0, rectangle.Width, rectangle.Height)).ToArray())),
@@ -248,7 +273,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
     private void RefreshMode()
     {
         SetFieldVisible(_countRow, !UsesStandard);
-        SetFieldVisible(_recordingConnection, !UsesStandard && _sizes.Count == 1);
+        SyncEngine();
         SetFieldVisible(_remoteMap, !UsesStandard);
         SetFieldVisible(_arrangeTools, !UsesStandard);
         SetFieldVisible(_selectedDetails, !UsesStandard);
@@ -411,7 +436,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         }
         CreateRemoteTiles();
         SelectScreen(Math.Min(_selected, count - 1));
-        SetFieldVisible(_recordingConnection, !UsesStandard && count == 1);
+        SyncEngine();
     }
 
     private void RemoveSelected()
@@ -799,7 +824,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
         _selectedDetails.Text = $"画面 {_selected + 1}{(_screenIds[_selected] == _primaryScreenId ? "（主）" : "")}　{_sizes[_selected]}　→ {_placement[_selected].Caption}";
         int used = UsesStandard ? (standardAll ? _monitors.Length : StandardSelection().Length) : _placement.Distinct().Count();
         _localCount.Text = $"{used} 枚";
-        _configurationNotice.Text = UsesStandard ? (standardAll ? "" : StandardSelectionError() ?? "") : LayoutIssue();
+        _configurationNotice.Text = !UsesStandard && GatewayConfigured && _sizes.Count > 1 ? "RD Gatewayでは1画面を選択してください。" : UsesStandard ? (standardAll ? "" : StandardSelectionError() ?? "") : LayoutIssue();
         if (AcceptButton is Button apply)
             apply.Enabled = _configurationNotice.Text.Length == 0;
         PositionTiles();
@@ -867,11 +892,11 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             _placement.SequenceEqual(_initialPlacement) && saved.Displays is null &&
             (saved.Layout is null || saved.Positions is not null &&
                 saved.Layout.Destinations.SequenceEqual(Result, StringComparer.OrdinalIgnoreCase)) &&
-            (_sizes.Count > 1 || _recordingConnection.Checked == (saved.Mode == MonitorMode.EmbeddedDual)))
+            (_sizes.Count > 1 || Iron == (saved.Mode == MonitorMode.EmbeddedDual)))
             SelectionResult = saved;
         else
         {
-            SelectionResult = LayoutResult.WithDestinations(Result, _recordingConnection.Checked) with
+            SelectionResult = LayoutResult.WithDestinations(Result, Iron) with
             {
                 Positions = _placement.Select(monitor => monitor.Position).ToArray()
             };

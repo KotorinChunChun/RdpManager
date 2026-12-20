@@ -2004,11 +2004,20 @@ internal static partial class Program
                 ((Button)form.AcceptButton!).PerformClick());
             Require(unchanged.SelectionResult.Matches(default), "Opening an old one-screen profile changed its connection type.");
         }
+        using (var gateway = new FullScreenDestinationEditor(default(MonitorSelection), initialOptions, favorites, monitors) { GatewayConfigured = true })
+        {
+            UseModal<FullScreenDestinationEditor>(() => gateway.ShowDialog(manager), form =>
+            {
+                var engine = ControlOf<ComboBox>(form, item => item.AccessibleName == "接続エンジン");
+                Require(!engine.Enabled && engine.SelectedIndex == 0, "Gateway allowed IronRDP");
+                form.Close();
+            });
+        }
         using (var recording = new FullScreenDestinationEditor(default(MonitorSelection), initialOptions, favorites, monitors))
         {
             UseModal<FullScreenDestinationEditor>(() => recording.ShowDialog(manager), form =>
             {
-                ControlOf<CheckBox>(form, check => check.Text == "1画面で録画対応の接続を使う").Checked = true;
+                ControlOf<ComboBox>(form, item => item.AccessibleName == "接続エンジン").SelectedIndex = 1;
                 ((Button)form.AcceptButton!).PerformClick();
             });
             Require(recording.SelectionResult is { Mode: MonitorMode.EmbeddedDual, Layout.Screens.Length: 1 },
@@ -2338,12 +2347,12 @@ internal static partial class Program
         Require(preferences.Folder() == "", "Clearing the folder did not restore clipboard-only mode.");
     }
 
-    internal static void UseModal<T>(Action open, Action<T> use) where T : Form
+    internal static void UseModal<T>(Action open, Action<T> use, int timeoutMs = 3000) where T : Form
     {
         Exception? error = null;
         bool seen = false;
         using var timer = new System.Windows.Forms.Timer { Interval = 40 };
-        using var watchdog = new System.Windows.Forms.Timer { Interval = 3000 };
+        using var watchdog = new System.Windows.Forms.Timer { Interval = timeoutMs };
         watchdog.Tick += (_, _) =>
         {
             watchdog.Stop();
