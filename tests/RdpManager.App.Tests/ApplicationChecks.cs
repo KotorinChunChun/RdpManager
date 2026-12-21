@@ -81,6 +81,14 @@ internal static partial class Program
             new("active-clipboard-0156", () =>
             {
                 var sync = new RdpManager.RemoteDesktop.RdpView.ActiveClipboardState();
+                const string metadata = "Terminal Services Private Data";
+                Require(RdpManager.RemoteDesktop.RdpView.IsMetadataOnly([metadata]) &&
+                    !RdpManager.RemoteDesktop.RdpView.IsMetadataOnly([metadata, DataFormats.Bitmap]) &&
+                    !RdpManager.RemoteDesktop.RdpView.IsMetadataOnly(null) &&
+                    !RdpManager.RemoteDesktop.RdpView.IsMetadataOnly([DataFormats.UnicodeText]), "RDP metadata isolation");
+                sync.Received(8);
+                sync.Activate(8, true);
+                Require(sync.Tick(8, send => !send), "Same source blocked its own receive");
                 sync.Activate(10, false);
                 sync.Tick(11, send => false);
                 Require(sync.Sequence == 10 && sync.Warning != null, "Failed send acknowledged");
@@ -97,6 +105,10 @@ internal static partial class Program
                 sync.Tick(13, send => !send);
                 sync.Tick(14, _ => throw new Exception("Echo"), fromClient: true);
                 Require(sync.Sequence == 14, "Deferred receive not acknowledged");
+                Require(sync.Tick(15, send => !send, empty: seq => seq == 15), "Empty invalidation blocked remote update");
+                sync.Tick(16, _ => throw new Exception("Receive echoed"), fromClient: true);
+                Require(!sync.Tick(17, send => !send, empty: _ => false) && sync.Sequence == 16,
+                    "Pending local copy overwritten by older remote data");
             }, "ActiveX retry and switch"),
             new("session-clipboard", VerifyPerProfileClipboard),
             new("application-exit", () => VerifyApplicationExit(directory), "Main window lists connections before exiting and preserves them on cancellation"),

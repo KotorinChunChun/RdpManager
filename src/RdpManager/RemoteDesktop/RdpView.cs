@@ -355,6 +355,21 @@ public sealed class RdpView : AxHost
     [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] private static extern nint GetClipboardOwner();
+    // Query the advertised formats, without materializing a delayed image or file.
+    // Win32's raw format count also includes OLE bookkeeping.
+    internal static bool IsMetadataOnly(string[]? formats) =>
+        formats is [] or ["Terminal Services Private Data"];
+
+    private static bool IsEmptyClipboard(uint sequence)
+    {
+        try
+        {
+            var formats = Clipboard.GetDataObject()?.GetFormats(autoConvert: false);
+            return IsMetadataOnly(formats) && sequence == GetClipboardSequenceNumber();
+        }
+        catch (ExternalException) { return false; }
+    }
+
     private readonly ActiveClipboardState _sync = new();
     private bool _clipboardInitFailed;
     internal string? SyncWarning => _clipboardInitFailed ? "ActiveXで同期を初期化できません。再接続してください。" : _sync.Warning;
@@ -364,24 +379,30 @@ public sealed class RdpView : AxHost
         internal string? Warning { get; private set; }
         private bool _forward;
         private bool _receiving;
+        private uint? _received;
+
+        internal void Received(uint sequence)
+        {
+            Activate(sequence, false);
+            _received = sequence;
+        }
         internal void Activate(uint sequence, bool forward)
         {
             Sequence = sequence;
-            _forward = forward;
+            _forward = forward && sequence != _received;
             _receiving = false;
             Warning = null;
         }
         internal void Fail(string reason) => Warning = reason;
 
-        internal bool Tick(uint current, Func<bool, bool> transfer, bool fromClient = false)
+        internal bool Tick(uint current, Func<bool, bool> transfer, bool fromClient = false, Func<uint, bool>? empty = null)
         {
             if (_receiving && current != Sequence)
             {
                 _receiving = false;
                 if (fromClient)
                 {
-                    Sequence = current;
-                    Warning = null;
+                    Received(current);
                     return false;
                 }
             }
@@ -389,6 +410,14 @@ public sealed class RdpView : AxHost
             {
                 if (!transfer(true))
                 {
+                    // ActiveX can invalidate its previous delayed formats before offering
+                    // a new remote copy. Do not let an empty local update starve the receive.
+                    if (empty?.Invoke(current) == true && transfer(false))
+                    {
+                        Activate(current, false);
+                        _receiving = true;
+                        return true;
+                    }
                     Fail("手元のコピーを送信できません。再試行します。");
                     return false;
                 }
@@ -430,10 +459,10 @@ public sealed class RdpView : AxHost
                 return;
             }
             if (Environment.TickCount64 >= _clipboardWaitUntil && _sync.Tick(current, TransferClipboard,
-                DesktopWindows.GetProcessId(GetClipboardOwner()) == Environment.ProcessId))
+                DesktopWindows.GetProcessId(GetClipboardOwner()) == Environment.ProcessId, IsEmptyClipboard))
             {
                 uint received = GetClipboardSequenceNumber();
-                if (received != current) _sync.Activate(received, false);
+                if (received != current) _sync.Received(received);
                 _clipboardWaitUntil = received == current ? Environment.TickCount64 + 400 : 0;
             }
         }
