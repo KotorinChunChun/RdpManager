@@ -100,6 +100,114 @@ internal static class DualClipboardTests
         return 1;
     }
 
+    internal static int VerifyOutgoing()
+    {
+        using var loop = new ApplicationContext();
+        using var timer = new System.Windows.Forms.Timer { Interval = 1 };
+        using var root = new TemporaryDirectory();
+        Exception? error = null;
+        timer.Tick += async (_, _) =>
+        {
+            timer.Stop();
+            try
+            {
+                string file = Path.Combine(root.Root, "fixture.bin");
+                File.WriteAllText(file, "fixture");
+                using var local = new FixtureClipboard();
+                var sent = new List<(string Action, uint Id)>();
+                var errors = new List<string>();
+                DualMonitorClipboard.TransferProgress? shown = null;
+                bool allowed = true;
+                DualMonitorClipboard clipboard = null!;
+                clipboard = new DualMonitorClipboard(ClipboardMode.AutomaticAll, payload =>
+                {
+                    using var command = JsonDocument.Parse(payload);
+                    var item = (command.RootElement.GetProperty("action").GetString()!, command.RootElement.GetProperty("id").GetUInt32());
+                    sent.Add(item);
+                    if (item.Item1 == "push") SynchronizationContext.Current!.Post(_ => Notice("sent", item.Item2), null);
+                    return true;
+                }, local, root.Root, noProgressLimit: TimeSpan.FromMilliseconds(400)) { AllowClipboard = () => allowed };
+                using var owned = clipboard;
+                clipboard.ProgressChanged += progress => shown = progress;
+                clipboard.TransferFailed += errors.Add;
+                Notice("ready", 0);
+
+                async Task<uint> Copy(string kind)
+                {
+                    if (kind == "text") { var text = new DataObject(); text.SetText("next"); local.Write(text); }
+                    else local.Set(kind, [file]);
+                    await clipboard.TickAsync(() => true);
+                    Ensure(sent[^1].Action == "push", "A new local copy was not offered.");
+                    return sent[^1].Id;
+                }
+
+                // A new local copy, a hidden tab and a switch of connection keep a started paste alive.
+                uint first = await Copy("files");
+                Notice("progress", first, 10);
+                await Copy("text");
+                Ensure(sent.Contains(("retire", first)) && !sent.Contains(("cancel", first)) && shown?.Bytes == 10,
+                    "A new local copy interrupted the paste of the previous files.");
+                clipboard.Deactivate();
+                clipboard.Activate();
+                Ensure(!sent.Contains(("cancel", first)) && clipboard.CanCancel, "Hiding the tab interrupted the paste.");
+                Notice("progress", first, 20);
+                Ensure(shown?.Bytes == 20, "Progress of the running paste disappeared.");
+                Notice("provided", first);
+                Ensure(shown is null && !clipboard.CanCancel && errors.Count == 0, "A completed paste was still tracked.");
+
+                // The user's cancel ends replaced copies too.
+                uint second = await Copy("files");
+                Notice("progress", second, 10);
+                uint third = await Copy("files");
+                clipboard.CancelTransfer();
+                Ensure(sent.Contains(("cancel", second)) && sent.Contains(("cancel", third)) && shown is null,
+                    "The cancel button left a replaced copy readable.");
+
+                // Pasting some of the files is not a stalled transfer.
+                uint partial = await Copy("files");
+                Notice("progress", partial, 10, pending: false);
+                Ensure(shown is not null, "Progress was not shown.");
+                await Task.Delay(700);
+                Ensure(shown is null && errors.Count == 0 && !sent.Contains(("cancel", partial)),
+                    "Pasting only some files was reported as an error.");
+                Notice("progress", partial, 20);
+                Ensure(shown?.Bytes == 20, "The remaining files could not be pasted later.");
+                await Task.Delay(700);
+                Ensure(shown is null && errors.Count == 1 && sent.Contains(("cancel", partial)),
+                    "A transfer stalled inside a file did not stop.");
+
+                // Progress that arrived before the queued expiry keeps the transfer alive.
+                uint late = await Copy("files");
+                Notice("progress", late, 10);
+                Thread.Sleep(600);
+                Notice("progress", late, 20);
+                await Task.Delay(100);
+                Ensure(shown?.Bytes == 20 && errors.Count == 1, "An expired timer stopped a transfer that had progressed.");
+
+                // Losing permission revokes everything.
+                await Copy("text");
+                allowed = false;
+                Notice("progress", late, 30);
+                Ensure(sent.Contains(("cancel", late)) && shown is null, "A forbidden clipboard kept sending a file.");
+                Console.WriteLine("PASS outgoing files: replaced copy, hidden tab, cancel, partial paste, stall, late expiry and permission loss.");
+
+                void Notice(string kind, uint id, ulong bytes = 0, bool pending = true) =>
+                    clipboard.Receive(JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        kind, id, offer = 1, paths = Array.Empty<string>(),
+                        progress = kind == "progress" ? new { bytes, total = 32, file = "fixture.bin", to_remote = true, pending } : null
+                    }));
+            }
+            catch (Exception ex) { error = ex; }
+            finally { loop.ExitThread(); }
+        };
+        timer.Start();
+        Application.Run(loop);
+        if (error is null) return 0;
+        Console.Error.WriteLine(error);
+        return 1;
+    }
+
     private static async Task VerifyAsync(string directory, string executable, bool dual, bool large = false, bool boundary = false, long fileBytes = 820_000_000)
     {
         string root = Path.Combine(directory, dual ? "remote-two" : "remote-one");

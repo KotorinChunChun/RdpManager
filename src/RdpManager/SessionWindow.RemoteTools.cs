@@ -208,8 +208,10 @@ internal sealed partial class SessionWindow
         _clipboardToggle.Enabled = !busy && mode != ClipboardMode.Off && (!HasConnection || ready);
         var warning = ClipboardUnavailableReason;
         if (warning is not null)
-        {
             _clipboardToggle.AccessibleDescription = warning;
+        // Turning the sync off is a choice, not a failure.
+        if (warning is not null && preferred != ClipboardMode.Off)
+        {
             _clipboardToggle.BackColor = Color.DarkRed;
             _clipboardToggle.ForeColor = Color.White;
         }

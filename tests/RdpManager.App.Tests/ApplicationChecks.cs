@@ -27,6 +27,8 @@ internal static partial class Program
             return ClipboardHandoffTests.Run(handoffFixture);
         if (args is ["--clipboard-timeout-check"])
             return DualClipboardTests.VerifyTimeout();
+        if (args is ["--clipboard-outgoing-check"])
+            return DualClipboardTests.VerifyOutgoing();
 
         bool observeGateway = args is ["--gateway-transport-loopback"];
         if (observeGateway)
@@ -152,6 +154,8 @@ internal static partial class Program
             new("desktop-focus", VerifyDesktopFocusGate, "Only Enter and a left click request remote focus from the local surface"),
             new("capture-shortcut-menu", () => VerifyCaptureShortcutMenu(Catalog()),
                 "All twelve session presentations expose both capture shortcut commands"),
+            new("grid-keys-0157", VerifyGridPickerKeys, "Grid picker arrow keys and Enter through the message loop"),
+            new("grid-close-0157", VerifyGridPickerClose, "Grid picker closes after a click and Esc without blocking"),
             new("shift-0156", () =>
             {
                 foreach (bool up in new[] { false, true })

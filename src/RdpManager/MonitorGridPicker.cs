@@ -10,6 +10,12 @@ internal sealed class MonitorGridPicker : ToolStripDropDown
         internal string Caption => $"{Columns}列 × {Rows}行　{Geometry.Length}画面　空き{Empty}枠";
     }
 
+    private readonly Func<Keys, bool> _key;
+
+    // The drop-down uses the arrow keys for its own item navigation before KeyDown is raised.
+    protected override bool ProcessCmdKey(ref Message message, Keys keyData) =>
+        _key(keyData) || base.ProcessCmdKey(ref message, keyData);
+
     internal static Choice[] Choices(IReadOnlyList<Rectangle> screens, bool[] locks) =>
         Enumerable.Range(1, screens.Count).Select(columns =>
         {
@@ -33,8 +39,9 @@ internal sealed class MonitorGridPicker : ToolStripDropDown
         var status = new Label { AutoSize = false, Width = diagram.Width, Height = 48, Text = "格子の列数を選択" };
         int active = -1;
         Padding = new Padding(5);
-        Items.Add(new ToolStripControlHost(status) { Margin = Padding.Empty });
-        Items.Add(new ToolStripControlHost(diagram) { Margin = Padding.Empty });
+        // An auto-sized host collapses a panel without children to nothing.
+        foreach (Control part in new Control[] { status, diagram })
+            Items.Add(new ToolStripControlHost(part) { Margin = Padding.Empty, AutoSize = false, Size = part.Size });
         diagram.Paint += (_, e) =>
         {
             Choice? choice = active >= 0 ? choices[active] : null;
@@ -52,18 +59,18 @@ internal sealed class MonitorGridPicker : ToolStripDropDown
         };
         diagram.MouseMove += (_, e) => SelectColumn(Math.Clamp((e.X - 5) / unit, 0, choices.Length - 1));
         diagram.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Confirm(); };
-        KeyDown += (_, e) =>
+        _key = key =>
         {
-            if (e.KeyCode is Keys.Left or Keys.Right)
-                SelectColumn(Math.Clamp(active + (e.KeyCode == Keys.Left ? -1 : 1), 0, choices.Length - 1));
-            else if (e.KeyCode == Keys.Enter)
+            if (key is Keys.Left or Keys.Right)
+                SelectColumn(Math.Clamp(active + (key == Keys.Left ? -1 : 1), 0, choices.Length - 1));
+            else if (key == Keys.Enter)
                 Confirm();
+            else
+                return false;
+            return true;
         };
-        Closed += (_, _) =>
-        {
-            preview(null);
-            Dispose();
-        };
+        Closed += (_, _) => preview(null);
+        Ui.DisposeAfterClose(this);
 
         void SelectColumn(int index)
         {

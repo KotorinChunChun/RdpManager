@@ -292,7 +292,7 @@ internal sealed class FullScreenDestinationEditor : EditorForm
             item.Click += (_, _) => AssignAll(monitor);
             menu.Items.Add(item);
         }
-        menu.Closed += (_, _) => menu.Dispose();
+        Ui.DisposeAfterClose(menu);
         menu.Show(_collect, new Point(0, _collect.Height));
     }
 

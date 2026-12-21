@@ -5,6 +5,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, ensure};
@@ -31,6 +32,10 @@ const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TEXT_BYTES: u64 = 1024 * 1024;
 const MAX_RELAY_REQUESTS: usize = 8;
 const MAX_RELAY_CHUNK: u32 = CHUNK * 4;
+// Progress may be dropped, so it must leave room for data, completion and failure notices.
+const PROGRESS_RESERVE: usize = 32;
+// A paste that already reads a replaced copy may finish, but an idle one loses access.
+const RETIRED_IDLE: Duration = Duration::from_secs(90);
 
 #[derive(Deserialize)]
 pub(crate) struct Command {
@@ -96,6 +101,8 @@ struct Progress {
     total: u64,
     file: String,
     to_remote: bool,
+    /// A file was read only in part. False when every started file is complete.
+    pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,9 +128,22 @@ struct FileOffer {
     sent: Vec<Vec<(u64, u64)>>,
     bytes: u64,
     total: u64,
+    last_read: Option<Instant>,
+    retired: bool,
 }
 
 impl FileOffer {
+    fn being_read(&self) -> bool {
+        self.last_read.is_some_and(|time| time.elapsed() < RETIRED_IDLE)
+    }
+
+    fn partly_sent(&self) -> bool {
+        self.sent.iter().zip(&self.files).any(|(ranges, file)| {
+            let sent: u64 = ranges.iter().map(|(start, end)| end - start).sum();
+            sent != 0 && sent < file.size
+        })
+    }
+
     fn mark_sent(&mut self, index: usize, start: u64, count: u64) -> bool {
         let end = start + count;
         let mut merged = (start, end);
@@ -248,6 +268,9 @@ impl Bridge {
     }
 
     fn progress(&self, id: u32, offer: u32, progress: Progress) {
+        if self.notices.capacity() <= PROGRESS_RESERVE {
+            return;
+        }
         let _ = self.notices.try_send(Notice {
             kind: "progress", id, offer, paths: vec![], detail: None, progress: Some(progress), files: None, data: None, relay: None,
         });
@@ -294,6 +317,23 @@ impl Bridge {
             }
             "relay-range" => {
                 self.finish_relay(&mut state, id, command.data.as_deref());
+                return;
+            }
+            "retire" => {
+                // The local copy was replaced. A paste in progress keeps its locked data,
+                // but the replaced files are no longer available to a new paste.
+                if state.local_id == id {
+                    state.local = None;
+                    state.local_id = 0;
+                }
+                state.locks.retain(|_, offer| {
+                    let mut offer = offer.lock().expect("clipboard file offer");
+                    if offer.id != id {
+                        return true;
+                    }
+                    offer.retired = true;
+                    offer.being_read()
+                });
                 return;
             }
             "cancel" => {
@@ -408,7 +448,7 @@ impl Bridge {
                 }).collect();
                 let offer = FileOffer {
                     id: command.id, paths: Some(command.paths), files: metadata,
-                    sent: vec![vec![]; files.len()], total, bytes: 0,
+                    sent: vec![vec![]; files.len()], total, bytes: 0, last_read: None, retired: false,
                 };
                 (
                     Local::Files(Arc::new(Mutex::new(offer))),
@@ -429,7 +469,8 @@ impl Bridge {
                         .with_attributes(ClipboardFileAttributes::NORMAL).with_file_size(file.size));
                 }
                 let sent = vec![vec![]; command.files.len()];
-                let offer = FileOffer { id: command.id, paths: None, files: command.files, sent, total, bytes: 0 };
+                let offer = FileOffer { id: command.id, paths: None, files: command.files, sent, total, bytes: 0,
+                    last_read: None, retired: false };
                 (Local::Files(Arc::new(Mutex::new(offer))), ClipboardMessage::SendInitiateFileCopy(descriptors))
             }
             _ => anyhow::bail!("unsupported clipboard format"),
@@ -461,6 +502,7 @@ impl Bridge {
         {
             self.progress(files.id, offer, Progress {
                 bytes: files.bytes, total: files.total, file: files.files[index].name.clone(), to_remote: true,
+                pending: files.partly_sent(),
             });
             if files.bytes == files.total {
                 self.notice("provided", files.id, offer, vec![]);
@@ -633,7 +675,11 @@ impl CliprdrBackend for Bridge {
         let index = request.index as usize;
         if let Some(active) = active {
             let mut offer = active.lock().expect("clipboard file offer");
-            if let Some(metadata) = offer.files.get(index) {
+            let available = !offer.retired || offer.being_read();
+            if available && request.flags == FileContentsFlags::RANGE {
+                offer.last_read = Some(Instant::now());
+            }
+            if let Some(metadata) = offer.files.get(index).filter(|_| available) {
                 let size = metadata.size;
                 if let Some(paths) = &offer.paths {
                     match file_response(&paths[index], size, &request) {
@@ -702,7 +748,7 @@ impl CliprdrBackend for Bridge {
                     if fetch.request.position > 0 {
                         self.progress(id, state.offer, Progress {
                             bytes: download.bytes, total: download.total,
-                            file: download.files[download.completed.len()].name.clone(), to_remote: false,
+                            file: download.files[download.completed.len()].name.clone(), to_remote: false, pending: true,
                         });
                     }
                     download.fetch = Some(fetch);
@@ -715,6 +761,7 @@ impl CliprdrBackend for Bridge {
                 let file = &download.files[fetch.request.index as usize];
                 self.progress(id, state.offer, Progress {
                     bytes: download.bytes, total: download.total, file: file.name.clone(), to_remote: false,
+                    pending: download.completed.len() < download.files.len(),
                 });
                 if let Err(error) = self.request_file(&mut state, download) {
                     self.failed("receiveFailed", id, state.offer, &error);
@@ -992,5 +1039,87 @@ mod tests {
         request.position = 11;
         assert!(file_response(&path, 10, &request).is_err());
         Ok(())
+    }
+
+    fn command(json: serde_json::Value) -> Command {
+        serde_json::from_value(json).expect("command")
+    }
+
+    #[test]
+    fn replaced_copy_finishes_active_paste_only() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("rdpmanager-clipboard-retire-{}", std::process::id()));
+        fs::create_dir_all(&root)?;
+        struct RemoveRoot(PathBuf);
+        impl Drop for RemoveRoot {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _root = RemoveRoot(root.clone());
+        let paths = [root.join("a.bin"), root.join("b.bin")];
+        fs::write(&paths[0], b"abcdefghij")?;
+        fs::write(&paths[1], b"0123456789")?;
+        fs::write(root.join("text.txt"), "next")?;
+
+        let replies = Arc::new(Mutex::new(Vec::<(bool, Vec<u8>)>::new()));
+        let log = replies.clone();
+        let (sender, mut notices) = mpsc::channel(64);
+        let mut bridge = Bridge::new(root.clone(), move |message| {
+            if let ClipboardMessage::SendFileContentsResponse(response) = message {
+                log.lock().expect("log").push((response.is_error(), response.data().to_vec()));
+            }
+            true
+        }, sender);
+        bridge.on_ready();
+        bridge.on_process_negotiated_capabilities(Flags::STREAM_FILECLIP_ENABLED | Flags::CAN_LOCK_CLIPDATA);
+        let read = |bridge: &mut Bridge, index: i32, position: u64, count: u32, lock: Option<u32>| {
+            bridge.on_file_contents_request(FileContentsRequest {
+                stream_id: 1, index, flags: FileContentsFlags::RANGE, position, requested_size: count, data_id: lock,
+            });
+            replies.lock().expect("replies").pop().expect("reply")
+        };
+        let mut pending = || {
+            let mut last = None;
+            while let Ok(notice) = notices.try_recv() {
+                last = notice.progress.map(|progress| progress.pending).or(last);
+            }
+            last
+        };
+
+        bridge.command(command(serde_json::json!({ "action": "push", "id": 1, "kind": "files", "paths": paths })));
+        bridge.on_lock(LockDataId(7));
+        assert_eq!(read(&mut bridge, 0, 0, 5, Some(7)), (false, b"abcde".to_vec()));
+        assert_eq!(pending(), Some(true));
+
+        // Replacing the local copy keeps the locked paste readable, for this copy only.
+        bridge.command(command(serde_json::json!({ "action": "retire", "id": 1 })));
+        assert!(read(&mut bridge, 0, 5, 5, None).0);
+        bridge.command(command(serde_json::json!({ "action": "push", "id": 2, "kind": "text", "paths": [root.join("text.txt")] })));
+        assert_eq!(read(&mut bridge, 0, 5, 5, Some(7)), (false, b"fghij".to_vec()));
+        // One of two files is complete, so the transfer is not stalled halfway through a file.
+        assert_eq!(pending(), Some(false));
+        assert_eq!(read(&mut bridge, 1, 0, 10, Some(7)), (false, b"0123456789".to_vec()));
+        bridge.command(command(serde_json::json!({ "action": "cancel", "id": 1 })));
+        assert!(read(&mut bridge, 0, 0, 5, Some(7)).0);
+
+        // A copy that nobody is reading is withdrawn at once.
+        bridge.command(command(serde_json::json!({ "action": "push", "id": 3, "kind": "files", "paths": paths })));
+        bridge.on_lock(LockDataId(8));
+        bridge.command(command(serde_json::json!({ "action": "retire", "id": 3 })));
+        assert!(read(&mut bridge, 0, 0, 5, Some(8)).0);
+        Ok(())
+    }
+
+    #[test]
+    fn progress_leaves_room_for_completion_notices() {
+        let (sender, mut notices) = mpsc::channel(64);
+        let bridge = Bridge::new(PathBuf::new(), |_| true, sender);
+        for bytes in 0..200 {
+            bridge.progress(1, 1, Progress { bytes, total: 200, file: "a.bin".into(), to_remote: true, pending: true });
+        }
+        bridge.notice("provided", 1, 1, vec![]);
+        let mut last = "";
+        while let Ok(notice) = notices.try_recv() {
+            last = notice.kind;
+        }
+        assert_eq!(last, "provided");
     }
 }

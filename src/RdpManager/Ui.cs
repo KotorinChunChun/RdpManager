@@ -2,6 +2,10 @@ namespace RdpManager;
 
 internal static class Ui
 {
+    // WinForms still uses the handle after Closed, so disposing there throws or blocks Close().
+    internal static void DisposeAfterClose(ToolStripDropDown menu) => menu.Closed += (_, _) =>
+        SynchronizationContext.Current?.Post(_ => menu.Dispose(), null);
+
     internal static readonly Color Ink = Color.FromArgb(21, 36, 59);
     internal static readonly Color Muted = Color.FromArgb(83, 101, 129);
     internal static readonly Color Canvas = Color.FromArgb(239, 243, 249);

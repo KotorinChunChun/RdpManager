@@ -38,12 +38,13 @@ internal sealed class DualMonitorClipboard : IDisposable
     }
 
     internal sealed record TransferProgress(ulong Bytes, ulong Total, string File,
-        [property: System.Text.Json.Serialization.JsonPropertyName("to_remote")] bool ToRemote);
+        [property: System.Text.Json.Serialization.JsonPropertyName("to_remote")] bool ToRemote, bool Pending = true);
     private sealed record RelayRequest(uint Source, int Index, long Offset, int Count);
     private sealed record OutgoingRelay(uint Id, uint Sequence, RemoteClipboardFiles.Source Source, Func<bool> IsCurrent);
     private sealed record Notice(string Kind, uint Id, uint Offer, string[] Paths, string? Detail,
         TransferProgress? Progress, RemoteClipboardFiles.FileEntry[]? Files, byte[]? Data, RelayRequest? Relay);
     private readonly TimeSpan _noProgressLimit;
+    private static readonly TimeSpan FinishedFileLimit = TimeSpan.FromSeconds(5);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     internal static string DefaultRoot { get; } = Path.Combine(Path.GetTempPath(), "RdpManager.Clipboard");
     internal static TimeSpan StaleRetention { get; } = TimeSpan.FromMinutes(30);
@@ -59,8 +60,11 @@ internal sealed class DualMonitorClipboard : IDisposable
     private TaskCompletionSource<Notice>? _reply, _rangeReply;
     private CancellationTokenSource? _deadline;
     private ulong _lastBytes;
-    private uint _rangeId, _outgoingId, _lastOutgoingClipboardId;
+    private uint _rangeId, _outgoingId, _lastOutgoingClipboardId, _startedOutgoingId;
     private uint? _pendingRemoteOffer;
+    // Replaced copies that the remote PC was still pasting. They only finish their reads.
+    private readonly HashSet<uint> _retired = [];
+    private bool _outgoingPending;
     private CancellationTokenSource? _outgoingDeadline;
     private CancellationTokenRegistration _outgoingTimeout;
     private Action? _revokeVirtual;
@@ -136,16 +140,25 @@ internal sealed class DualMonitorClipboard : IDisposable
                 _deadline?.CancelAfter(_noProgressLimit);
                 ProgressChanged?.Invoke(progress);
             }
-            else if (message.Id != 0 && message.Id == _outgoingId)
+            else if (progress.ToRemote && message.Id != 0 && TrackOutgoing(message.Id))
             {
-                RenewOutgoingDeadline(message.Id);
+                if (AllowClipboard?.Invoke() == false)
+                {
+                    CancelTransfer();
+                    return;
+                }
+                if (!_retired.Contains(message.Id)) _startedOutgoingId = message.Id;
+                RenewOutgoingDeadline(message.Id, progress.Pending);
                 ProgressChanged?.Invoke(progress);
             }
             return;
         }
-        if (message.Id != 0 && message.Id == _outgoingId && (message.Kind is "sendFailed" or "provided"))
+        if (message.Id != 0 && message.Kind is "sendFailed" or "provided" && message.Id != _pendingId)
         {
-            ClearOutgoing(message.Detail);
+            if (message.Id == _startedOutgoingId) _startedOutgoingId = 0;
+            bool known = _retired.Remove(message.Id) || message.Id == _lastOutgoingClipboardId;
+            if (message.Id == _outgoingId) ClearOutgoing(message.Detail);
+            else if (known && message.Detail is { } detail) TransferFailed?.Invoke(detail);
             return;
         }
         if (message.Id != 0 && message.Id == _pendingId)
@@ -205,13 +218,14 @@ internal sealed class DualMonitorClipboard : IDisposable
         _selected = false;
         _sequence = _local.Sequence;
         _seenOffer = _offer;
-        CancelTransfer(preserveVirtual);
+        CancelTransfer(preserveVirtual, preserveOutgoing: preserveVirtual);
     }
 
-    internal void CancelTransfer() => CancelTransfer(preserveVirtual: false);
+    internal void CancelTransfer() => CancelTransfer(preserveVirtual: false, preserveOutgoing: false);
 
-    private void CancelTransfer(bool preserveVirtual)
+    private void CancelTransfer(bool preserveVirtual, bool preserveOutgoing)
     {
+        preserveOutgoing &= AllowClipboard?.Invoke() != false;
         if (_pendingId != 0)
         {
             Send("cancel", _pendingId);
@@ -222,25 +236,27 @@ internal sealed class DualMonitorClipboard : IDisposable
             Send("cancel", _rangeId);
             _rangeReply?.TrySetCanceled();
         }
-        if (_lastOutgoingClipboardId != 0 && _lastOutgoingClipboardId != _outgoingId && _lastOutgoingClipboardId != _relay?.Id)
-            Send("cancel", _lastOutgoingClipboardId);
+        // A relayed file belongs to another connection's copy and always ends with it.
+        // Files of this PC stay readable for a paste that has already started.
+        uint relayed = _relay?.Id ?? 0;
+        bool active = preserveOutgoing && _outgoingDeadline is not null && _outgoingId != relayed;
+        if (preserveOutgoing && _startedOutgoingId != 0 && _startedOutgoingId != relayed) _retired.Add(_startedOutgoingId);
+        _startedOutgoingId = 0;
+        foreach (uint id in new[] { _lastOutgoingClipboardId, _outgoingId, relayed }.Distinct().Where(id => id != 0))
+            Send(preserveOutgoing && id != relayed ? "retire" : "cancel", id);
+        if (!preserveOutgoing)
+        {
+            foreach (uint id in _retired) Send("cancel", id);
+            _retired.Clear();
+        }
         _lastOutgoingClipboardId = 0;
-        if (_relay is { } relay)
-        {
-            if (_outgoingId != relay.Id) Send("cancel", relay.Id);
-            _relay = null;
-        }
-        if (_outgoingId != 0)
-        {
-            Send("cancel", _outgoingId);
-            ClearOutgoing();
-        }
+        _relay = null;
+        if (!active) ClearOutgoing();
         if (!preserveVirtual)
         {
             _revokeVirtual?.Invoke();
             _revokeVirtual = null;
         }
-        ProgressChanged?.Invoke(null);
     }
 
     private void ClearOutgoing(string? error = null)
@@ -269,11 +285,11 @@ internal sealed class DualMonitorClipboard : IDisposable
         {
             if (_reply is not null || _rangeId != 0)
             {
-                CancelTransfer();
+                CancelTransfer(preserveVirtual: false, preserveOutgoing: true);
                 return;
             }
             _forwardOnActivation = false;
-            CancelTransfer(preserveVirtual: true);
+            CancelTransfer(preserveVirtual: true, preserveOutgoing: true);
             _sequence = sequence;
             if (_local.Sequence == sequence)
                 await TransferCoreAsync(toRemote: true, isCurrent, automatic: true);
@@ -389,7 +405,7 @@ internal sealed class DualMonitorClipboard : IDisposable
             _deadline = null;
             if (_relay is { } pending && pending.Id == id && _outgoingId != id)
                 _relay = null;
-            if (!sendingFiles) ProgressChanged?.Invoke(null);
+            if (!sendingFiles && _outgoingDeadline is null) ProgressChanged?.Invoke(null);
             if (temporary is not null)
                 File.Delete(temporary);
         }
@@ -646,23 +662,54 @@ internal sealed class DualMonitorClipboard : IDisposable
     private void WatchOutgoing(uint id)
     {
         // Until the first range request the remote clipboard only contains an offer.
+        // Keep showing an earlier paste until this copy is read.
+        if (_outgoingDeadline is not null)
+        {
+            _retired.Add(_outgoingId);
+            return;
+        }
         ClearOutgoing();
         _outgoingId = id;
     }
 
-    private void RenewOutgoingDeadline(uint id)
+    private bool TrackOutgoing(uint id)
     {
+        if (id == _outgoingId) return true;
+        if (id != _lastOutgoingClipboardId && (!_retired.Contains(id) || _outgoingDeadline is not null)) return false;
+        ClearOutgoing();
+        _outgoingId = id;
+        return true;
+    }
+
+    private void RenewOutgoingDeadline(uint id, bool pending)
+    {
+        _outgoingPending = pending;
+        if (_outgoingDeadline is { IsCancellationRequested: true })
+        {
+            // This progress arrived before the queued expiry was handled, so the transfer is alive.
+            _outgoingTimeout.Dispose();
+            _outgoingDeadline.Dispose();
+            _outgoingDeadline = null;
+        }
         if (_outgoingDeadline is null)
         {
-            _outgoingDeadline = new CancellationTokenSource();
-            _outgoingTimeout = _outgoingDeadline.Token.Register(() => _dispatcher?.Post(_ =>
+            var deadline = _outgoingDeadline = new CancellationTokenSource();
+            _outgoingTimeout = deadline.Token.Register(() => _dispatcher?.Post(_ =>
             {
-                if (_outgoingId != id) return;
+                if (_outgoingId != id || _outgoingDeadline != deadline) return;
+                if (!_outgoingPending)
+                {
+                    // Every started file is complete. The rest may be pasted later, or not at all.
+                    ClearOutgoing();
+                    return;
+                }
+                _retired.Remove(id);
+                if (_startedOutgoingId == id) _startedOutgoingId = 0;
                 Send("cancel", id);
                 ClearOutgoing("ファイル転送が90秒間進まなかったため中止しました。");
             }, null));
         }
-        _outgoingDeadline.CancelAfter(_noProgressLimit);
+        _outgoingDeadline.CancelAfter(pending || _noProgressLimit < FinishedFileLimit ? _noProgressLimit : FinishedFileLimit);
     }
 
     private void ReleaseUnusedFiles(uint sequence)
