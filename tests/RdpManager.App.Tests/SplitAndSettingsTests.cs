@@ -105,12 +105,13 @@ internal static partial class Program
             dialog.ShowDialog(manager);
         }, dialog =>
         {
-            ControlOf<ComboBox>(dialog).SelectedIndex = (int)ClipboardMode.AutomaticText;
-            Require(!Children(dialog).OfType<CheckBox>().Any(box => box.Text.Contains("最大化")),
-                "A legacy setting can still turn maximize into full screen.");
+            ((ComboBox)typeof(GlobalSettingsEditor).GetField("_clipboard", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!).SelectedIndex = (int)ClipboardMode.AutomaticText;
+            var maximize = Children(dialog).OfType<CheckBox>().Single(box => box.Text.Contains("最大化"));
+            Require(!maximize.Checked && maximize.Text.Contains("独立ウィンドウ"), "Unexpected maximize default or scope.");
+            maximize.Checked = true;
             ButtonNamed(dialog, "保存").PerformClick();
         });
-        Require(preferences.Load() == new GlobalPreferences(ClipboardMode.AutomaticText),
+        Require(preferences.Load() == new GlobalPreferences(ClipboardMode.AutomaticText, FullScreenOnMaximize: true),
             "Global settings were not persisted.");
         foreach (var size in new ResolutionPreset[] { new(1920, 1200), new(2560, 1080), new(3440, 1440), new(2880, 1800), new(3840, 2160), new(5120, 2160) })
             Require(new ResolutionPresetStore().List().Contains(size), $"Missing resolution {size}.");
@@ -155,6 +156,8 @@ internal static partial class Program
             CloseFixtureTab(manager, right);
         }
 
+        // The remaining checks exercise ordinary maximize with the opt-in disabled.
+        preferences.Save(preferences.Load() with { FullScreenOnMaximize = false });
         var profile = new Profile { Name = "最大化試験", Host = "fixture.invalid" };
         using var window = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => false, () => { },
             preferences: preferences.Load);

@@ -126,7 +126,7 @@ internal static partial class Program
                 manual.PerformClick();
                 Require(prompts == 2, "The manual entry command was disabled when nothing was stored.");
                 ((Button)form.CancelButton!).PerformClick();
-            });
+            }, timeoutMs: 15000); // Includes three nested confirmation dialogs and Windows credential lookups.
         }
         finally
         {

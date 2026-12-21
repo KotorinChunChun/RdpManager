@@ -491,6 +491,7 @@ internal sealed partial class MainForm
             await _reachability.RefreshAsync(_profiles.Select(profile => profile.ProbeEndpoint).ToArray());
             if (!_closing && !IsDisposed)
             {
+                _localTarget = new();
                 if (_catalogSortColumn is "ip" or "ping" or "status") RefreshCatalog();
                 UpdateConnectionBorders();
             }
@@ -515,7 +516,10 @@ internal sealed partial class MainForm
         {
             string status = connected.Contains(id) ? "接続中"
                 : GetConnectionBorder(false, (Profile)node.Tag!) == Color.Firebrick ? "到達不可" : "未接続";
-            if (node.ImageKey == status)
+            var profile = (Profile)node.Tag!;
+            string label = IsLocalTarget(profile) ? $"【自端末】{profile.Name}" : profile.Name;
+            if (node.Text != label) node.Text = label;
+            else if (node.ImageKey == status)
                 continue;
             node.ImageKey = node.SelectedImageKey = status;
             node.ToolTipText = $"{node.Text} · {status} · {node.Parent!.ToolTipText}";

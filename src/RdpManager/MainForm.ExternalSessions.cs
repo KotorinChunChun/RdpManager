@@ -12,6 +12,7 @@ internal sealed partial class MainForm
             return;
         if (_profiles.Find(item => item.Id == profile.Id) is { } saved)
             profile = profile with { Host = saved.Host, Port = saved.Port, UserName = saved.UserName, GatewayHost = saved.GatewayHost };
+        if (RejectLocalTarget(profile)) return;
         var endpoint = Endpoint(profile);
         if (_launchingOfficial.ContainsKey(endpoint) || !_opening.Add(endpoint))
             return;

@@ -57,6 +57,7 @@ internal static partial class Program
 
         ApplicationCheck[] checks =
         [
+            new("local-target", () => VerifyLocalTarget(directory), "Local names, IP, list, trees and preflight"),
             new("compression-layout", VerifyCompressionSettingsLayout),
             new("catalog-layout", () => VerifyLayout(Catalog()), "Main catalog docking"),
             new("sidebar-width", () => VerifySidebarWidth(directory), "Sidebar drag survives view switches and reopening with local DPI-aware storage"),

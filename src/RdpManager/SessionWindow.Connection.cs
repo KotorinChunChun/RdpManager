@@ -76,6 +76,13 @@ internal sealed partial class SessionWindow
     {
         if (_closing || automatic && (_credentialRecovery || _accountLocked))
             return;
+        if (new LocalRdpTarget().Matches(_profile))
+        {
+            _networkRetryTimer.Stop();
+            ReleaseRetry();
+            SetStatus("接続できません", LocalRdpTarget.Message);
+            return;
+        }
         if (_accountLocked && _reservation.HasValue) ReserveRetry(null);
         if (_accountLocked && Retrying.TryGetValue(RetryEndpoint, out var pending) && pending != this)
         {

@@ -297,9 +297,9 @@ internal sealed partial class SessionWindow : Form
         _toolbar = new SessionToolRow([_resolution, .. _monitorResolutions], [_dockGrip, _settings, _keyButton,
             _audio.Microphone, _audio.Speaker, _clipboardToggle, _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _recordMenuButton, _retry, _rollback],
             [.. resolutionControls, _fitWindowButton, _shrinkButton, _enlargeButton, _hideButton,
-                _fullScreenButton, _exitFullScreenButton, _screenModesButton,
+                _fullScreenButton, _screenModesButton, _exitFullScreenButton,
                 _disconnectButton],
-            [_fullScreenButton, _exitFullScreenButton, _screenModesButton, _disconnectButton, _dockGrip, _settings],
+            [_fullScreenButton, _screenModesButton, _exitFullScreenButton, _disconnectButton, _dockGrip, _settings],
             [.. resolutionControls, _dockGrip, _keyButton, _audio.Microphone, _audio.Speaker, _retry, _rollback,
                 _clipboardToggle, _fitWindowButton, _hideButton,
                 _clipboardSend, _clipboardReceive, _captureButton, _recordButton, _recordMenuButton, _shrinkButton, _enlargeButton], _surface, _hint, ScheduleAutomaticResize);

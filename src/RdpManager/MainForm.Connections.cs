@@ -105,6 +105,7 @@ internal sealed partial class MainForm
             ActivateSession(active);
             return;
         }
+        if (RejectLocalTarget(profile)) return;
         using var dialog = new WakeConnectionDialog(profile, (action, detail) => RecordHistory(profile.Id, action, detail));
         if (dialog.ShowDialog(this) == DialogResult.OK && !_closing)
             await OpenManagedAsync(profile);
@@ -138,6 +139,7 @@ internal sealed partial class MainForm
         owner ??= ActiveForm ?? this;
         if (_profiles.Find(item => item.Id == profile.Id) is { } saved)
             profile = profile with { Host = saved.Host, Port = saved.Port, UserName = saved.UserName, GatewayHost = saved.GatewayHost };
+        if (RejectLocalTarget(profile)) return;
         Profile registration = profile;
         var endpoint = Endpoint(profile);
         bool useStandard = profile.Monitors.UsesStandardFullScreen;

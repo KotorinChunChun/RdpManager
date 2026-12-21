@@ -5,6 +5,19 @@ namespace RdpManager;
 
 internal sealed partial class MainForm
 {
+    private LocalRdpTarget _localTarget = new();
+
+    private bool IsLocalTarget(Profile profile) =>
+        _localTarget.Matches(profile, _reachability.GetResult(profile.ProbeEndpoint)?.Addresses);
+
+    private bool RejectLocalTarget(Profile profile)
+    {
+        _localTarget = new();
+        if (!IsLocalTarget(profile)) return false;
+        ShowFailure(LocalRdpTarget.Message);
+        return true;
+    }
+
     private string? _catalogSortColumn;
     private bool _catalogSortDescending;
     private readonly Queue<(Guid ProfileId, DateTimeOffset Time, string Text)> _sessionNetworkLog = new();
@@ -16,6 +29,8 @@ internal sealed partial class MainForm
             ? _reachability.GetResult(target.ProbeEndpoint) : null;
         return column switch
         {
+            "name" when target is not null && IsLocalTarget(target) =>
+                $"【自端末】{(entry.Profile?.Favorite == true ? "★  " : "")}{entry.Name}",
             "name" => entry.Profile?.Favorite == true ? $"★  {entry.Name}" : entry.Name,
             "group" => target is null ? "" : GroupDisplayName(target.Group),
             "host" => target is { Port: not 3389 } ? $"{target.Host} : {target.Port}" : entry.Host,
