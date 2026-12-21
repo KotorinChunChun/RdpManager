@@ -25,7 +25,7 @@ internal sealed class ManagementEndpoint : IDisposable
     }
 
     public ManagementEndpoint(string id, Control dispatcher, Action show, Action stop,
-        Func<string?>? stopBlockReason = null, Func<object?>? shortcuts = null)
+        Func<string?>? stopBlockReason = null, Func<object?>? shortcuts = null, Func<string?>? disconnectBlock = null, Action? disconnect = null)
     {
         _ = dispatcher.Handle;
         _ = Task.Run(async () =>
@@ -45,7 +45,7 @@ internal sealed class ManagementEndpoint : IDisposable
                     var result = "completed";
                     var detail = "";
                     object? keyState = null;
-                    bool stopAccepted = false;
+                    Action? accepted = null;
                     var applied = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                     dispatcher.BeginInvoke(new Action(() =>
                     {
@@ -59,7 +59,14 @@ internal sealed class ManagementEndpoint : IDisposable
                             {
                                 detail = stopBlockReason?.Invoke() ?? "";
                                 result = detail.Length == 0 ? "accepted" : "refused";
-                                stopAccepted = result == "accepted";
+                                if (result == "accepted") accepted = stop;
+                            }
+                            else if (command == "disconnect-and-exit" && expectedPid == Environment.ProcessId &&
+                                     disconnectBlock != null && disconnect != null)
+                            {
+                                detail = disconnectBlock() ?? "";
+                                result = detail.Length == 0 ? "accepted" : "refused";
+                                if (result == "accepted") accepted = disconnect;
                             }
                             else if (command == "shortcuts")
                             {
@@ -81,7 +88,7 @@ internal sealed class ManagementEndpoint : IDisposable
                         launchOrigin = LaunchOrigin, capabilities, result, detail, shortcuts = keyState
                     }).AsMemory(), deadline.Token);
                     // 終了要求の受理を返してから、既存の正常終了へ渡す。完了はクライアントがプロセスで確認する。
-                    if (stopAccepted && !dispatcher.IsDisposed) dispatcher.BeginInvoke(stop);
+                    if (accepted != null && !dispatcher.IsDisposed) dispatcher.BeginInvoke(accepted);
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception ex)

@@ -691,11 +691,30 @@ internal sealed partial class MainForm : Form, IMessageFilter
         return true;
     }
 
+    internal string? DisconnectExitBlockReason()
+    {
+        if (_exitInProgress || _batchInProgress || _opening.Count > 0)
+            return "操作中です。完了後に再試行してください。";
+        return DialogBlockReason();
+    }
+
+    internal void RequestDisconnectExit()
+    {
+        if (DisconnectExitBlockReason() != null) return;
+        _exitInProgress = true;
+        _ = CloseAfterExternalSessionsAsync(CaptureWorkspace(), interactive: false);
+    }
+
     internal string? ManagementStopBlockReason()
     {
         if (_exitInProgress || _batchInProgress || _opening.Count > 0 || _launchingOfficial.Count > 0 || _active.Count > 0 ||
             _externalPages.Count > 0 || _tiles.Any(tile => tile.Managed is null && tile.IsAlive))
             return "接続中または取り込み中です。接続を切断し、取り込んだ画面を戻してから停止してください。";
+        return DialogBlockReason();
+    }
+
+    private string? DialogBlockReason()
+    {
         if (_settingsWindow is { IsDisposed: false } ||
             Application.OpenForms.Cast<Form>().Any(form => form.Visible && (form.Modal || form is EditorForm { Owner: not null })))
             return "ダイアログを閉じてから停止してください。";
@@ -787,7 +806,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private SessionTile[] TrackedExternalSessions() => _tiles.Where(tile => tile.Managed is null && tile.IsAlive).ToArray();
 
     internal async Task CloseAfterExternalSessionsAsync(WorkspaceLayout? workspace,
-        Action? collect = null, Func<SessionTile, Task<bool>>? disconnect = null)
+        Action? collect = null, Func<SessionTile, Task<bool>>? disconnect = null, bool interactive = true)
     {
         collect ??= CollectOfficialWindows;
         disconnect ??= CloseTrackedExternalAsync;
@@ -802,7 +821,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
                     break;
                 if (Environment.TickCount64 >= deadline)
                 {
-                    ShowIncompleteExit("Windows 標準 RDP の起動を待っています。接続・認証の画面を確認してください。", closed);
+                    if (interactive) ShowIncompleteExit("Windows 標準 RDP の起動を待っています。接続・認証の画面を確認してください。", closed);
                     return;
                 }
                 _status.Text = "Windows 標準 RDP の起動を待っています。";
@@ -813,7 +832,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
                 if (!await disconnect(tile))
                 {
                     if (!IsDisposed && !_closing)
-                        ShowIncompleteExit($"「{tile.Caption}」を切断できませんでした。", closed);
+                        if (interactive) ShowIncompleteExit($"「{tile.Caption}」を切断できませんでした。", closed);
                     return;
                 }
                 closed.Add(tile.Caption);

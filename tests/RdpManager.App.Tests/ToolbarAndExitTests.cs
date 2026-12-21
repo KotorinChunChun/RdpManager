@@ -183,6 +183,13 @@ internal static partial class Program
         Require(manager.IsDisposed && connected.IsDisposed && reconnecting.IsDisposed && failed.IsDisposed,
             "Confirming exit left the manager or a session open.");
 
+        using var cli = new MainForm(store);
+        cli.Show();
+        using var live = CreateSession("CLI", "接続中", true);
+        ((Dictionary<Guid, SessionWindow>)typeof(MainForm).GetField("_active", flags)!.GetValue(cli)!).Add(live.ProfileId, live);
+        Require(cli.ManagementStopBlockReason() != null && cli.DisconnectExitBlockReason() == null, "stop protection");
+        cli.RequestDisconnectExit();
+        Require(cli.IsDisposed && live.IsDisposed, "CLI did not close live session");
         using var empty = new MainForm(store);
         empty.Show();
         empty.Close();

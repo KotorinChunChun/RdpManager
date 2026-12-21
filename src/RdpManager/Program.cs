@@ -60,7 +60,8 @@ internal static class Program
             using var context = new ApplicationContext();
             window.FormClosed += (_, _) => context.ExitThread();
             using var endpoint = new ManagementEndpoint(toolId, window, window.ShowManager, window.RequestManagementStop,
-                window.ManagementStopBlockReason);
+                window.ManagementStopBlockReason, disconnectBlock: window.DisconnectExitBlockReason,
+                disconnect: window.RequestDisconnectExit);
             if (!silent)
                 window.ShowManager();
             Application.Run(context);
