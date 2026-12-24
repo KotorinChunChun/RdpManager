@@ -184,6 +184,8 @@ internal sealed partial class MainForm
                 window.ShowClipboardUnavailableReason();
             });
         }
+        if (window.IsTransferringClipboardFile)
+            menu.Items.Add("ファイル転送を中止", null, (_, _) => window.CancelClipboardTransfer());
         if (window.CanTransferClipboard)
         {
             var clipboard = new ToolStripMenuItem("クリップボード");

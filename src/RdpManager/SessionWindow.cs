@@ -47,9 +47,10 @@ internal sealed partial class SessionWindow : Form
     private readonly TableLayoutPanel _detailRow;
     private readonly Button _detailRetry;
     private readonly Button _cancelCredentials;
-    private readonly Button _cancelClipboardTransfer;
-    private bool _clipboardTransferVisible;
+    private readonly SessionNotices _notices;
     private readonly ToolTip _hint = new();
+    // Kept apart so that the details of a transfer stay visible for as long as the pointer rests on the button.
+    private readonly ToolTip _clipboardHint = new() { AutoPopDelay = 30_000, InitialDelay = 300 };
     private readonly Button _retry;
     private readonly Button _rollback;
     private readonly ToolbarButton _disconnectButton;
@@ -243,7 +244,8 @@ internal sealed partial class SessionWindow : Form
             async (_, _) => await TransferClipboardAsync(toRemote: true));
         _clipboardReceive = new ToolbarButton("クリップボードを接続先から手元へ", ToolbarIcon.ClipboardReceive, _hint,
             async (_, _) => await TransferClipboardAsync(toRemote: false));
-        _clipboardToggle = new ToolbarButton("クリップボードの常時双方向同期", ToolbarIcon.ClipboardSync, _hint, (_, _) => ToggleClipboard());
+        _clipboardToggle = new ToolbarButton("クリップボードの常時双方向同期", ToolbarIcon.ClipboardSync, _clipboardHint, (_, _) => ToggleClipboard());
+        ConfigureClipboardTransfer();
         _keyButton = new ToolbarButton("キー送信", ToolbarIcon.Keys, _hint, (sender, _) =>
         {
             var anchor = ((ToolbarButton)sender!).CommandAnchor;
@@ -313,27 +315,29 @@ internal sealed partial class SessionWindow : Form
         _schedule.Visible = false;
         _cancelCredentials = Ui.Button("中止", (_, _) => RequestDisconnect());
         _cancelCredentials.Visible = false;
-        _cancelClipboardTransfer = Ui.Button("転送を中止", (_, _) => CancelClipboardTransfer());
-        _cancelClipboardTransfer.Visible = false;
         _detailRow = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2, RowCount = 1, Margin = new Padding(10, 2, 10, 6), Visible = false
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = Ui.Canvas,
+            CellBorderStyle = TableLayoutPanelCellBorderStyle.None, Padding = new Padding(10, 6, 3, 6),
+            ColumnCount = 2, RowCount = 1, Visible = false
         };
         _detailRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         _detailRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _detailRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _detailRow.Controls.Add(_detail, 0, 0);
-        _detailRow.Controls.Add(Ui.Row(_detailRetry, _schedule, _cancelCredentials, _cancelClipboardTransfer), 1, 0);
-        _layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent);
+        _detailRow.Controls.Add(Ui.Row(_detailRetry, _schedule, _cancelCredentials), 1, 0);
+        _layout = Ui.Vertical(SizeType.AutoSize, SizeType.Percent);
         _layout.Controls.Add(_toolbar, 0, 0);
-        _layout.Controls.Add(_detailRow, 0, 1);
-        _layout.Controls.Add(_surface, 0, 2);
+        _layout.Controls.Add(_surface, 0, 1);
         _presentation.Controls.Add(_layout);
+        // The state and the notices lie over the desktop. A row in the layout would resize the remote screen.
+        _presentation.Controls.Add(_detailRow);
+        _presentation.ClientSizeChanged += (_, _) => LocateDetailRow();
+        _notices = new SessionNotices(_presentation, NoticeArea);
         _fullScreenBar = new FullScreenBar(_presentation, _toolbar, _profile.Name, ToggleFullScreen,
             () => _takingScreenshot || _resolution.Input.DroppedDown || _monitorResolutions.Any(field => field.Input.DroppedDown) ||
                 _toolbar.IsMenuOpen || _recordMenu.Visible || _monitorResolutionMenu.Visible || _audio.IsOpen ||
-                _screenModes.Visible || _keyMenu.Visible || _dualLayoutMenu.Visible || connectionMenuOpen?.Invoke() == true,
+                _screenModes.Visible || _keyMenu.Visible || _dualLayoutMenu.Visible || _clipboardMenu.Visible || connectionMenuOpen?.Invoke() == true,
             DragOutOfFullScreen, exitInToolbar: true,
             sourceName: () => _preferences().FullScreenSourceName ?? Environment.MachineName,
             pinRgb: _fullScreenPinColor, savePinColor: UpdatePinColor);
@@ -346,11 +350,11 @@ internal sealed partial class SessionWindow : Form
 
         _surface.ClientSizeChanged += (_, _) =>
         {
+            LocateDetailRow();
             LayoutDesktop();
             ScheduleAutomaticResize();
         };
         _surface.VisibleChanged += (_, _) => ScheduleAutomaticResize();
-        _detailRow.VisibleChanged += (_, _) => FitDetachedWindow();
         _surface.EnterRemote += () =>
         {
             ActivateClipboardInput();
@@ -410,11 +414,16 @@ internal sealed partial class SessionWindow : Form
         HasConnectionFailure = status is LockedStatus or "接続できません" or CredentialRequired ||
             status == "切断済み" && detail is not null;
         if (status is "自動再接続中" or "再起動中")
-            ReportError($"{status}　{detail}", error: false);
+            ShowState($"{status}　{detail}", error: false);
         else if (status == "接続処理中" && detail is null)
-            ReportError($"接続処理中　{_profile.Address}　{_profile.UserName}", error: false);
+            ShowState($"接続処理中　{_profile.Address}　{_profile.UserName}", error: false);
+        else if (status == "接続中")
+        {
+            ShowState("");
+            if (detail is not null) ReportError(detail);
+        }
         else
-            ReportError(detail is null ? "" : $"{status}　{detail}");
+            ShowState(detail is null ? "" : $"{status}　{detail}");
         bool busy = status is "接続処理中" or "再接続の準備中" or "解像度を変更中" or "再生機器を切り替え中"
             or "自動再接続待ち" or "自動再接続中" or "再起動中";
 
@@ -445,29 +454,60 @@ internal sealed partial class SessionWindow : Form
             _updated();
     }
 
-    private void ReportError(string message) => ReportError(message, error: true);
+    /// <summary>A warning or a failed operation. It disappears by itself and never replaces the connection state.</summary>
+    private void ReportError(string message) => _notices.Show(message);
 
-    private void ReportError(string message, bool error)
+    /// <summary>The state of a connection that is not usable. It stays with its commands until the state changes.</summary>
+    private void ShowState(string message, bool error = true)
     {
         _detail.ForeColor = error ? Color.Firebrick : Ui.Ink;
         _detail.Text = message;
         UpdateDetailRow();
-        if (_fullScreen && message.Length != 0 && _presentation.Visible)
-            _hint.Show(message, _presentation, 16, 52, 5000);
+    }
+
+    private Rectangle OverlayArea()
+    {
+        Rectangle area = _fullScreen && _fullScreenOutputs is { Length: > 0 }
+            ? _presentation.RectangleToClient(CaptureOutputBounds()!.Value)
+            : _presentation.RectangleToClient(_surface.RectangleToScreen(_surface.ClientRectangle));
+        // Leave room for the bar that opens at the top edge of the full screen.
+        int top = _presentation.LogicalToDeviceUnits(_fullScreen ? 52 : 8), side = _presentation.LogicalToDeviceUnits(8);
+        return new Rectangle(area.Left + side, area.Top + top, Math.Max(1, area.Width - 2 * side), Math.Max(1, area.Height - top));
+    }
+
+    private Rectangle NoticeArea()
+    {
+        Rectangle area = OverlayArea();
+        int used = _detailRow.Visible ? _detailRow.Bottom + _presentation.LogicalToDeviceUnits(6) - area.Top : 0;
+        return new Rectangle(area.Left, area.Top + used, area.Width, area.Height);
+    }
+
+    private void LocateDetailRow()
+    {
+        if (Disposing || IsDisposed) return;
+        if (_detail.Text.Length > 0)
+        {
+            Rectangle area = OverlayArea();
+            int width = Math.Min(area.Width, _presentation.LogicalToDeviceUnits(1100));
+            _detailRow.MinimumSize = _detailRow.MaximumSize = new Size(width, 0);
+            _detailRow.Location = new Point(area.Left + (area.Width - width) / 2, area.Top);
+            _detailRow.BringToFront();
+        }
+        _notices.Locate();
     }
 
     private void UpdateDetailRow()
     {
-        bool show = !_fullScreen && _detail.Text.Length > 0;
+        bool show = _detail.Text.Length > 0;
         bool retry = show && HasConnectionFailure && !HasConnection;
         _schedule.Visible = retry && _accountLocked;
         _schedule.Text = _reservation.HasValue ? "予約を取り消す" : "10分後に再接続 ▼";
-        _cancelCredentials.Text = _accountLocked ? "切断" : "中止";
+        _cancelCredentials.Text = _accountLocked ? "切断" : IsAutomaticReconnectPending ? StopReconnectCommand : "中止";
         _detailRetry.Text = _accountLocked ? "今すぐ再接続" : IsAwaitingCredentials ? CredentialRetryCommand : "再接続";
         _detailRetry.Visible = retry;
-        _cancelCredentials.Visible = retry && (IsAwaitingCredentials || _accountLocked);
-        _cancelClipboardTransfer.Visible = show && _clipboardTransferVisible;
+        _cancelCredentials.Visible = show && IsAutomaticReconnectPending || retry && (IsAwaitingCredentials || _accountLocked);
         _detailRow.Visible = show;
+        LocateDetailRow();
     }
 
     private void ReleaseView(bool keepNativeShare = false)
@@ -480,7 +520,7 @@ internal sealed partial class SessionWindow : Form
         _fileDrop?.Close();
         _clipboardTimer.Stop();
         _textClipboard.Reset();
-        _clipboardTransferVisible = false;
+        EndClipboardTransfer();
         if (_dualView is { } dual)
         {
             _dualView = null;
@@ -552,6 +592,7 @@ internal sealed partial class SessionWindow : Form
             _dualLayoutMenu.Dispose();
             _monitorResolutionMenu.Dispose();
             _hint.Dispose();
+            _notices.Dispose();
             ClearMonitorBars();
             _fullScreenBar.Dispose();
             _resizeTimer.Dispose();
@@ -563,6 +604,9 @@ internal sealed partial class SessionWindow : Form
             _preview?.Dispose();
             ReleaseView();
             _clipboardTimer.Dispose();
+            _transferTimer.Dispose();
+            _clipboardMenu.Dispose();
+            _clipboardHint.Dispose();
         }
         base.Dispose(disposing);
     }

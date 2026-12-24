@@ -139,8 +139,6 @@ internal sealed partial class SessionWindow
         if (enabled && _fitWindow)
             ToggleFitWindow();
         _automaticResolution = enabled;
-        if (enabled)
-            ReportError("");
         _resolution.ShowCurrent(new ResolutionPreset(_desktopSize.Width, _desktopSize.Height), enabled);
         UpdateWindowTools();
         LayoutDesktop();

@@ -38,7 +38,7 @@ internal sealed class DualMonitorClipboard : IDisposable
     }
 
     internal sealed record TransferProgress(ulong Bytes, ulong Total, string File,
-        [property: System.Text.Json.Serialization.JsonPropertyName("to_remote")] bool ToRemote, bool Pending = true);
+        [property: System.Text.Json.Serialization.JsonPropertyName("to_remote")] bool ToRemote, bool Pending = true, uint Copy = 0);
     private sealed record RelayRequest(uint Source, int Index, long Offset, int Count);
     private sealed record OutgoingRelay(uint Id, uint Sequence, RemoteClipboardFiles.Source Source, Func<bool> IsCurrent);
     private sealed record Notice(string Kind, uint Id, uint Offer, string[] Paths, string? Detail,
@@ -75,6 +75,11 @@ internal sealed class DualMonitorClipboard : IDisposable
     private readonly int _uiThread = Environment.CurrentManagedThreadId;
     internal event Action<TransferProgress?>? ProgressChanged;
     internal event Action<string>? TransferFailed;
+    /// <summary>The copy behind the latest failure: a clipboard number of this PC, or an offer of the remote PC.</summary>
+    internal (bool ToRemote, uint Copy) FailedCopy { get; private set; }
+    internal bool IsReadingRemoteFile => _rangeId != 0;
+    // Request number to the clipboard number of this PC that it sent.
+    private readonly Dictionary<uint, uint> _sentCopies = [];
     internal bool CanCancel => _pendingId != 0 || _rangeId != 0 || _outgoingId != 0 || _revokeVirtual is not null;
     internal string DirectoryPath { get; }
     internal ClipboardMode Mode { get; private set; }
@@ -138,7 +143,7 @@ internal sealed class DualMonitorClipboard : IDisposable
             {
                 _lastBytes = progress.Bytes;
                 _deadline?.CancelAfter(_noProgressLimit);
-                ProgressChanged?.Invoke(progress);
+                ProgressChanged?.Invoke(progress with { Copy = progress.ToRemote ? SentCopy(message.Id) : _offer });
             }
             else if (progress.ToRemote && message.Id != 0 && TrackOutgoing(message.Id))
             {
@@ -149,7 +154,7 @@ internal sealed class DualMonitorClipboard : IDisposable
                 }
                 if (!_retired.Contains(message.Id)) _startedOutgoingId = message.Id;
                 RenewOutgoingDeadline(message.Id, progress.Pending);
-                ProgressChanged?.Invoke(progress);
+                ProgressChanged?.Invoke(progress with { Copy = SentCopy(message.Id) });
             }
             return;
         }
@@ -158,7 +163,7 @@ internal sealed class DualMonitorClipboard : IDisposable
             if (message.Id == _startedOutgoingId) _startedOutgoingId = 0;
             bool known = _retired.Remove(message.Id) || message.Id == _lastOutgoingClipboardId;
             if (message.Id == _outgoingId) ClearOutgoing(message.Detail);
-            else if (known && message.Detail is { } detail) TransferFailed?.Invoke(detail);
+            else if (known && message.Detail is { } detail) ReportFailure(detail, true, SentCopy(message.Id));
             return;
         }
         if (message.Id != 0 && message.Id == _pendingId)
@@ -259,14 +264,23 @@ internal sealed class DualMonitorClipboard : IDisposable
         }
     }
 
+    private uint SentCopy(uint id) => _sentCopies.GetValueOrDefault(id);
+
+    private void ReportFailure(string reason, bool toRemote, uint copy)
+    {
+        FailedCopy = (toRemote, copy);
+        TransferFailed?.Invoke(reason);
+    }
+
     private void ClearOutgoing(string? error = null)
     {
+        uint copy = SentCopy(_outgoingId);
         _outgoingId = 0;
         _outgoingTimeout.Dispose();
         _outgoingDeadline?.Dispose();
         _outgoingDeadline = null;
         ProgressChanged?.Invoke(null);
-        if (error is not null) TransferFailed?.Invoke(error);
+        if (error is not null) ReportFailure(error, true, copy);
     }
 
     internal async Task TickAsync(Func<bool> isCurrent)
@@ -309,6 +323,17 @@ internal sealed class DualMonitorClipboard : IDisposable
 
     private async Task<bool> TransferCoreAsync(bool toRemote, Func<bool> isCurrent, bool automatic, TimeSpan? timeout = null)
     {
+        uint copy = toRemote ? _local.Sequence : _offer;
+        try { return await RunTransferAsync(toRemote, isCurrent, automatic, timeout); }
+        catch
+        {
+            FailedCopy = (toRemote, copy);
+            throw;
+        }
+    }
+
+    private async Task<bool> RunTransferAsync(bool toRemote, Func<bool> isCurrent, bool automatic, TimeSpan? timeout)
+    {
         if (!Ready || !isCurrent() || Mode == ClipboardMode.Off)
             throw new InvalidOperationException("接続先でクリップボードを使用できません。");
         if (_reply is not null)
@@ -346,6 +371,8 @@ internal sealed class DualMonitorClipboard : IDisposable
                 if (!Send("push", id, kind, paths, textOnly, files: virtualSource?.Files))
                     throw new IOException("接続先へ同期要求を送れませんでした。");
                 _lastOutgoingClipboardId = id;
+                _sentCopies[id] = localSequence;
+                foreach (uint old in _sentCopies.Keys.Where(old => old + 64 < id).ToArray()) _sentCopies.Remove(old);
             }
             else
             {
@@ -597,7 +624,7 @@ internal sealed class DualMonitorClipboard : IDisposable
                         {
                             completed += added;
                             lastProgress = Environment.TickCount64;
-                            ProgressChanged?.Invoke(completed == total ? null : new(completed, total, files[index].Name, false));
+                            ProgressChanged?.Invoke(completed == total ? null : new(completed, total, files[index].Name, false, Copy: offer));
                         }
                         return bytes;
                     }
@@ -605,12 +632,12 @@ internal sealed class DualMonitorClipboard : IDisposable
                     {
                         Send("cancel", id);
                         revoked = true;
-                        TransferFailed?.Invoke("ファイル転送が90秒間進まなかったため中止しました。");
+                        ReportFailure("ファイル転送が90秒間進まなかったため中止しました。", false, offer);
                         throw;
                     }
                     catch (IOException ex)
                     {
-                        TransferFailed?.Invoke(ex.Message);
+                        ReportFailure(ex.Message, false, offer);
                         throw;
                     }
                     finally

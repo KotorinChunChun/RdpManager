@@ -86,14 +86,15 @@ internal static class SessionCapture
             if (!parent.RectangleToScreen(parent.ClientRectangle).Contains(area))
                 throw new InvalidOperationException("リモート画面全体を表示してから撮影してください。");
         }
-        if (sharing && HasOverlappingControls(view, host, area))
+        // A view on several monitors shares its received frames, so a notice over it never reaches the viewer.
+        if (sharing && HasOverlappingControls(view, host, area, ignoreNotices: allowMultipleMonitors))
             throw new InvalidOperationException("リモート画面に重なっている操作パネルを閉じてください。");
         if (IsObstructed(host.Handle, area))
             throw new InvalidOperationException("リモート画面に重なるウィンドウを閉じてから撮影してください。");
         return (host.Handle, area);
     }
 
-    private static bool HasOverlappingControls(Control view, Form host, Rectangle area)
+    private static bool HasOverlappingControls(Control view, Form host, Rectangle area, bool ignoreNotices)
     {
         for (Control node = view; node != host && node.Parent is Control parent; node = parent)
         {
@@ -101,7 +102,7 @@ internal static class SessionCapture
             for (int i = 0; i < front; i++)
             {
                 Control over = parent.Controls[i];
-                if (over.Visible && area.IntersectsWith(parent.RectangleToScreen(over.Bounds)))
+                if (over.Visible && !(ignoreNotices && over is SessionNotices.Notice) && area.IntersectsWith(parent.RectangleToScreen(over.Bounds)))
                     return true;
             }
         }

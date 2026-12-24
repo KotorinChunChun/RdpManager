@@ -85,6 +85,7 @@ internal sealed partial class SessionWindow
         {
             UpdateFullScreenOutputs();
             LayoutDesktop();
+            LocateDetailRow();
         }
     }
 

@@ -107,16 +107,13 @@ internal sealed partial class SessionWindow
         }
     }
 
-    private Rectangle CaptureWorkingArea()
-    {
-        if (_fullScreenOutputs is { Length: > 0 } outputs)
-        {
-            var output = outputs.FirstOrDefault(item => item.Sources.Contains(_selectedRemoteMonitor))
-                ?? outputs.FirstOrDefault(item => item.Bounds.Contains(Cursor.Position)) ?? outputs[0];
-            return Screen.FromRectangle(output.Bounds).WorkingArea;
-        }
-        return Screen.FromControl(_presentation).WorkingArea;
-    }
+    private Rectangle? CaptureOutputBounds() => _fullScreenOutputs is { Length: > 0 } outputs
+        ? (outputs.FirstOrDefault(item => item.Sources.Contains(_selectedRemoteMonitor))
+            ?? outputs.FirstOrDefault(item => item.Bounds.Contains(Cursor.Position)) ?? outputs[0]).Bounds
+        : null;
+
+    private Rectangle CaptureWorkingArea() => CaptureOutputBounds() is { } bounds
+        ? Screen.FromRectangle(bounds).WorkingArea : Screen.FromControl(_presentation).WorkingArea;
 
     private void RecordingCompleted(SavedRecording recording)
     {

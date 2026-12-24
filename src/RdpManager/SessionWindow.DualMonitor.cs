@@ -92,6 +92,7 @@ internal sealed partial class SessionWindow
             _dualView = view;
             if (view.NativeClipboard is { } clipboard)
             {
+                _clipboardWarnings.ForgetRemote();
                 clipboard.AllowClipboard = () => HasConnection && _dualView == view &&
                     PreferredClipboardMode != ClipboardMode.Off && !RdpView.LocalClipboardIsDisabled();
                 clipboard.ReadyChanged += () =>
@@ -105,7 +106,7 @@ internal sealed partial class SessionWindow
                 };
                 clipboard.TransferFailed += reason =>
                 {
-                    if (_dualView == view && !_closing) ReportError(reason);
+                    if (_dualView == view && !_closing) ClipboardTransferFailed(clipboard, reason);
                 };
             }
             if (_selectedRemoteScreenIds is { } selectedIds)

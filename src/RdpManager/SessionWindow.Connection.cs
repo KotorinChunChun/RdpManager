@@ -479,7 +479,7 @@ internal sealed partial class SessionWindow
         {
             _retrySeconds = seconds;
             string attempts = IsRestarting ? "" : $"　{_retryAttempt + 1} / {RetryDelaysSeconds.Length} 回目";
-            ReportError($"{(IsRestarting ? "再起動中　" : "")}自動再接続まで {seconds} 秒{attempts}", error: false);
+            ShowState($"{(IsRestarting ? "再起動中　" : "")}自動再接続まで {seconds} 秒{attempts}", error: false);
         }
     }
 }

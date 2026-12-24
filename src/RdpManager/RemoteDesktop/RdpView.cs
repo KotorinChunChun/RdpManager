@@ -353,7 +353,7 @@ public sealed class RdpView : AxHost
     }
 
     [DllImport("user32.dll")]
-    private static extern uint GetClipboardSequenceNumber();
+    internal static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] private static extern nint GetClipboardOwner();
     // Query the advertised formats, without materializing a delayed image or file.
     // Win32's raw format count also includes OLE bookkeeping.
@@ -373,6 +373,8 @@ public sealed class RdpView : AxHost
     private readonly ActiveClipboardState _sync = new();
     private bool _clipboardInitFailed;
     internal string? SyncWarning => _clipboardInitFailed ? "ActiveXで同期を初期化できません。再接続してください。" : _sync.Warning;
+    /// <summary>A warning about the present copy, as opposed to a clipboard that is unavailable for the whole connection.</summary>
+    internal string? CopyWarning => _clipboardInitFailed || !_sync.CopyFailed ? null : _sync.Warning;
     internal sealed class ActiveClipboardState
     {
         internal uint Sequence { get; private set; }
@@ -393,7 +395,8 @@ public sealed class RdpView : AxHost
             _receiving = false;
             Warning = null;
         }
-        internal void Fail(string reason) => Warning = reason;
+        internal bool CopyFailed { get; private set; }
+        internal void Fail(string reason, bool copyFailed = true) => (Warning, CopyFailed) = (reason, copyFailed);
 
         internal bool Tick(uint current, Func<bool, bool> transfer, bool fromClient = false, Func<uint, bool>? empty = null)
         {
@@ -455,7 +458,7 @@ public sealed class RdpView : AxHost
             if (_clipboardInitFailed) return;
             if (!CanUseNativeManualClipboard())
             {
-                _sync.Fail("ActiveXのクリップボードを利用できません。接続先の転送設定を確認してください。");
+                _sync.Fail("ActiveXのクリップボードを利用できません。接続先の転送設定を確認してください。", copyFailed: false);
                 return;
             }
             if (Environment.TickCount64 >= _clipboardWaitUntil && _sync.Tick(current, TransferClipboard,

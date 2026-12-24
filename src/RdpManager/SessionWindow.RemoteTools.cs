@@ -130,8 +130,6 @@ internal sealed partial class SessionWindow
                 ReportError("同期できるクリップボード項目がないか、接続先で転送が許可されていません。");
                 return;
             }
-            if (IsClipboardTarget(view))
-                ReportError("クリップボードを同期しました。", error: false);
         }
         catch (Exception ex) when (Expected(ex) || ex is ExternalException or ArgumentException)
         {
@@ -215,7 +213,7 @@ internal sealed partial class SessionWindow
             _clipboardToggle.BackColor = Color.DarkRed;
             _clipboardToggle.ForeColor = Color.White;
         }
-        _hint.SetToolTip(_clipboardToggle, warning ?? "クリップボードの常時双方向同期");
+        UpdateClipboardHint();
         _toolbar.SetAvailable(mode is ClipboardMode.Manual or ClipboardMode.ManualText, _clipboardSend);
         _toolbar.SetAvailable(mode is ClipboardMode.Manual or ClipboardMode.ManualText ||
             mode == ClipboardMode.AutomaticAll && UsesDualMonitor, _clipboardReceive);
@@ -232,7 +230,7 @@ internal sealed partial class SessionWindow
     internal void ShowClipboardUnavailableReason()
     {
         if (ClipboardUnavailableReason is { } reason)
-            ReportError(reason, error: false);
+            _notices.Show(reason, error: false);
     }
 
     private bool IsClipboardTarget(RdpView view) =>
@@ -259,6 +257,7 @@ internal sealed partial class SessionWindow
         if (_view is { ClipboardMode: ClipboardMode.AutomaticAll } standard && IsClipboardTarget(standard))
         {
             standard.SyncAutomaticClipboard();
+            WarnStandardClipboard(standard.CopyWarning);
             if (_clipboardToggle.AccessibleDescription != (ClipboardUnavailableReason ?? "オン"))
                 UpdateClipboardTools(false);
             return;
@@ -275,7 +274,7 @@ internal sealed partial class SessionWindow
         catch (Exception ex) when (Expected(ex) || ex is ExternalException or ArgumentException)
         {
             if (IsClipboardTarget(view))
-                ReportError($"テキストを同期できません。{ex.Message}");
+                WarnClipboard(_textClipboard.FailedCopy, $"テキストを同期できません。{ex.Message}");
         }
     }
 
@@ -287,46 +286,132 @@ internal sealed partial class SessionWindow
         try
         {
             if (toRemote is bool direction)
-            {
-                if (await clipboard.TransferAsync(direction, IsCurrent) && IsCurrent())
-                    ReportError(direction && clipboard.CanCancel
-                        ? "接続先から貼り付けると転送が始まります。" : "クリップボードを同期しました。", error: false);
-            }
+                await clipboard.TransferAsync(direction, IsCurrent);
             else
                 await clipboard.TickAsync(IsCurrent);
         }
         catch (Exception ex) when (Expected(ex) || ex is IOException or ExternalException)
         {
-            if (IsCurrent())
-                ReportError($"クリップボードを同期できません。{ex.Message}");
+            if (!IsCurrent()) return;
+            string reason = $"クリップボードを同期できません。{ex.Message}";
+            // A command always answers. Only the automatic sync repeats itself for the same copy.
+            if (toRemote is null) WarnClipboard(clipboard.FailedCopy, reason);
+            else ReportError(reason);
         }
     }
 
-    private long _lastClipboardProgress;
+    private readonly ClipboardWarnings _clipboardWarnings = new();
+    private string? _standardClipboardWarning;
+
+    private void WarnClipboard((bool ToRemote, uint Copy) source, string reason)
+    {
+        if (_clipboardWarnings.IsNew(source.ToRemote, source.Copy, reason)) ReportError(reason);
+    }
+
+    // ActiveX retries every tick and often succeeds on the second, so only a repeated failure is worth a notice.
+    private void WarnStandardClipboard(string? warning)
+    {
+        if (warning is not null && warning == _standardClipboardWarning)
+            WarnClipboard((true, RdpView.GetClipboardSequenceNumber()), $"クリップボードを同期できません。{warning}");
+        _standardClipboardWarning = warning;
+    }
+
+    private void ClipboardTransferFailed(DualMonitorClipboard clipboard, string reason)
+    {
+        if (_transfer is { } shown && (shown.ToRemote, shown.Copy) == clipboard.FailedCopy) EndClipboardTransfer();
+        WarnClipboard(clipboard.FailedCopy, reason);
+    }
+
+    private const int TransferIdleMilliseconds = 5000;
+    private readonly ContextMenuStrip _clipboardMenu = new() { Font = Ui.Body };
+    private readonly System.Windows.Forms.Timer _transferTimer = new() { Interval = 120 };
+    private DualMonitorClipboard.TransferProgress? _transfer;
+    private object? _transferRun;
+    private long _transferSeen;
+    private long _transferHintShown;
+
+    internal bool IsTransferringClipboardFile => _transfer is not null;
+
+    private void ConfigureClipboardTransfer()
+    {
+        _clipboardToggle.ContextMenuStrip = _clipboardMenu;
+        _clipboardMenu.Opening += (_, e) =>
+        {
+            while (_clipboardMenu.Items.Count > 0) _clipboardMenu.Items[0].Dispose();
+            if (_transferRun is { } run)
+                _clipboardMenu.Items.Add("転送を中止", null, (_, _) => CancelClipboardTransfer(run));
+            e.Cancel = _clipboardMenu.Items.Count == 0;
+        };
+        _clipboardToggle.MouseEnter += (_, _) => UpdateClipboardHint();
+        _transferTimer.Tick += (_, _) => TickClipboardTransfer();
+    }
+
     private void ShowClipboardProgress(DualMonitorClipboard.TransferProgress? progress)
     {
         if (progress is null)
         {
-            if (_clipboardTransferVisible)
-            {
-                _clipboardTransferVisible = false;
-                ReportError("");
-            }
+            EndClipboardTransfer();
             return;
         }
-        long now = Environment.TickCount64;
-        if (_clipboardTransferVisible && now - _lastClipboardProgress < 200) return;
-        _lastClipboardProgress = now;
-        _clipboardTransferVisible = true;
-        string direction = progress.ToRemote ? "接続先へ送信" : "接続先から受信";
-        string total = progress.Total == 0 ? "" : $" / {progress.Total / 1048576d:N1} MiB";
-        ReportError($"{direction}　{progress.File}　{progress.Bytes / 1048576d:N1} MiB{total}", error: false);
+        // The cancel command of an open menu must not stop the transfer that follows.
+        if (_transfer is not { } shown || (shown.ToRemote, shown.Copy) != (progress.ToRemote, progress.Copy))
+            _transferRun = new object();
+        _transfer = progress;
+        _transferSeen = Environment.TickCount64;
+        _clipboardToggle.SetTransfer(progress.ToRemote);
+        _transferTimer.Start();
     }
 
-    private void CancelClipboardTransfer()
+    private void EndClipboardTransfer()
     {
+        _transferTimer.Stop();
+        if (_transfer is null) return;
+        _transfer = null;
+        _transferRun = null;
+        _clipboardMenu.Close();
+        if (IsDisposed || Disposing) return;
+        _clipboardToggle.SetTransfer(null);
+        UpdateClipboardHint();
+    }
+
+    private void TickClipboardTransfer()
+    {
+        long now = Environment.TickCount64;
+        // Receiving is driven by the application that pastes. It may simply stop reading.
+        if (_transfer is { ToRemote: false } && now - _transferSeen >= TransferIdleMilliseconds &&
+            _dualView?.NativeClipboard?.IsReadingRemoteFile != true)
+        {
+            EndClipboardTransfer();
+            return;
+        }
+        _clipboardToggle.AdvanceTransfer();
+        if (now - _transferHintShown >= 500 && _clipboardToggle.IsHandleCreated &&
+            NativeInput.WindowFromPoint(Cursor.Position) == _clipboardToggle.Handle)
+            UpdateClipboardHint();
+    }
+
+    private void UpdateClipboardHint()
+    {
+        _transferHintShown = Environment.TickCount64;
+        _clipboardHint.SetToolTip(_clipboardToggle, _transfer is { } transfer ? DescribeTransfer(transfer) :
+            ClipboardUnavailableReason ?? "クリップボードの常時双方向同期");
+    }
+
+    internal static string DescribeTransfer(DualMonitorClipboard.TransferProgress progress)
+    {
+        string amount = $"{progress.Bytes / 1048576d:N1} MiB";
+        if (progress.Total != 0)
+            amount += $" / {progress.Total / 1048576d:N1} MiB（{Math.Min(100, progress.Bytes * 100d / progress.Total):0}%）";
+        return $"{(progress.ToRemote ? "接続先へ送信中" : "接続先から受信中")}\n{progress.File}\n{amount}";
+    }
+
+    internal void CancelClipboardTransfer() => CancelClipboardTransfer(_transferRun);
+
+    private void CancelClipboardTransfer(object? run)
+    {
+        if (run is null || run != _transferRun) return;
         _dualView?.NativeClipboard?.CancelTransfer();
-        ReportError("ファイル転送を中止しました。", error: false);
+        EndClipboardTransfer();
     }
 
     private void SyncCaptureCommand()
@@ -351,6 +436,7 @@ internal sealed partial class SessionWindow
             SyncCaptureCommand();
             if (_fullScreen)
                 SetMonitorBarsCapturing(true);
+            _notices.SetCapturing(true);
             LayoutDesktop();
             await Task.Delay(180);
             if (view == _view && dual == _dualView && HasConnection)
@@ -394,7 +480,6 @@ internal sealed partial class SessionWindow
                         results.Add($"撮影履歴に追加できません。{ex.Message}");
                     }
                 }
-                ReportError("");
                 var snapshot = new Bitmap(image);
                 CaptureToast.Display(area, string.Join("\n", results),
                     new CaptureToastItem("スクリーンショット", snapshot, path, snapshot));
@@ -412,6 +497,7 @@ internal sealed partial class SessionWindow
             {
                 LayoutDesktop();
                 SetMonitorBarsCapturing(false);
+                _notices.SetCapturing(false);
                 SyncCaptureCommand();
             }
         }
@@ -446,7 +532,6 @@ internal sealed partial class SessionWindow
                     if (shortcut is { } builtin) view.SendShortcut(builtin, host.Handle);
                     else view.SendShortcut(chord!, host.Handle);
                 }
-                ReportError("");
             }
             catch (Exception ex) when (Expected(ex))
             {

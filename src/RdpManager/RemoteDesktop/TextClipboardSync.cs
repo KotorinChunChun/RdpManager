@@ -10,6 +10,11 @@ internal sealed class TextClipboardSync
     private bool _busy;
     private bool _forward;
     private int _generation;
+    private bool _sending;
+
+    /// <summary>The copy behind the latest failure. A remote copy that could not be read is known by the one before it.</summary>
+    internal (bool ToRemote, uint Copy) FailedCopy => _sending ? (true, GetClipboardSequenceNumber()) :
+        (false, uint.TryParse(_remoteSequence, out uint remote) ? remote : 0);
 
     internal void Reset(bool forward = false)
     {
@@ -47,6 +52,7 @@ internal sealed class TextClipboardSync
         if (_busy)
             return;
         _busy = true;
+        _sending = false;
         int generation = _generation;
         try
         {
@@ -67,6 +73,7 @@ internal sealed class TextClipboardSync
                         uint sequence = GetClipboardSequenceNumber();
                         if (text.Length != 0 && isCurrent() && generation == _generation)
                         {
+                            _sending = true;
                             var sent = Parse(await view.WriteRemoteClipboardAsync(text));
                             if (isCurrent() && generation == _generation)
                                 _remoteSequence = sent.Sequence;
@@ -80,6 +87,7 @@ internal sealed class TextClipboardSync
             uint local = GetClipboardSequenceNumber();
             if (local != _localSequence)
             {
+                _sending = true;
                 string text = Clipboard.GetText(TextDataFormat.UnicodeText);
                 if (GetClipboardSequenceNumber() != local)
                     return;

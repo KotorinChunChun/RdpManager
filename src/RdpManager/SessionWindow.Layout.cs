@@ -236,6 +236,7 @@ internal sealed partial class SessionWindow
         }
         UpdateWindowTools();
         LayoutDesktop();
+        LocateDetailRow();
         FocusLocally();
         _updated();
     }

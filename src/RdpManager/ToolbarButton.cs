@@ -15,6 +15,10 @@ internal sealed class ToolbarButton : Button
     private Control? _commandAnchor;
     internal bool OpensMenu { get; }
     internal bool? ToggleState { get; private set; }
+    /// <summary>The running transfer drawn on the clipboard icon: up to the remote PC, down from it.</summary>
+    internal bool? TransferToRemote { get; private set; }
+    private const int TransferSteps = 6;
+    private int _transferStep;
     internal Control CommandAnchor => _commandAnchor ?? this;
     private string? _unavailableReason;
 
@@ -107,6 +111,21 @@ internal sealed class ToolbarButton : Button
         ForeColor = active ? Color.White : Ui.Ink;
         AccessibleDescription = active ? "オン" : "オフ";
         AccessibilityNotifyClients(AccessibleEvents.StateChange, -1);
+        Invalidate();
+    }
+
+    internal void SetTransfer(bool? toRemote)
+    {
+        if (TransferToRemote == toRemote) return;
+        TransferToRemote = toRemote;
+        _transferStep = 0;
+        Invalidate();
+    }
+
+    internal void AdvanceTransfer()
+    {
+        if (TransferToRemote is null) return;
+        _transferStep = (_transferStep + 1) % TransferSteps;
         Invalidate();
     }
 
@@ -207,6 +226,16 @@ internal sealed class ToolbarButton : Button
                 Lines(new(5, 4), new(2, 4), new(2, 18), new(12, 18), new(12, 15));
                 g.DrawRectangle(pen, 5, 2, 5, 4);
                 Lines(new(10, 4), new(12, 4), new(12, 7));
+                if (_icon == ToolbarIcon.ClipboardSync && TransferToRemote is bool up)
+                {
+                    using var bold = new Pen(pen.Color, 2.4f)
+                        { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
+                    float shift = _transferStep * 4f / (TransferSteps - 1) - 2, y = 12.5f + (up ? -shift : shift);
+                    float tip = up ? y - 4 : y + 4;
+                    g.DrawLine(bold, 14, y - 4, 14, y + 4);
+                    g.DrawLines(bold, [new PointF(10.5f, y), new PointF(14, tip), new PointF(17.5f, y)]);
+                    break;
+                }
                 if (_icon == ToolbarIcon.ClipboardSync)
                 {
                     Lines(new(7, 10), new(19, 10), new(16, 7));

@@ -143,15 +143,17 @@ internal static class DualClipboardTests
 
                 // A new local copy, a hidden tab and a switch of connection keep a started paste alive.
                 uint first = await Copy("files");
+                uint firstCopy = local.Sequence;
                 Notice("progress", first, 10);
                 await Copy("text");
+                Ensure(shown?.Copy == firstCopy, "The progress did not name the copy it belongs to.");
                 Ensure(sent.Contains(("retire", first)) && !sent.Contains(("cancel", first)) && shown?.Bytes == 10,
                     "A new local copy interrupted the paste of the previous files.");
                 clipboard.Deactivate();
                 clipboard.Activate();
                 Ensure(!sent.Contains(("cancel", first)) && clipboard.CanCancel, "Hiding the tab interrupted the paste.");
                 Notice("progress", first, 20);
-                Ensure(shown?.Bytes == 20, "Progress of the running paste disappeared.");
+                Ensure(shown?.Bytes == 20 && shown.Copy == firstCopy, "Progress of the running paste disappeared.");
                 Notice("provided", first);
                 Ensure(shown is null && !clipboard.CanCancel && errors.Count == 0, "A completed paste was still tracked.");
 
@@ -173,7 +175,7 @@ internal static class DualClipboardTests
                 Notice("progress", partial, 20);
                 Ensure(shown?.Bytes == 20, "The remaining files could not be pasted later.");
                 await Task.Delay(700);
-                Ensure(shown is null && errors.Count == 1 && sent.Contains(("cancel", partial)),
+                Ensure(shown is null && errors.Count == 1 && clipboard.FailedCopy == (true, local.Sequence) && sent.Contains(("cancel", partial)),
                     "A transfer stalled inside a file did not stop.");
 
                 // Progress that arrived before the queued expiry keeps the transfer alive.
