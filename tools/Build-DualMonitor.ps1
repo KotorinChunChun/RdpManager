@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [switch]$DebugBuild,
     [switch]$Offline,
+    [switch]$ClipboardTests,
     [string]$WorkspaceDirectory
 )
 
@@ -103,6 +104,9 @@ try {
     # Match the C runtime used by Rust's +crt-static, including the bundled Opus library.
     $env:_CL_ = "$previousCompilerFlags /MT $trimFlags".Trim()
     $env:CARGO_HOME = $neutralCargoHome
+    if ($ClipboardTests) {
+        cargo test --manifest-path (Join-Path $vendor 'Cargo.toml') --target $architecture --config $crt -p rdpmanager-dual-monitor @flags -- clipboard::tests
+    }
     cargo build --manifest-path (Join-Path $vendor 'Cargo.toml') --target $architecture --config $crt -p rdpmanager-dual-monitor @flags
 } finally {
     $env:CMAKE = $previousCMake

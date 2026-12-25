@@ -7,7 +7,7 @@ namespace RdpManager.RemoteDesktop;
 
 internal sealed class RemoteClipboardFiles : OleDataObject
 {
-    internal sealed record FileEntry(string Name, ulong Size);
+    internal sealed record FileEntry(string Name, ulong Size, bool Directory = false);
     internal delegate byte[] ReadRange(int index, long offset, int count);
     internal sealed record Source(FileEntry[] Files, Func<int, long, int, Task<byte[]>> ReadAsync);
 
@@ -38,11 +38,26 @@ internal sealed class RemoteClipboardFiles : OleDataObject
 
     private static void ValidateEntries(FileEntry[] files)
     {
-        if (files is not { Length: >= 1 and <= 32 } ||
-            files.Any(file => file.Size > long.MaxValue || file.Name.Length is < 1 or > 259 ||
-                file.Name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-                file.Name is "." or ".." || file.Name.EndsWith('.') || file.Name.EndsWith(' ')))
-            throw new IOException("接続先から無効なファイル情報を受信しました。");
+        static bool Invalid(string component)
+        {
+            string stem = component.Split('.')[0].TrimEnd().ToUpperInvariant();
+            return component.Length is 0 or > 255 || component.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                component.EndsWith('.') || component.EndsWith(' ') ||
+                stem is "AUX" or "PRN" or "CON" or "NUL" or "CONIN$" or "CONOUT$" or "CLOCK$" ||
+                stem.Length == 4 && (stem[..3] is "COM" or "LPT") && "0123456789¹²³".Contains(stem[3]);
+        }
+
+        if (files is not { Length: >= 1 and <= 16384 })
+            throw new IOException("フォルダーを含め16384件までです。分けてコピーしてください。");
+        var seen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files)
+        {
+            if (file.Size > long.MaxValue || file.Name.Length is < 1 or > 259 ||
+                file.Name.Split('\\').Any(Invalid) || file.Directory && file.Size != 0 ||
+                Path.GetDirectoryName(file.Name) is { Length: > 0 } parent && !seen.GetValueOrDefault(parent) ||
+                !seen.TryAdd(file.Name, file.Directory))
+                throw new IOException("接続先から無効なファイル情報を受信しました。");
+        }
     }
 
     internal void SetClipboard()
@@ -66,18 +81,21 @@ internal sealed class RemoteClipboardFiles : OleDataObject
         {
             byte[] raw = ReadGlobal(medium.unionmember, 0, sizeof(int));
             int count = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw);
-            if (count is < 1 or > 32) throw new IOException("クリップボードのファイル数が上限を超えました。");
+            if (count is < 1 or > 16384) throw new IOException("クリップボードのファイル数が上限を超えました。");
             var bytes = ReadGlobal(medium.unionmember, sizeof(int), count * DescriptorSize);
             files = new FileEntry[count];
             for (int index = 0; index < count; index++)
             {
                 int start = index * DescriptorSize;
                 uint flags = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(start));
-                if ((flags & 0x40) == 0) throw new IOException("コピー元からファイルサイズを取得できません。");
+                uint attributes = (flags & 4) == 0 ? 0 : System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(start + 36));
+                if ((attributes & 0x400) != 0) throw new IOException("リンクは転送できません。");
+                bool directory = (attributes & 0x10) != 0;
+                if (!directory && (flags & 0x40) == 0) throw new IOException("コピー元からファイルサイズを取得できません。");
                 ulong high = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(start + 64));
                 uint low = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(start + 68));
                 string name = Encoding.Unicode.GetString(bytes, start + 72, 520).Split('\0', 2)[0];
-                files[index] = new(name, (high << 32) | low);
+                files[index] = new(name, directory ? 0 : (high << 32) | low, directory);
             }
             ValidateEntries(files);
         }
@@ -170,8 +188,8 @@ internal sealed class RemoteClipboardFiles : OleDataObject
         {
             FileEntry file = _files[index];
             int start = 4 + index * DescriptorSize;
-            Write(start, 0x80000044); // FD_UNICODE | FD_FILESIZE | FD_ATTRIBUTES
-            Write(start + 36, 0x80);
+            Write(start, file.Directory ? 0x80000004u : 0x80000044u); // FD_UNICODE | FD_FILESIZE | FD_ATTRIBUTES
+            Write(start + 36, file.Directory ? 0x10u : 0x80u);
             Write(start + 64, (uint)(file.Size >> 32));
             Write(start + 68, unchecked((uint)file.Size));
             Encoding.Unicode.GetBytes(file.Name.AsSpan(), bytes.AsSpan(start + 72, 520));

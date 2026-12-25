@@ -38,7 +38,7 @@ internal sealed class DualMonitorClipboard : IDisposable
     }
 
     internal sealed record TransferProgress(ulong Bytes, ulong Total, string File,
-        [property: System.Text.Json.Serialization.JsonPropertyName("to_remote")] bool ToRemote, bool Pending = true, uint Copy = 0);
+        [property: System.Text.Json.Serialization.JsonPropertyName("to_remote")] bool ToRemote, bool Pending = true, uint Copy = 0, bool Locked = false);
     private sealed record RelayRequest(uint Source, int Index, long Offset, int Count);
     private sealed record OutgoingRelay(uint Id, uint Sequence, RemoteClipboardFiles.Source Source, Func<bool> IsCurrent);
     private sealed record Notice(string Kind, uint Id, uint Offer, string[] Paths, string? Detail,
@@ -470,8 +470,10 @@ internal sealed class DualMonitorClipboard : IDisposable
     {
         string receivedDirectory = Path.Join(Path.GetFullPath(DirectoryPath), $"received-{result.Id}");
         string root = receivedDirectory + Path.DirectorySeparatorChar;
-        if (result.Paths.Length is 0 or > 32 || result.Paths.Any(path =>
-            !Path.GetFullPath(path).StartsWith(root, StringComparison.OrdinalIgnoreCase) || !File.Exists(path)))
+        if (result.Paths.Length is 0 or > 16384 || result.Paths.Any(path =>
+            !Path.GetFullPath(path).StartsWith(root, StringComparison.OrdinalIgnoreCase) ||
+            (!File.Exists(path) && !(result.Kind == "files" && Directory.Exists(path))) ||
+            (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0))
             throw new IOException("受信したクリップボードのファイルを確認できません。");
         var data = new DataObject();
         switch (result.Kind)
@@ -517,7 +519,7 @@ internal sealed class DualMonitorClipboard : IDisposable
         RemoteClipboardFiles.FileEntry[]? files = null, byte[]? data = null) =>
         !_disposed && _send(JsonSerializer.SerializeToUtf8Bytes(new
         { action, id, kind, paths = paths ?? [], text_only = textOnly, delayed, offer, index, offset, count,
-            files = files?.Select(file => new { name = file.Name, size = file.Size }).ToArray() ?? [], data }));
+            files = files?.Select(file => new { name = file.Name, size = file.Size, directory = file.Directory }).ToArray() ?? [], data }));
 
     private async Task RelayFileAsync(uint id, RelayRequest request)
     {

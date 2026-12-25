@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 const CHUNK: u32 = 256 * 1024;
-const MAX_FILES: usize = 32;
+const MAX_FILES: usize = 16_384;
 const MAX_FILES_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const LEGACY_FILE_LIMIT: u64 = 2 * 1024 * 1024 * 1024 - 1;
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
@@ -91,6 +91,8 @@ struct RelayRequest {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct VirtualFile {
+    #[serde(default)]
+    directory: bool,
     name: String,
     size: u64,
 }
@@ -103,6 +105,7 @@ struct Progress {
     to_remote: bool,
     /// A file was read only in part. False when every started file is complete.
     pending: bool,
+    locked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,34 +423,14 @@ impl Bridge {
                         .capabilities
                         .is_some_and(|flags| flags.contains(Flags::STREAM_FILECLIP_ENABLED))
                 );
-                ensure!((1..=MAX_FILES).contains(&command.paths.len()), "一度に送信できるファイルは32個までです。");
-                let mut total = 0_u64;
-                let mut files = Vec::with_capacity(command.paths.len());
-                for path in &command.paths {
-                    let metadata = fs::metadata(path).context("送信ファイルを読み取れません")?;
-                    ensure!(metadata.is_file(), "フォルダーはクリップボード転送できません。");
-                    check_file_size(metadata.len(), file_limit(state))?;
-                    total = total
-                        .checked_add(metadata.len())
-                        .context("clipboard size")?;
-                    ensure!(total <= MAX_FILES_BYTES, "一度に転送できる合計容量は16 GiBまでです。");
-                    let name = path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .context("clipboard filename")?;
-                    ensure!(safe_filename(name));
-                    files.push(
-                        FileDescriptor::new(name)
-                            .with_attributes(ClipboardFileAttributes::NORMAL)
-                            .with_file_size(metadata.len()),
-                    );
-                }
-                let metadata = command.paths.iter().zip(&files).map(|(path, file)| VirtualFile {
-                    name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                    size: file.file_size.unwrap_or(0),
-                }).collect();
+                let mut paths = Vec::new();
+                let mut metadata = Vec::new();
+                for path in &command.paths { collect_tree(path, "", &mut paths, &mut metadata)?; }
+                let files: Vec<_> = metadata.iter().map(descriptor).collect();
+                validate_files(&files, file_limit(state))?;
+                let total = metadata.iter().map(|file| file.size).sum();
                 let offer = FileOffer {
-                    id: command.id, paths: Some(command.paths), files: metadata,
+                    id: command.id, paths: Some(paths), files: metadata,
                     sent: vec![vec![]; files.len()], total, bytes: 0, last_read: None, retired: false,
                 };
                 (
@@ -457,17 +440,10 @@ impl Bridge {
             }
             "virtual" => {
                 ensure!(state.capabilities.is_some_and(|flags| flags.contains(Flags::STREAM_FILECLIP_ENABLED)));
-                ensure!((1..=MAX_FILES).contains(&command.files.len()), "一度に送信できるファイルは32個までです。");
-                let mut total = 0_u64;
-                let mut descriptors = Vec::with_capacity(command.files.len());
-                for file in &command.files {
-                    ensure!(safe_filename(&file.name));
-                    check_file_size(file.size, file_limit(state))?;
-                    total = total.checked_add(file.size).context("clipboard size")?;
-                    ensure!(total <= MAX_FILES_BYTES, "一度に転送できる合計容量は16 GiBまでです。");
-                    descriptors.push(FileDescriptor::new(&file.name)
-                        .with_attributes(ClipboardFileAttributes::NORMAL).with_file_size(file.size));
-                }
+                ensure!(command.files.iter().all(|f| !f.directory || f.size == 0), "フォルダーのサイズ指定が無効です。");
+                let descriptors: Vec<_> = command.files.iter().map(descriptor).collect();
+                validate_files(&descriptors, file_limit(state))?;
+                let total = command.files.iter().filter(|file| !file.directory).map(|file| file.size).sum();
                 let sent = vec![vec![]; command.files.len()];
                 let offer = FileOffer { id: command.id, paths: None, files: command.files, sent, total, bytes: 0,
                     last_read: None, retired: false };
@@ -502,7 +478,7 @@ impl Bridge {
         {
             self.progress(files.id, offer, Progress {
                 bytes: files.bytes, total: files.total, file: files.files[index].name.clone(), to_remote: true,
-                pending: files.partly_sent(),
+                pending: files.partly_sent(), locked: request.data_id.is_some(),
             });
             if files.bytes == files.total {
                 self.notice("provided", files.id, offer, vec![]);
@@ -529,6 +505,12 @@ impl Bridge {
     fn request_file(&self, state: &mut State, mut download: Download) -> anyhow::Result<()> {
         while let Some(file) = download.files.get(download.completed.len()) {
             let index = download.completed.len();
+            if is_directory(file) {
+                let path = received_path(&download, file)?;
+                fs::create_dir(&path)?;
+                download.completed.push(path);
+                continue;
+            }
             state.next_stream = state.next_stream.wrapping_add(1);
             let mut fetch = Fetch {
                 request: FileContentsRequest {
@@ -546,7 +528,9 @@ impl Bridge {
                 check_file_size(size, download.limit)?;
                 ensure!(size <= download.remaining, "一度に転送できる合計容量は16 GiBまでです。");
                 if size == 0 {
-                    download.completed.push(self.save(download.id, index, &file.name, &[])?);
+                    let path = received_path(&download, file)?;
+                    File::create_new(&path)?;
+                    download.completed.push(path);
                     continue;
                 }
                 fetch.request_range(size);
@@ -557,7 +541,9 @@ impl Bridge {
             return Ok(());
         }
         download.retain = true;
-        self.notice("files", download.id, state.offer, std::mem::take(&mut download.completed));
+        let roots = download.files.iter().zip(download.completed.iter()).filter(|(file, _)| file.relative_path.is_none())
+            .map(|(_, path)| path.clone()).collect();
+        self.notice("files", download.id, state.offer, roots);
         Ok(())
     }
 }
@@ -748,7 +734,7 @@ impl CliprdrBackend for Bridge {
                     if fetch.request.position > 0 {
                         self.progress(id, state.offer, Progress {
                             bytes: download.bytes, total: download.total,
-                            file: download.files[download.completed.len()].name.clone(), to_remote: false, pending: true,
+                            file: download.files[download.completed.len()].name.clone(), to_remote: false, pending: true, locked: download.lock.is_some(),
                         });
                     }
                     download.fetch = Some(fetch);
@@ -761,7 +747,7 @@ impl CliprdrBackend for Bridge {
                 let file = &download.files[fetch.request.index as usize];
                 self.progress(id, state.offer, Progress {
                     bytes: download.bytes, total: download.total, file: file.name.clone(), to_remote: false,
-                    pending: download.completed.len() < download.files.len(),
+                    pending: download.completed.len() < download.files.len(), locked: download.lock.is_some(),
                 });
                 if let Err(error) = self.request_file(&mut state, download) {
                     self.failed("receiveFailed", id, state.offer, &error);
@@ -788,10 +774,11 @@ impl CliprdrBackend for Bridge {
             return;
         }
         if delayed {
-            let files = files.iter().map(|file| file.file_size.map(|size| VirtualFile { name: file.name.clone(), size }))
+            let files = files.iter().map(|file| file.file_size.or_else(|| is_directory(file).then_some(0))
+                .map(|size| VirtualFile { name: relative(file), size, directory: is_directory(file) }))
                 .collect::<Option<Vec<_>>>();
             if let Some(files) = files {
-                let notice_files = files.iter().map(|file| VirtualFile { name: file.name.clone(), size: file.size }).collect();
+                let notice_files = files.clone();
                 state.virtual_files = Some((offer, files, lock));
                 let _ = self.notices.try_send(Notice {
                     kind: "virtual", id, offer, paths: vec![], detail: None, progress: None, relay: None,
@@ -899,10 +886,8 @@ impl Fetch {
         let output = self.output.take().expect("clipboard output");
         output.sync_all().context("受信ファイルを保存できません")?;
         drop(output);
-        // Use a distinct subdirectory so even a source named '.part' cannot collide.
-        let final_folder = folder.join("complete");
-        fs::create_dir(&final_folder)?;
-        let path = final_folder.join(&file.name);
+        let path = received_path(download, file)?;
+        ensure!(!path.try_exists()?, "受信先に同名の項目があります。");
         fs::rename(partial, &path).context("受信ファイルを確定できません")?;
         download.completed.push(path);
         download.remaining -= size;
@@ -925,13 +910,77 @@ fn check_file_size(size: u64, limit: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn is_directory(file: &FileDescriptor) -> bool {
+    file.attributes.is_some_and(|a| a.contains(ClipboardFileAttributes::DIRECTORY))
+}
+
+fn relative(file: &FileDescriptor) -> String {
+    if let Some(parent) = &file.relative_path { format!("{parent}\\{}", file.name) }
+    else { file.name.clone() }
+}
+
+fn descriptor(entry: &VirtualFile) -> FileDescriptor {
+    let (parent, name) = entry.name.rsplit_once('\\').unwrap_or(("", &entry.name));
+    let mut file = FileDescriptor::new(name);
+    // Keep an empty parent so validation rejects a rooted path instead of flattening it.
+    if entry.name.contains('\\') { file = file.with_relative_path(parent); }
+    if entry.directory { file.with_attributes(ClipboardFileAttributes::DIRECTORY) }
+    else { file.with_attributes(ClipboardFileAttributes::NORMAL).with_file_size(entry.size) }
+}
+
+// Do not follow junctions at enumeration or when reopening a range for Explorer.
+fn checked_metadata(path: &Path) -> anyhow::Result<fs::Metadata> {
+    use std::os::windows::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path).context("コピー元の情報を取得できません")?;
+    ensure!(metadata.file_attributes() & 0x400 == 0, "リンクやジャンクションはコピーできません。");
+    Ok(metadata)
+}
+
+fn collect_tree(path: &Path, parent: &str, paths: &mut Vec<PathBuf>, entries: &mut Vec<VirtualFile>) -> anyhow::Result<()> {
+    ensure!(entries.len() < MAX_FILES, "フォルダーを含む項目数が上限の16384件を超えました。分けてコピーしてください。");
+    let metadata = checked_metadata(path)?;
+    let leaf = path.file_name().and_then(|s| s.to_str()).context("無効なファイル名です。")?;
+    ensure!(safe_filename(leaf), "転送できないファイル名です。");
+    let name = if parent.is_empty() { leaf.to_owned() } else { format!("{parent}\\{leaf}") };
+    ensure!(name.encode_utf16().count() <= 259, "フォルダーを含む相対パスが259文字を超えました。");
+    let directory = metadata.is_dir();
+    ensure!(directory || metadata.is_file(), "通常のファイルまたはフォルダーを選択してください。");
+    paths.push(path.to_owned());
+    entries.push(VirtualFile { name: name.clone(), size: if directory { 0 } else { metadata.len() }, directory });
+    if directory {
+        for child in fs::read_dir(path).context("フォルダーを開けません。アクセス権を確認してください。")? {
+            collect_tree(&child?.path(), &name, paths, entries)?;
+        }
+    }
+    Ok(())
+}
+
+fn received_path(download: &Download, file: &FileDescriptor) -> anyhow::Result<PathBuf> {
+    let mut path = download.directory.join("tree");
+    fs::create_dir_all(&path)?;
+    checked_metadata(&path)?;
+    if let Some(parent) = &file.relative_path {
+        for segment in parent.split('\\') {
+            path.push(segment);
+            ensure!(checked_metadata(&path)?.is_dir());
+        }
+    }
+    Ok(path.join(&file.name))
+}
+
 fn validate_files(files: &[FileDescriptor], limit: u64) -> anyhow::Result<()> {
-    ensure!((1..=MAX_FILES).contains(&files.len()), "一度に受信できるファイルは32個までです。");
+    ensure!((1..=MAX_FILES).contains(&files.len()), "フォルダーを含め16384件までです。分けてコピーしてください。");
     let mut total = 0u64;
+    let mut seen = HashMap::new();
     for file in files {
-        ensure!(safe_filename(&file.name), "接続先から無効なファイル名が届きました。");
-        ensure!(!file.attributes.is_some_and(|flags| flags.contains(ClipboardFileAttributes::DIRECTORY)),
-            "フォルダーはクリップボード転送できません。");
+        let path = relative(file);
+        ensure!(safe_filename(&file.name) && path.encode_utf16().count() <= 259, "転送できないファイル名または長すぎるパスです。");
+        if let Some(parent) = &file.relative_path {
+            ensure!(parent.split('\\').all(safe_filename) && seen.get(&parent.to_uppercase()) == Some(&true),
+                "親フォルダーの記述がないか相対パスが無効です。");
+        }
+        ensure!(seen.insert(path.to_uppercase(), is_directory(file)).is_none(), "同じ場所に同名の項目があります。");
+        if is_directory(file) { continue; }
         if let Some(size) = file.file_size {
             check_file_size(size, limit)?;
             total = total.checked_add(size).context("受信するファイルの合計容量が大きすぎます")?;
@@ -974,7 +1023,7 @@ fn data_path<'a>(root: &Path, paths: &'a [PathBuf], limit: u64) -> anyhow::Resul
 
 fn safe_filename(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 255
+        && name.encode_utf16().count() <= 255
         && !name.ends_with([' ', '.'])
         && !name
             .chars()
@@ -987,6 +1036,7 @@ fn file_response(
     expected_size: u64,
     request: &FileContentsRequest,
 ) -> anyhow::Result<FileContentsResponse<'static>> {
+    for item in path.ancestors().filter(|p| p.file_name().is_some()) { checked_metadata(item)?; }
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     ensure!(size == expected_size, "提供したファイルの容量が変更されました。再度コピーしてください。");
@@ -1016,6 +1066,28 @@ fn file_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_list_preserves_hierarchy_and_rejects_collisions() -> anyhow::Result<()> {
+        let entries = [
+            VirtualFile { name: "組".into(), directory: true, size: 0 },
+            VirtualFile { name: "組\\空".into(), directory: true, size: 0 },
+            VirtualFile { name: "組\\zero".into(), directory: false, size: 0 },
+            VirtualFile { name: "組\\空\\zero".into(), directory: false, size: 9 },
+        ];
+        let files: Vec<_> = entries.iter().map(descriptor).collect();
+        validate_files(&files, MAX_FILES_BYTES)?;
+        for (index, entry) in entries.iter().enumerate() {
+            assert_eq!(entry.name, relative(&files[index]));
+            assert_eq!(entry.directory, is_directory(&files[index]));
+        }
+        for name in ["組\\ZERO", "組\\..\\x", "組\\zero\\file", "組\\CON", "X:\\x", "\\root", "no-parent\\x"] {
+            let mut invalid = files.clone();
+            invalid.push(descriptor(&VirtualFile { name: name.into(), directory: false, size: 0 }));
+            assert!(validate_files(&invalid, MAX_FILES_BYTES).is_err(), "{name}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn answers_windows_explorer_partial_final_range_and_eof() -> anyhow::Result<()> {
@@ -1113,7 +1185,7 @@ mod tests {
         let (sender, mut notices) = mpsc::channel(64);
         let bridge = Bridge::new(PathBuf::new(), |_| true, sender);
         for bytes in 0..200 {
-            bridge.progress(1, 1, Progress { bytes, total: 200, file: "a.bin".into(), to_remote: true, pending: true });
+            bridge.progress(1, 1, Progress { bytes, total: 200, file: "a.bin".into(), to_remote: true, pending: true, locked: false });
         }
         bridge.notice("provided", 1, 1, vec![]);
         let mut last = "";
