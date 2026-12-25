@@ -54,6 +54,52 @@ namespace RdpManager.FileTransfer
             return new IncomingFile(folder, name, length);
         }
 
+        // Keep only identity and offset between network requests, never a source handle.
+        internal sealed class Source
+        {
+            private readonly string path;
+            private readonly Identity identity;
+            internal readonly long Length;
+            internal long Position;
+            internal Source(string name)
+            {
+                path = Path.GetFullPath(name);
+                using (var stream = OpenSource(path))
+                {
+                    Length = stream.Length;
+                    identity = Identify(stream);
+                }
+            }
+            internal int Read(byte[] data, int start, int length)
+            {
+                using (var stream = OpenSource(path))
+                {
+                    var now = Identify(stream);
+                    if (stream.Length != Length || identity.Volume != now.Volume || identity.IdHigh != now.IdHigh ||
+                        identity.IdLow != now.IdLow || identity.ModifiedHigh != now.ModifiedHigh || identity.ModifiedLow != now.ModifiedLow)
+                        throw new IOException("転送元が変更されました。再度選び直してください。");
+                    stream.Position = Position;
+                    int count = stream.Read(data, start, length);
+                    Position += count;
+                    return count;
+                }
+            }
+            [StructLayout(LayoutKind.Sequential)]
+            private struct Identity
+            {
+                public uint Attributes, CreatedLow, CreatedHigh, AccessLow, AccessHigh, ModifiedLow, ModifiedHigh,
+                    Volume, SizeHigh, SizeLow, Links, IdHigh, IdLow;
+            }
+            [DllImport("kernel32", SetLastError = true)]
+            private static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out Identity result);
+            private static Identity Identify(FileStream file)
+            {
+                Identity info;
+                if (!GetFileInformationByHandle(file.SafeFileHandle, out info)) throw new IOException("転送元を確認できません。");
+                return info;
+            }
+        }
+
         internal static FileStream OpenSource(string path)
         {
             var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);

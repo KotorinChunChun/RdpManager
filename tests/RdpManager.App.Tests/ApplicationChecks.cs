@@ -157,6 +157,16 @@ internal static partial class Program
             new("notices-0157", VerifySessionNotices, "Notices keep their time, hover, close, repeat and capture rules"),
             new("notice-layout-0157", VerifyNoticesKeepDesktop, "Notices, progress and states leave the remote view, window and focus alone in a tab, a window and full screen"),
             new("notice-states-0157", VerifyNoticeStates, "Reconnect and credential states keep their commands under notices"),
+            new("clipboard-off-0157", () =>
+            {
+                var target = new Profile { Host = "off.example.test", Name = "Off", Clipboard = ClipboardMode.Off };
+                using var session = new SessionWindow(target, target.Options, false, _ => { }, (_, _) => false, () => { });
+                typeof(SessionWindow).GetProperty("HasConnection", Hidden)!.SetValue(session, true);
+                Call(session, "UpdateClipboardTools", false);
+                var icon = Peek<ToolbarButton>(session, "_clipboardToggle");
+                Require(!icon.Enabled && icon.BackColor != Color.DarkRed && session.ClipboardUnavailableReason != null, "OFF is not an error");
+                typeof(SessionWindow).GetProperty("HasConnection", Hidden)!.SetValue(session, false);
+            }),
             new("clipboard-progress-0157", VerifyClipboardProgress, "Transfer direction, details, cancel target and one warning for each copy"),
             new("grid-keys-0157", VerifyGridPickerKeys, "Grid picker arrow keys and Enter through the message loop"),
             new("grid-close-0157", VerifyGridPickerClose, "Grid picker closes after a click and Esc without blocking"),

@@ -86,6 +86,14 @@ internal static partial class Program
                 File.ReadAllBytes(Path.Combine(target, second)).SequenceEqual(fixture), "Upload bytes or collision handling failed.");
             Require(transfer.ReceiveAsync(default).GetAwaiter().GetResult() is null, "An undropped file could be downloaded.");
             Host("Offer", (object)new[] { source });
+            void RequireReleased(string stage)
+            {
+                using (File.Open(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                File.Move(source, source + ".move");
+                File.Move(source + ".move", source);
+                Console.WriteLine("PASS exclusive access and rename: " + stage);
+            }
+            RequireReleased("queued");
             using var stop = new CancellationTokenSource();
             try
             {
@@ -97,6 +105,7 @@ internal static partial class Program
             }
             catch (OperationCanceledException) { }
             Require(Directory.GetFiles(local).Length == 0, "A cancelled download left a file.");
+            RequireReleased("retry");
             var progress = new List<long>();
             var received = transfer.ReceiveAsync(default, (_, written, _) => progress.Add(written)).GetAwaiter().GetResult()!;
             Require(File.ReadAllBytes(received).SequenceEqual(fixture), "Download did not preserve the bytes.");

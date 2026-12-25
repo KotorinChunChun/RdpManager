@@ -36,8 +36,7 @@ namespace RdpManager.RemoteAudio
             {
                 connected = value;
                 Abort(false);
-                foreach (FileOffer file in offered)
-                    file.Stream.Dispose();
+
                 offered.Clear();
                 copied.Clear();
                 copiedOrder.Clear();
@@ -56,17 +55,8 @@ namespace RdpManager.RemoteAudio
                 if (files.Length == 0 || files.Length > FileDropStorage.MaximumFiles - pending)
                     throw new InvalidOperationException("一度に受け付けるファイルは32件までです。");
                 var batch = new List<FileOffer>(files.Length);
-                try
-                {
-                    foreach (string path in files)
-                        batch.Add(new FileOffer(Path.GetFileName(path), FileDropStorage.OpenSource(path)));
-                }
-                catch
-                {
-                    foreach (FileOffer file in batch)
-                        file.Stream.Dispose();
-                    throw;
-                }
+                foreach (string path in files)
+                    batch.Add(new FileOffer(Path.GetFileName(path), new FileDropStorage.Source(path)));
                 foreach (FileOffer file in batch)
                     offered.AddLast(file);
                 showStatus("手元の「ファイルのドロップコピー」画面で「受信」を押してください。");
@@ -161,7 +151,7 @@ namespace RdpManager.RemoteAudio
                     int count = outgoing.Stream.Read(chunk, 0, chunk.Length);
                     if (count == 0 && !outgoingNeedsAck)
                     {
-                        outgoing.Stream.Dispose();
+
                         outgoing = null;
                         showStatus("手元へ送信しました。");
                     }
@@ -171,7 +161,7 @@ namespace RdpManager.RemoteAudio
                     if (outgoing == null) break;
                     if (outgoing.Stream.Position != outgoing.Stream.Length)
                         throw new InvalidOperationException();
-                    outgoing.Stream.Dispose();
+
                     outgoing = null;
                     showStatus("手元へのコピーが完了しました。");
                     break;
@@ -197,8 +187,7 @@ namespace RdpManager.RemoteAudio
                     outgoing.Stream.Position = 0;
                     offered.AddFirst(outgoing);
                 }
-                else
-                    outgoing.Stream.Dispose();
+
             }
             incoming = null;
             incomingTicket = Guid.Empty;
@@ -214,9 +203,9 @@ namespace RdpManager.RemoteAudio
         private sealed class FileOffer
         {
             internal readonly string Name;
-            internal readonly FileStream Stream;
+            internal readonly FileDropStorage.Source Stream;
 
-            internal FileOffer(string name, FileStream stream)
+            internal FileOffer(string name, FileDropStorage.Source stream)
             {
                 Name = name;
                 Stream = stream;

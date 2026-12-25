@@ -10,7 +10,7 @@ internal sealed class RdpFileTransfer(Func<string, byte[]?, Task<byte[]>> reques
     internal async Task<string> SendAsync(string source, CancellationToken cancellation,
         Action<string, long, long>? progress = null, Guid? ticket = null)
     {
-        using var input = FileDropStorage.OpenSource(source);
+        var input = new FileDropStorage.Source(source);
         var buffer = new byte[FileDropStorage.ChunkSize];
         byte[] header = [.. Encoding.ASCII.GetBytes($"{ticket ?? Guid.NewGuid():N}\n"),
             .. FileDropStorage.EncodeHeader(Path.GetFileName(source), input.Length)];
@@ -22,8 +22,9 @@ internal sealed class RdpFileTransfer(Func<string, byte[]?, Task<byte[]>> reques
                 return Encoding.UTF8.GetString(previousResult);
             progress?.Invoke(Path.GetFileName(source), 0, input.Length);
             int count;
-            while ((count = await input.ReadAsync(buffer, cancellation)) > 0)
+            while ((count = await Task.Run(() => input.Read(buffer, 0, buffer.Length), cancellation)) > 0)
             {
+                cancellation.ThrowIfCancellationRequested();
                 await request("FWRITE", count == buffer.Length ? buffer : buffer[..count]);
                 progress?.Invoke(Path.GetFileName(source), input.Position, input.Length);
             }
