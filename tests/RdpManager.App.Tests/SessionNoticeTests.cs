@@ -245,7 +245,17 @@ internal static partial class Program
         }
 
         string idle = Hint();
-        Require(Cancel() is null && !menu.Visible, "The cancel command was offered without a transfer.");
+        Require(Cancel() is null && menu.Items.OfType<ToolStripMenuItem>().Any(i => i.Text == "高速転送の設定…"),
+            "Expected transfer settings without a cancel command when idle.");
+        ToolStripMenuItem Choices() => menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text?.StartsWith("転送方式") == true);
+        Choices().DropDownItems[(int)FileTransferMode.Zip].PerformClick();
+        menu.Close();
+        Require(Peek<FileTransferMode?>(window, "_transferOverride") == FileTransferMode.Zip, "Session transfer override ignored.");
+        menu.Show(button, Point.Empty);
+        Require(Choices().Text!.EndsWith("ZIP 一括"), "Session menu did not show the effective method.");
+        Choices().DropDownItems[Choices().DropDownItems.Count - 1].PerformClick();
+        menu.Close();
+        Require(Peek<FileTransferMode?>(window, "_transferOverride") is null, "Session transfer override persisted.");
         using var plain = Draw();
         Progress(true, 1, 200);
         Require(button.TransferToRemote == true && Hint() == "接続先へ送信中\n試験.bin\n200.0 MiB / 800.0 MiB（25%）" && !row.Visible &&

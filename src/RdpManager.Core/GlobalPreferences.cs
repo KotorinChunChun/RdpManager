@@ -3,6 +3,8 @@ using System.Text.Json.Serialization;
 
 namespace RdpManager.Core;
 
+public enum FileTransferMode { Standard, Auto, Stream, Zip }
+
 public enum ClipboardMode { Manual, AutomaticText, AutomaticAll, Off, ManualText }
 
 [Flags]
@@ -20,6 +22,8 @@ public sealed record GlobalPreferences(ClipboardMode Clipboard = ClipboardMode.A
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? NewConnectionEngine { get; init; }
+    public FileTransferMode TransferMode { get; init; }
+    public int TransferLimitMiB { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, GroupConnectionDefaults>? GroupDefaults { get; init; }
@@ -116,7 +120,8 @@ public sealed class GlobalPreferenceStore(string path)
     public void Save(GlobalPreferences settings) => ProfileStore.WriteAtomically(FilePath, Validate(settings));
 
     private static GlobalPreferences Validate(GlobalPreferences? settings) =>
-        settings is not null && settings.Clipboard is >= ClipboardMode.Manual and <= ClipboardMode.Off &&
+        settings is not null && Enum.IsDefined(settings.TransferMode) && settings.TransferLimitMiB is >= 0 and <= 1024 &&
+        settings.Clipboard is >= ClipboardMode.Manual and <= ClipboardMode.Off &&
         settings.NewConnectionOptions is not { IsValid: false } &&
         settings.DesktopBackgroundRgb is null or (>= 0 and <= 0xFFFFFF) &&
         (settings.RemoteKeyFavorites is not { } favorites ||

@@ -162,6 +162,8 @@ internal sealed partial class MainForm
                 window.ShowWebRtcShare();
             });
         }
+        if (window.HasConnection)
+            menu.Items.Add("高速転送の設定", null, (_, _) => { ActivateSession(window); window.ShowTransferSettings(); });
         if (window.HasConnection && !window.UsesDualMonitor)
         {
             menu.Items.Add("ファイルのドロップコピー", null, (_, _) =>

@@ -518,6 +518,8 @@ internal sealed partial class SessionWindow : Form
             StopWebRtcShare();
         _recording?.Pause();
         _fileDrop?.Close();
+        _transferWindow?.EndSession();
+        _transferWindow = null;
         _clipboardTimer.Stop();
         _textClipboard.Reset();
         EndClipboardTransfer();

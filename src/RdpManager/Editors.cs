@@ -178,6 +178,7 @@ internal sealed class ProfileEditor : EditorForm
     private readonly CheckBox _remember = new() { Text = "直前の接続方法を記憶する", AutoSize = true };
     private readonly ResolutionComboBox _resolutionChoice = new() { DropDownStyle = ComboBoxStyle.DropDownList,
         DropDownWidth = 320, AccessibleName = "解像度の候補" };
+    private readonly ComboBox _transferMethod = TransferOptions.Choices(true);
     private readonly ComboBox _clipboard = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly ClipboardMode? _originalClipboard;
     private readonly NumericUpDown _port;
@@ -205,6 +206,7 @@ internal sealed class ProfileEditor : EditorForm
         _clipboard.Items.Add("アプリ共通設定に従う");
         foreach (ClipboardMode mode in Enum.GetValues<ClipboardMode>())
             _clipboard.Items.Add(SessionWindow.DescribeClipboardMode(mode));
+        _transferMethod.SelectedIndex = profile.TransferMode is { } selectedMethod ? (int)selectedMethod + 1 : 0;
         _clipboard.SelectedIndex = _originalClipboard is { } clipboard ? (int)clipboard + 1 : 0;
         _name = new TextBox { Text = profile.Name };
         if (isNew)
@@ -302,6 +304,7 @@ internal sealed class ProfileEditor : EditorForm
         AddField("スピーカー", _options.Output);
         AddField("接続先の再生機器", _options.RemoteOutput.Control);
         AddField("クリップボード", _clipboard);
+        AddField("転送方式", _transferMethod);
         RefreshAutoRecording();
         void RefreshAutoRecording()
         {
@@ -510,6 +513,7 @@ internal sealed class ProfileEditor : EditorForm
             edited = edited with { Monitors = edited.Monitors with { Layout = layout with { Screens = [screen] } } };
         }
         var clipboard = _clipboard.SelectedIndex > 0 ? (ClipboardMode?)(_clipboard.SelectedIndex - 1) : null;
+        edited = edited with { TransferMode = _transferMethod.SelectedIndex > 0 ? (FileTransferMode?)(_transferMethod.SelectedIndex - 1) : null };
         if (clipboard != _originalClipboard)
             edited = edited with { Clipboard = clipboard, AutomaticClipboard = null };
         edited.Validate();

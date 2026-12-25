@@ -18,6 +18,7 @@
     <ProjectReference Include="../RdpManager.Core/RdpManager.Core.csproj" />
     <InternalsVisibleTo Include="RdpManager.App.Tests" />
     <Compile Include="../RdpManager.RemoteAudio/FileDropStorage.cs" Link="RemoteDesktop/FileDropStorage.cs" />
+    <Compile Include="../RdpManager.RemoteAudio/Transfer*.cs" Link="RemoteDesktop/%(Filename).cs" />
     <EmbeddedResource Include="RdpManager.ico" />
     <EmbeddedResource Include="Sharing/Publisher.html" LogicalName="RdpManager.Sharing.Publisher.html" />
     <Content Include="Sharing/rdp-viewer.html" Link="rdp-viewer.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

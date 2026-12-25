@@ -168,6 +168,7 @@ internal static partial class Program
                 typeof(SessionWindow).GetProperty("HasConnection", Hidden)!.SetValue(session, false);
             }),
             new("clipboard-progress-0157", VerifyClipboardProgress, "Transfer direction, details, cancel target and one warning for each copy"),
+            new("packages-0157", VerifyTransferPackages, "Folder descriptors, safe staging, resume and integrity"),
             new("grid-keys-0157", VerifyGridPickerKeys, "Grid picker arrow keys and Enter through the message loop"),
             new("grid-close-0157", VerifyGridPickerClose, "Grid picker closes after a click and Esc without blocking"),
             new("shift-0156", () =>

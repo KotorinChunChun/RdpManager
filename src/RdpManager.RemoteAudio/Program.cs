@@ -4,10 +4,27 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyFileVersion("0.1.5.7")]
+
 namespace RdpManager.RemoteAudio
 {
     internal static class Program
     {
+        // WTSConnectState changes even when a disconnected Windows session is kept alive.
+        [System.Runtime.InteropServices.DllImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW")]
+        private static extern bool SessionInfo(IntPtr server, int session, int kind, out IntPtr value, out int size);
+        [System.Runtime.InteropServices.DllImport("wtsapi32.dll", EntryPoint = "WTSFreeMemory")]
+        private static extern void FreeInfo(IntPtr value);
+
+        private static bool SessionActive()
+        {
+            IntPtr value;
+            int size;
+            if (!SessionInfo(IntPtr.Zero, -1, 8, out value, out size)) return false;
+            try { return size >= 4 && System.Runtime.InteropServices.Marshal.ReadInt32(value) == 0; }
+            finally { FreeInfo(value); }
+        }
+
         private const string ChannelName = "rdpaud";
         private static volatile bool running = true;
 
@@ -20,6 +37,22 @@ namespace RdpManager.RemoteAudio
             if (args.Length > 0 && args[0].StartsWith("--compression-", StringComparison.Ordinal))
                 return RunCompression(args);
 
+            if ((args.Length == 1 && args[0] == "--transfer") ||
+                (args.Length == 0 && String.Equals(System.IO.Path.GetFileName(Application.ExecutablePath),
+                    "RdpManager.Helper.exe", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (!SystemInformation.TerminalServerSession)
+                {
+                    Console.Error.WriteLine("RDP の接続先で実行してください。");
+                    return 2;
+                }
+                Application.EnableVisualStyles();
+                Application.Run(new FileTransfer.TransferWindow("接続先",
+                    Environment.UserName + "/" + Environment.GetEnvironmentVariable("CLIENTNAME") + "/" +
+                    System.Diagnostics.Process.GetCurrentProcess().SessionId, false, 0,
+                    send => SessionActive() && TextClipboardPolicy.Allows(!send, true), helper: true));
+                return 0;
+            }
             bool clipboard = Array.IndexOf(args, "--clipboard-text") >= 0;
             bool fileDrop = Array.IndexOf(args, "--file-drop") >= 0;
             bool compression = Array.IndexOf(args, "--rdp-compression") >= 0;

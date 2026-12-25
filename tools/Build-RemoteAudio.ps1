@@ -25,9 +25,10 @@ if ($sources.Count -eq 0) {
 
 $output = Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) 'RdpManager.RemoteAudio.exe'
 [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($output)) | Out-Null
-& $compiler /nologo /target:exe /platform:anycpu /langversion:5 /utf8output /codepage:65001 /optimize+ /warnaserror+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$output" @sources
+& $compiler /nologo /target:exe /platform:anycpu /langversion:5 /utf8output /codepage:65001 /optimize+ /warnaserror+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.IO.Compression.dll /reference:System.Core.dll "/out:$output" @sources
 if ($LASTEXITCODE -ne 0) {
     throw "RdpManager.RemoteAudio のビルドが失敗しました ($LASTEXITCODE)。"
 }
 
+Copy-Item -LiteralPath $output -Destination (Join-Path ([IO.Path]::GetDirectoryName($output)) 'RdpManager.Helper.exe') -Force
 $output

@@ -100,6 +100,8 @@ internal sealed class GlobalSettingsEditor : EditorForm
     {
         Size = new Size(36, 24), BorderStyle = BorderStyle.FixedSingle, AccessibleName = "余白色のプレビュー"
     };
+    private readonly ComboBox _transferMethod = TransferOptions.Choices(false);
+    private readonly NumericUpDown _transferLimit = new() { Maximum = 1024 };
     private readonly ComboBox _clipboard = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly CheckBox _maximize = new() { AutoSize = true, Text = "独立ウィンドウを最大化したら現在の配置で全画面にする" };
     private readonly CheckBox _reconnect = new() { AutoSize = true, Text = "一時的な通信断から自動で再接続する" };
@@ -154,6 +156,8 @@ internal sealed class GlobalSettingsEditor : EditorForm
                 if (result == DialogResult.OK) { _newConnectionOptions = editor.Options; _newEngine = editor.Engine; }
             });
         }));
+        AddField("転送方式", _transferMethod);
+        AddField("専用受信 MiB/s", _transferLimit);
         AddField("クリップボード", _clipboard);
         AddField("", new Label
         {
@@ -226,6 +230,8 @@ internal sealed class GlobalSettingsEditor : EditorForm
         Settings = settings;
         _newConnectionOptions = settings.NewConnectionOptions;
         _newEngine = settings.NewConnectionEngine;
+        _transferMethod.SelectedIndex = (int)settings.TransferMode;
+        _transferLimit.Value = settings.TransferLimitMiB;
         _clipboard.SelectedIndex = (int)settings.Clipboard;
         _maximize.Checked = settings.FullScreenOnMaximize;
         _reconnect.Checked = settings.AutoReconnect;
@@ -261,6 +267,8 @@ internal sealed class GlobalSettingsEditor : EditorForm
         var settings = new GlobalPreferences((ClipboardMode)_clipboard.SelectedIndex, _maximize.Checked, _reconnect.Checked,
             _confirmReconnect.Checked, _newConnectionOptions, rgb)
         {
+            TransferMode = (FileTransferMode)_transferMethod.SelectedIndex,
+            TransferLimitMiB = (int)_transferLimit.Value,
             NewConnectionEngine = _newEngine,
             GroupDefaults = Settings.GroupDefaults,
             LegacyNestedGroups = Settings.LegacyNestedGroups,

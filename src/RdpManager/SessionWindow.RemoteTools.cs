@@ -18,6 +18,8 @@ internal sealed partial class SessionWindow
 
     internal async Task DeactivateClipboardSyncAsync(Func<bool>? handoffCurrent)
     {
+        // Dedicated offers belong only to the chosen peer. Revoke before the next clipboard sync.
+        if (_transferWindow is { IsDisposed: false }) _transferWindow.StopTransfer();
         if (_view is { ClipboardMode: ClipboardMode.AutomaticText } view && handoffCurrent is not null)
             await _textClipboard.DeactivateForHandoffAsync(view, handoffCurrent);
         else
@@ -340,6 +342,7 @@ internal sealed partial class SessionWindow
             while (_clipboardMenu.Items.Count > 0) _clipboardMenu.Items[0].Dispose();
             if (_transferRun is { } run)
                 _clipboardMenu.Items.Add("転送を中止", null, (_, _) => CancelClipboardTransfer(run));
+            if (_transfer is null && HasConnection) AppendTransferCommands();
             e.Cancel = _clipboardMenu.Items.Count == 0;
         };
         _clipboardToggle.MouseEnter += (_, _) => UpdateClipboardHint();

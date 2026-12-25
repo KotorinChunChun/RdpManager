@@ -68,6 +68,8 @@ public sealed record Profile
     public bool? AutomaticClipboard { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ClipboardMode? Clipboard { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FileTransferMode? TransferMode { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public InheritedSettings InheritFromGroup { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -98,6 +100,8 @@ public sealed record Profile
         if (Name.Length > 512 || UserName.Length > 512 || Group.Length > 512 || Tags.Length > 2048 ||
             Name.Any(char.IsControl) || UserName.Any(char.IsControl) || Group.Any(char.IsControl) || Tags.Any(char.IsControl))
             throw new InvalidDataException("接続先データの文字数または制御文字を確認してください。");
+        if (TransferMode is { } transfer && !Enum.IsDefined(transfer))
+            throw new InvalidDataException("ファイル転送方式を確認してください。");
         if (Clipboard is { } clipboard && !Enum.IsDefined(clipboard))
             throw new InvalidDataException("クリップボードの同期方法を確認してください。");
         if ((InheritFromGroup & ~InheritedSettings.All) != InheritedSettings.None)

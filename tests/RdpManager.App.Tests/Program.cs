@@ -634,13 +634,14 @@ internal static partial class Program
             RequireInsideEditor(editor, ControlOf<TextBox>(editor, control => control.AccessibleName == "PC名・IPアドレス"));
             ControlOf<TextBox>(editor, control => control.AccessibleName == "表示名").Text = "新規PC";
             ControlOf<TextBox>(editor, control => control.AccessibleName == "PC名・IPアドレス").Text = "added.invalid";
+            ControlOf<ComboBox>(editor, box => box.Items.Contains("ZIP 一括")).SelectedIndex = (int)FileTransferMode.Zip + 1;
             ControlOf<TextBox>(editor, control => control.AccessibleName == "利用アカウント").Text = "LOCAL\\Test";
             ControlOf<NumericUpDown>(editor, control => control.AccessibleName == "横幅").Value = 1280;
             ControlOf<NumericUpDown>(editor, control => control.AccessibleName == "高さ").Value = 720;
             ButtonNamed(editor, "保存").PerformClick();
         });
         Profile saved = store.Load().Single(profile => profile.Host == "added.invalid");
-        Require(saved is { Name: "新規PC", UserName: "LOCAL\\Test", Options: { Width: 1280, Height: 720 } },
+        Require(saved is { Name: "新規PC", TransferMode: FileTransferMode.Zip, UserName: "LOCAL\\Test", Options: { Width: 1280, Height: 720 } },
             "Editor values did not persist.");
         Require(!Children(manager).OfType<Label>().Any(control => control.AccessibleName == "接続先の保存結果"),
             "The sidebar still shows a permanent save label.");

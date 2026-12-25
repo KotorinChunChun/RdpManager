@@ -109,9 +109,12 @@ internal static partial class Program
             var maximize = Children(dialog).OfType<CheckBox>().Single(box => box.Text.Contains("最大化"));
             Require(!maximize.Checked && maximize.Text.Contains("独立ウィンドウ"), "Unexpected maximize default or scope.");
             maximize.Checked = true;
+            ControlOf<ComboBox>(dialog, box => box.Items.Contains("ストリーミング")).SelectedIndex = (int)FileTransferMode.Stream;
+            ((NumericUpDown)typeof(GlobalSettingsEditor).GetField("_transferLimit", Hidden)!.GetValue(dialog)!).Value = 8;
             ButtonNamed(dialog, "保存").PerformClick();
         });
-        Require(preferences.Load() == new GlobalPreferences(ClipboardMode.AutomaticText, FullScreenOnMaximize: true),
+        Require(preferences.Load() == new GlobalPreferences(ClipboardMode.AutomaticText, FullScreenOnMaximize: true)
+            { TransferMode = FileTransferMode.Stream, TransferLimitMiB = 8 },
             "Global settings were not persisted.");
         foreach (var size in new ResolutionPreset[] { new(1920, 1200), new(2560, 1080), new(3440, 1440), new(2880, 1800), new(3840, 2160), new(5120, 2160) })
             Require(new ResolutionPresetStore().List().Contains(size), $"Missing resolution {size}.");
