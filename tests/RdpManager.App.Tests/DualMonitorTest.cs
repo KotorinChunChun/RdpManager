@@ -656,7 +656,7 @@ internal static class DualMonitorTest
                 Options = new(800, 600, AudioChoice.Disabled, AudioChoice.Disabled) };
             string? failure = null;
             using var session = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => true, () => { },
-                recordHistory: (operation, detail) => { if (operation == "接続失敗") failure = detail; }, isTest: true);
+                recordHistory: (operation, detail) => { if (operation == "認証失敗") failure = detail; }, isTest: true);
             typeof(SessionWindow).GetField("_initialStarted", flags)!.SetValue(session, true);
             session.ShowDetached();
             byte[] pin = Convert.FromHexString(ready[1]);
