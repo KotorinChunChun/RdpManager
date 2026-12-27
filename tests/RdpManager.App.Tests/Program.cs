@@ -1386,8 +1386,8 @@ internal static partial class Program
             Rectangle selectedHeader = tabs.GetTabRect(0);
             SendMouse(tabs, 0x0205, new Point(selectedHeader.Left + 4, selectedHeader.Top + 4));
             var menu = (ContextMenuStrip?)typeof(MainForm).GetField("_tileMenu", privateInstance)!.GetValue(manager);
-            Require(menu?.Items[0].Text == "分離" && menu.Items.Cast<ToolStripItem>().Any(item => item.Text == "公式RDPで開く") &&
-                !menu.Items.Cast<ToolStripItem>().Any(item => item.Text is "非表示" or "メインウィンドウに格納"),
+            Require(menu?.Items[0].Text == "切断(&D)" && menu.Items.Cast<ToolStripItem>().Any(item => item.Text == "公式RDPで開く(&O)") &&
+                !menu.Items.Cast<ToolStripItem>().Any(item => item.Text is "非表示" or "メインウィンドウに格納(&G)"),
                 "The tab menu lost its first command or lacks the official client command.");
             menu!.Close();
             tearOff.Invoke(manager, [first, new Point(manager.Right + 25, manager.Top + 15)]);
@@ -1482,7 +1482,7 @@ internal static partial class Program
             Require(mainTabs.SelectedTab == pageA && shared.Tabs.TabCount == 1, "Moving back to the manager replaced the page.");
             _ = Destinations(shared.Tabs, pageB);
             var menu = (ContextMenuStrip)menuField.GetValue(manager)!;
-            menu.Items[0].PerformClick();
+            menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "分離(&T)").PerformClick();
             menu.Close();
             Require(shared.IsDisposed && groups.Count == 0 && second.Visible && !second.PrefersTab,
                 "Separating the final page did not restore its independent window.");
@@ -1509,10 +1509,10 @@ internal static partial class Program
             var header = host.GetTabRect(host.TabPages.IndexOf(page));
             SendMouse(host, 0x0205, new Point(header.Left + 4, header.Top + 4));
             var menu = (ContextMenuStrip)menuField.GetValue(manager)!;
-            Require(menu.Visible && menu.Items[0].Text == "分離" &&
+            Require(menu.Visible && menu.Items[0].Text == "切断(&D)" &&
                 !menu.Items.OfType<ToolStripMenuItem>().Any(item => item.Text?.Contains("タブ", StringComparison.Ordinal) == true),
                 "The session menu layout or labels are wrong.");
-            return menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "結合先");
+            return menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "結合先(&M)");
         }
 
         void SelectDestination(ToolStripMenuItem destinations, string name)

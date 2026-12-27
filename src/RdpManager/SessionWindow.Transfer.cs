@@ -45,7 +45,7 @@ internal sealed partial class SessionWindow
             if (DedicatedUnavailable is { } reason) _clipboardMenu.Items.Add(reason).Enabled = false;
             else _clipboardMenu.Items.Add("送信を準備・受信を再開…", null, (_, _) => OpenTransfer());
         }
-        _clipboardMenu.Items.Add("高速転送の設定…", null, (_, _) => ShowTransferSettings());
+        _clipboardMenu.Items.Add("ファイル転送の設定…", null, (_, _) => ShowTransferSettings());
     }
 
     private void OpenTransfer()
@@ -67,7 +67,7 @@ internal sealed partial class SessionWindow
         var ready = File.Exists(helper);
         using var dialog = new Form
         {
-            Text = WindowTitle.Create("高速転送の設定"), StartPosition = FormStartPosition.CenterParent,
+            Text = WindowTitle.Create("ファイル転送の設定"), StartPosition = FormStartPosition.CenterParent,
             ClientSize = new Size(530, 292), Font = Ui.Body, MinimizeBox = false, MaximizeBox = false
         };
         var layout = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(12) };

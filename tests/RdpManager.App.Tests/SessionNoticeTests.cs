@@ -245,7 +245,7 @@ internal static partial class Program
         }
 
         string idle = Hint();
-        Require(Cancel() is null && menu.Items.OfType<ToolStripMenuItem>().Any(i => i.Text == "高速転送の設定…"),
+        Require(Cancel() is null && menu.Items.OfType<ToolStripMenuItem>().Any(i => i.Text == "ファイル転送の設定…"),
             "Expected transfer settings without a cancel command when idle.");
         ToolStripMenuItem Choices() => menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text?.StartsWith("転送方式") == true);
         Choices().DropDownItems[(int)FileTransferMode.Zip].PerformClick();

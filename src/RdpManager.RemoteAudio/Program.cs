@@ -4,7 +4,7 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyFileVersion("0.1.5.7")]
+[assembly: System.Reflection.AssemblyFileVersion("0.1.5.8")]
 
 namespace RdpManager.RemoteAudio
 {

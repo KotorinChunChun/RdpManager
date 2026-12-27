@@ -1,4 +1,5 @@
 using RdpManager.Core;
+using RdpManager.Windows;
 
 namespace RdpManager;
 
@@ -11,8 +12,63 @@ internal sealed partial class MainForm
             AddManagedCommands(menu, window);
         else if (page is ExternalRdpPage external)
             AddExternalPageCommands(menu, external.Tile);
-        if (menu.Items.Count > 0)
-            menu.Show(tabs, point);
+        if (menu.Items.Count == 0)
+            return;
+        ArrangeTabMenu(menu);
+        // Keys typed while the desktop has the focus go to the remote PC, and an active IME takes letters.
+        // The tabs hold the focus without an IME while the menu is open.
+        nint focus = NativeInput.GetFocus();
+        tabs.Focus();
+        nint handle = tabs.Handle;
+        nint ime = NativeInput.ImmAssociateContext(handle, 0);
+        menu.Closed += (_, _) =>
+        {
+            if (tabs.IsDisposed)
+                return;
+            if (tabs.IsHandleCreated && tabs.Handle == handle)
+                NativeInput.ImmAssociateContext(handle, ime);
+            if (tabs.Focused && focus != 0)
+                NativeInput.FocusInputWindow(focus);
+        };
+        menu.Show(tabs, point);
+    }
+
+    private static readonly (string Name, char Key)[][] TabMenuGroups =
+    [
+        [("切断", 'D'), ("中止", 'D'), (SessionWindow.StopReconnectCommand, 'D'),
+            ("再接続", 'R'), (SessionWindow.CredentialRetryCommand, 'R'), (SessionWindow.CredentialEntryCommand, 'U'),
+            ("WebRTC画面共有", 'W'), ("WebRTC画面共有を管理", 'W')],
+        [("結合先", 'M'), ("分離", 'T'), ("右側に表示", 'V'), ("左側に表示", 'V'),
+            ("メインウィンドウに格納", 'G'), ("一覧から分離", 'Y')],
+        [("操作する", 'A'), ("設定", 'S'), ("設定を変えて開き直す", 'S'), ("公式RDPで開く", 'O'),
+            ("画面構成・表示先", 'E'), ("接続先を関連付け", 'K')],
+        [("ファイル転送の設定", 'F'), ("ファイル転送を中止", 'X'), ("ファイルのドロップコピー", 'C'),
+            ("補助プログラムの状態", 'P'), ("RDP通信の圧縮", 'Z'), ("クリップボード", 'B'), ("クリップボードを使えない理由", 'Q')],
+        [("接続情報", 'I'), ("接続履歴", 'H'), ("接続診断", 'N'), ("通信ログ", 'L')]
+    ];
+
+    private static void ArrangeTabMenu(ContextMenuStrip menu)
+    {
+        var original = menu.Items.Cast<ToolStripItem>().ToList();
+        menu.Items.Clear();
+        foreach (var group in TabMenuGroups)
+        {
+            SeparateMenuItems(menu);
+            foreach (var (name, key) in group)
+            {
+                if (original.Find(item => item.Text == name) is not { } item) continue;
+                original.Remove(item);
+                item.Text = $"{name}(&{key})";
+                menu.Items.Add(item);
+            }
+        }
+        SeparateMenuItems(menu);
+        foreach (var item in original)
+        {
+            if (item is ToolStripSeparator) item.Dispose();
+            else menu.Items.Add(item);
+        }
+        if (menu.Items.Count > 0 && menu.Items[^1] is ToolStripSeparator end) end.Dispose();
     }
 
     private void WatchConnectionMenu(Button button, object session, Action<ContextMenuStrip> configure)
@@ -163,7 +219,7 @@ internal sealed partial class MainForm
             });
         }
         if (window.HasConnection)
-            menu.Items.Add("高速転送の設定", null, (_, _) => { ActivateSession(window); window.ShowTransferSettings(); });
+            menu.Items.Add("ファイル転送の設定", null, (_, _) => { ActivateSession(window); window.ShowTransferSettings(); });
         if (window.HasConnection && !window.UsesDualMonitor)
         {
             menu.Items.Add("ファイルのドロップコピー", null, (_, _) =>

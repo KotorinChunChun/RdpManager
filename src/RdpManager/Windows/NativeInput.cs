@@ -351,6 +351,13 @@ internal static class NativeInput
     [DllImport("user32.dll")]
     internal static extern nint WindowFromPoint(Point point);
 
+    // Unlike FocusedWindow, this does not depend on which application is in front.
+    [DllImport("user32.dll")]
+    internal static extern nint GetFocus();
+
+    [DllImport("imm32.dll")]
+    internal static extern nint ImmAssociateContext(nint window, nint context);
+
     [DllImport("user32.dll")]
     private static extern bool IsChild(nint parent, nint child);
 
