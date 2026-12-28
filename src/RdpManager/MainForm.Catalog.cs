@@ -780,6 +780,7 @@ internal sealed partial class MainForm
                 if (!await CloseExternalAsync(tile)) return;
             if (_active.TryGetValue(profile.Id, out var managed))
             {
+                if (TransferGuard.Ask(this, [managed], "切断して削除") == false) return;
                 managed.DisconnectAndClose();
                 if (!managed.IsDisposed) return;
             }

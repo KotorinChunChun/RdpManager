@@ -328,7 +328,7 @@ internal sealed partial class SessionWindow
     private readonly ContextMenuStrip _clipboardMenu = new() { Font = Ui.Body };
     private readonly System.Windows.Forms.Timer _transferTimer = new() { Interval = 120 };
     private DualMonitorClipboard.TransferProgress? _transfer;
-    private object? _transferRun;
+    private RdpManager.FileTransfer.TransferActivity? _transferRun;
     private long _transferSeen;
     private long _transferHintShown;
 
@@ -358,7 +358,8 @@ internal sealed partial class SessionWindow
         }
         // The cancel command of an open menu must not stop the transfer that follows.
         if (_transfer is not { } shown || (shown.ToRemote, shown.Copy) != (progress.ToRemote, progress.Copy))
-            _transferRun = new object();
+            _transferRun = new RdpManager.FileTransfer.TransferActivity("", false);
+        _transferRun!.Detail = DescribeTransfer(progress);
         _transfer = progress;
         _transferSeen = Environment.TickCount64;
         _clipboardToggle.SetTransfer(progress.ToRemote);

@@ -695,6 +695,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
     {
         if (_exitInProgress || _batchInProgress || _opening.Count > 0)
             return "操作中です。完了後に再試行してください。";
+        if (_active.Values.Any(window => window.ActiveTransfers().Any()))
+            return "ファイル転送中です。転送が終了してから再試行してください。";
         return DialogBlockReason();
     }
 
@@ -783,7 +785,9 @@ internal sealed partial class MainForm : Form, IMessageFilter
             using var dialog = new NoticeDialog(
                 $"次の接続を切断して終了しますか？\n\n{list}\n\n接続先はシャットダウンされません。",
                 confirm: true, confirmText: "切断して終了", workingArea: Screen.FromHandle(Handle).WorkingArea, defaultToCancel: true);
-            confirmed = dialog.ShowDialog(this) == DialogResult.OK;
+            confirmed = TransferGuard.Ask(this, _active.Values, "切断して終了",
+                $"次の接続を切断します。シャットダウンはされません。\n{list}") ??
+                dialog.ShowDialog(this) == DialogResult.OK;
         }
         finally
         {

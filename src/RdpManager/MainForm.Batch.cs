@@ -95,6 +95,9 @@ internal sealed partial class MainForm
         {
             do
             {
+                if (!connect && TransferGuard.Ask(this, targets.Select(entry => entry.Session?.Managed ??
+                        (entry.Profile is { } p ? FindManaged(p) : null)).OfType<SessionWindow>(), "切断") == false)
+                    return;
                 var outcomes = new List<BatchResult>();
                 var awaiting = new List<Task<BatchResult>>();
                 foreach (ConnectionEntry entry in targets)

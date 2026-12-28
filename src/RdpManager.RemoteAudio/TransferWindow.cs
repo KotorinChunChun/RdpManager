@@ -9,6 +9,23 @@ using System.Windows.Forms;
 
 namespace RdpManager.FileTransfer
 {
+    // The sender only publishes an offer. Only a receiver that has actually saved
+    // the data (or a drop with an acknowledgement) may trigger a deferred close.
+    internal sealed class TransferActivity
+    {
+        internal string Detail { get; set; }
+        internal readonly bool CanWait;
+        internal bool Saved { get; private set; }
+
+        internal TransferActivity(string detail, bool canWait)
+        {
+            Detail = detail;
+            CanWait = canWait;
+        }
+
+        internal void ConfirmSaved() { if (CanWait) Saved = true; }
+    }
+
     internal sealed class TransferWindow : Form
     {
         private readonly Func<bool, bool> permitted;
@@ -20,6 +37,11 @@ namespace RdpManager.FileTransfer
         private readonly Button cancel = new Button { Text = "中止", AutoSize = true, Enabled = false };
         private readonly Label status = new Label { AutoSize = true, MaximumSize = new Size(490, 0) };
         private readonly System.Windows.Forms.Timer guard = new System.Windows.Forms.Timer { Interval = 200 };
+#if NET
+        internal TransferActivity? Activity { get; private set; }
+#else
+        internal TransferActivity Activity { get; private set; }
+#endif
         private volatile bool stopped;
         private volatile bool closing;
         private long heartbeat;
@@ -148,6 +170,7 @@ namespace RdpManager.FileTransfer
                 TransferPackage.Regular(temporary);
                 Directory.Delete(temporary, true);
                 temporary = "";
+                Activity = null;
                 cancel.Enabled = working;
                 status.Text = "送信の提供を終了しました。";
             }
@@ -193,6 +216,8 @@ namespace RdpManager.FileTransfer
             cancel.Enabled = true;
             send.Enabled = receive.Enabled = mode.Enabled = limit.Enabled = false;
             status.Text = toRemote ? "準備中…" : "受信中…";
+            var activity = Activity = new TransferActivity(toRemote ? "送信を準備中" : "受信中", !toRemote);
+            bool savedSuccessfully = false;
             var thread = new Thread(delegate()
             {
                 string scratch = "";
@@ -213,6 +238,7 @@ namespace RdpManager.FileTransfer
                             published = TransferReader.GetClipboardSequenceNumber();
                             temporary = scratch;
                             scratch = "";
+                            activity.Detail = "送信元で提供中（受信側で完了を確認してください）";
                             status.Text = package.Name + "\n受信側で「受信・再開」を押してください。中止または閉じるまで提供します。";
                         }));
                     }
@@ -228,6 +254,7 @@ namespace RdpManager.FileTransfer
                                 timer.Restart();
                                 Report(package.Name + "\n" + bytes + " / " + package.Length + " B");
                             }, cap, Interacting);
+                            savedSuccessfully = true;
                             Report("保存しました\n" + saved);
                         }
                     }
@@ -238,6 +265,8 @@ namespace RdpManager.FileTransfer
                     if (scratch.Length != 0) try { Directory.Delete(scratch, true); } catch (Exception ex) { Report(ex.Message); }
                     Post(new Action(delegate {
                         mode.Enabled = limit.Enabled = true;
+                        if (savedSuccessfully && !stopped && !closing) activity.ConfirmSaved();
+                        if (temporary.Length == 0) Activity = null;
                         working = false;
                         UpdatePermissions();
                         cancel.Enabled = temporary.Length != 0;
@@ -251,7 +280,10 @@ namespace RdpManager.FileTransfer
 
         private void Report(string value)
         {
-            Post(new Action(delegate { status.Text = value; }));
+            Post(new Action(delegate {
+                status.Text = value;
+                if (Activity != null && working) Activity.Detail = value;
+            }));
         }
     }
 }

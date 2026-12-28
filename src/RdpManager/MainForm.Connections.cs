@@ -280,7 +280,9 @@ internal sealed partial class MainForm
 
     private bool CloseManagedAt((string Host, int Port) endpoint, Guid? profileId = null)
     {
-        foreach (var previous in _active.Values.Where(window => window.ProfileId == profileId || Endpoint(window.Target) == endpoint).ToArray())
+        var previousSessions = _active.Values.Where(window => window.ProfileId == profileId || Endpoint(window.Target) == endpoint).ToArray();
+        if (TransferGuard.Ask(this, previousSessions, "再接続") == false) return false;
+        foreach (var previous in previousSessions)
         {
             previous.DisconnectAndClose();
             if (!previous.IsDisposed)

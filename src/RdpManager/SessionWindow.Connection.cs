@@ -34,7 +34,8 @@ internal sealed partial class SessionWindow
         if (_closing || IsDisposed)
             return;
         if (IsAwaitingCredentials || IsAutomaticReconnectPending ||
-            NoticeDialog.ConfirmDisconnect(owner ?? _presentation.FindForm() ?? this, ProfileName) &&
+            (TransferGuard.Ask(owner ?? _presentation.FindForm() ?? this, [this], "切断", "接続先はシャットダウンされません。") ??
+                NoticeDialog.ConfirmDisconnect(owner ?? _presentation.FindForm() ?? this, ProfileName)) &&
             !_closing && !IsDisposed)
             DisconnectAndClose();
     }
@@ -56,8 +57,9 @@ internal sealed partial class SessionWindow
     internal void ConnectWithNewCredentials()
     {
         var owner = _presentation.FindForm() ?? this;
-        if (_closing || HasConnection && _preferences().ConfirmReconnect &&
-            !NoticeDialog.ConfirmReconnect(owner, ProfileName, "ユーザー名とパスワードを入力し直します。"))
+        const string message = "ユーザー名とパスワードを入力し直します。";
+        if (_closing || HasConnection && !(TransferGuard.Ask(owner, [this], "再接続", message) ??
+            (!_preferences().ConfirmReconnect || NoticeDialog.ConfirmReconnect(owner, ProfileName, message))))
             return;
         if (PromptForConnectionCredentials(owner, _profile with { UserName = _manualAccount ?? _profile.UserName }) is not { } credentials)
             return;
@@ -247,6 +249,12 @@ internal sealed partial class SessionWindow
         bool confirm = request.ResolutionOnly ? _preferences().ConfirmResolutionReconnect :
             request.MonitorChange is not null || _preferences().ConfirmReconnect;
         change ??= request.MonitorChange ?? DescribeSettingsChanges(CurrentOptions, request.Options);
+        if (HasConnection)
+        {
+            var guard = TransferGuard.Ask(_presentation.FindForm() ?? this, [this], "再接続", change);
+            if (guard == false || _closing || !HasConnection) return;
+            if (guard == true) confirm = false;
+        }
         if (_manualAccount is { } account && HasConnection)
         {
             var owner = _presentation.FindForm() ?? this;

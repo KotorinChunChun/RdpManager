@@ -23,6 +23,7 @@ internal sealed class FileDropWindow : Form
     private long _progressAt;
     private CancellationTokenSource? _transferCancellation;
     private bool _closeAfterTransfer;
+    internal TransferActivity? Activity { get; private set; }
 
     internal FileDropWindow(string connectionName, RdpView view)
     {
@@ -109,6 +110,7 @@ internal sealed class FileDropWindow : Form
             _pendingFiles.Dequeue();
             count++;
         }
+        if (!cancellation.IsCancellationRequested && count > 0) Activity?.ConfirmSaved();
         if (!IsDisposed)
             _status.Text = $"接続先のダウンロード → RdpManager に {count} 件コピーしました。";
     }
@@ -123,6 +125,7 @@ internal sealed class FileDropWindow : Form
                    ReportProgress("受信", name, done, total, $"　受信済み {count} 件")) is not null)
             count++;
         _retryReceive = false;
+        if (!cancellation.IsCancellationRequested && count > 0) Activity?.ConfirmSaved();
         if (!IsDisposed)
             _status.Text = count == 0 ? "接続先のファイル受け渡し画面にファイルをドロップしてください。"
                 : $"ダウンロード → RdpManager に {count} 件コピーしました。";
@@ -147,6 +150,7 @@ internal sealed class FileDropWindow : Form
         if (IsDisposed || (done != 0 && done != total && now - _progressAt < 120))
             return;
         _progressAt = now;
+        if (Activity is { } activity) activity.Detail = $"{action}中　{name}　{done:N0} / {total:N0} バイト{suffix}";
         _progress.Value = total == 0 ? _progress.Maximum : (int)(done * _progress.Maximum / total);
         _status.Text = $"{action}中　{name}\n{done:N0} / {total:N0} バイト{suffix}";
     }
@@ -156,6 +160,7 @@ internal sealed class FileDropWindow : Form
         if (_transferCancellation is not null)
             return;
         using var cancellation = new CancellationTokenSource();
+        Activity = new TransferActivity("ドロップコピーを準備中", true);
         _transferCancellation = cancellation;
         _progress.Value = 0;
         _receive.Enabled = false;
@@ -169,6 +174,7 @@ internal sealed class FileDropWindow : Form
         }
         finally
         {
+            Activity = null;
             _transferCancellation = null;
             if (!IsDisposed)
             {

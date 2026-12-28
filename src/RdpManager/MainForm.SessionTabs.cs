@@ -137,7 +137,7 @@ internal sealed partial class MainForm
                 return;
             if (choice == DialogResult.Yes)
                 MoveSessionToHost(window, _sessionTabs);
-            else
+            else if (TransferGuard.Ask(window.PlacementOwner, [window], "切断") != false)
                 window.DisconnectAndClose();
         });
     }
@@ -156,6 +156,8 @@ internal sealed partial class MainForm
             return;
         var sessions = group.Tabs.TabPages.Cast<TabPage>().Concat(group.Panes.RightTabs.TabPages.Cast<TabPage>())
             .Select(page => page.Tag).OfType<object>().ToArray();
+        if (!store && TransferGuard.Ask(group, sessions.OfType<SessionWindow>(), "切断", "このウィンドウ内のすべての接続を切断します。") == false)
+            return;
         foreach (object item in sessions)
         {
             if (_closing)
