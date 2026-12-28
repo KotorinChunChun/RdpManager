@@ -46,6 +46,22 @@ internal sealed partial class SessionWindow : Form
     };
     private readonly TableLayoutPanel _detailRow;
     private readonly Button _detailRetry;
+    private readonly Button _editTarget;
+    private readonly Button _diagnose;
+    private readonly Button _networkLog;
+    private readonly Button _restoreSettings;
+    private readonly FlowLayoutPanel _recoveryButtons;
+    private RdpDisconnectInfo? _lastFailure;
+    internal event Action? EditTarget;
+    internal event Action? DiagnoseTarget;
+    internal event Action? OpenNetworkLog;
+    internal event Func<bool>? RetryChangedTarget;
+
+    private bool RetryUpdatedRegistration() => CanEditFailedTarget && RetryChangedTarget?.Invoke() == true;
+    internal bool CanEditFailedTarget => HasConnectionFailure && !HasConnection && !IsAwaitingCredentials &&
+        !_accountLocked && !HasPendingConnection && !_closing && !IsDisposed;
+    private bool CanRestoreSettings => _layoutBackup is not null && _layoutBackup != _request ||
+        _backup is not null && _backup != _request.Options;
     private readonly Button _cancelCredentials;
     private readonly SessionNotices _notices;
     private readonly ToolTip _hint = new();
@@ -284,16 +300,7 @@ internal sealed partial class SessionWindow : Form
                   Task.FromException<RemoteAudioSnapshot>(new InvalidOperationException("接続先が切断されています。")),
             options => ChangeSettings(options, false), () => _view is not null);
         _retry = new ToolbarButton("再接続", ToolbarIcon.Reconnect, _hint, (_, _) => Start(_request), primary: true);
-        _rollback = new ToolbarButton("元の設定で再接続", ToolbarIcon.Undo, _hint, (_, _) =>
-        {
-            if (_layoutBackup is { } layout)
-            {
-                _layoutBackup = null;
-                Start(layout with { SaveDefault = false, MatchWindow = false });
-            }
-            else if (_backup is not null)
-                Start(_request with { Options = _backup, SaveDefault = false, MatchWindow = false });
-        });
+        _rollback = new ToolbarButton("元の設定で再接続", ToolbarIcon.Undo, _hint, (_, _) => RestoreSettings());
         _disconnectButton = new ToolbarButton("切断", ToolbarIcon.Disconnect, _hint, (_, _) => RequestToolbarClose());
         _hideButton = new ToolbarButton("最小化", ToolbarIcon.Hide, _hint, (_, _) => MinimizePresentation());
         _toolbar = new SessionToolRow([_resolution, .. _monitorResolutions], [_dockGrip, _settings, _keyButton,
@@ -311,6 +318,10 @@ internal sealed partial class SessionWindow : Form
         UpdateRemoteMonitorCommands();
         _detailRetry = Ui.Button("再接続", (_, _) => ReconnectFromMenu(), primary: true);
         _detailRetry.Visible = false;
+        _editTarget = Ui.Button("接続先を編集", (_, _) => EditTarget?.Invoke());
+        _diagnose = Ui.Button("再診断", (_, _) => DiagnoseTarget?.Invoke());
+        _networkLog = Ui.Button("通信ログ", (_, _) => OpenNetworkLog?.Invoke());
+        _restoreSettings = Ui.Button("元の設定で再接続", (_, _) => RestoreSettings());
         _schedule = Ui.Button("10分後に再接続 ▼", (_, _) => ScheduleRetry());
         _schedule.Visible = false;
         _cancelCredentials = Ui.Button("中止", (_, _) => RequestDisconnect());
@@ -325,7 +336,8 @@ internal sealed partial class SessionWindow : Form
         _detailRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _detailRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _detailRow.Controls.Add(_detail, 0, 0);
-        _detailRow.Controls.Add(Ui.Row(_detailRetry, _schedule, _cancelCredentials), 1, 0);
+        _recoveryButtons = Ui.Row(_detailRetry, _restoreSettings, _editTarget, _diagnose, _networkLog, _schedule, _cancelCredentials);
+        _detailRow.Controls.Add(_recoveryButtons, 1, 0);
         _layout = Ui.Vertical(SizeType.AutoSize, SizeType.Percent);
         _layout.Controls.Add(_toolbar, 0, 0);
         _layout.Controls.Add(_surface, 0, 1);
@@ -382,6 +394,24 @@ internal sealed partial class SessionWindow : Form
         _automaticResizeTimer.Tick += (_, _) => ApplyAutomaticResolution();
         Shown += (_, _) => BeginInvoke(StartInitialConnection);
         SetStatus("接続待ち", notify: false);
+    }
+
+    internal void OnRegistrationChanged()
+    {
+        // A rollback from the previous endpoint must never be applied to the new one.
+        _layoutBackup = null;
+        _backup = null;
+        _toolbar.SetAvailable(false, _rollback);
+        UpdateDetailRow();
+    }
+
+    private void RestoreSettings()
+    {
+        if (!CanEditFailedTarget) return;
+        if (_layoutBackup is { } layout)
+            Start(layout with { SaveDefault = false, MatchWindow = false });
+        else if (_backup is not null)
+            Start(_request with { Options = _backup, SaveDefault = false, MatchWindow = false });
     }
 
     internal void FocusLocally() => _surface.Focus();
@@ -448,7 +478,7 @@ internal sealed partial class SessionWindow : Form
             _keyMenu.Close();
         bool canRetry = !HasConnection && !busy && !IsAwaitingCredentials;
         _toolbar.SetAvailable(canRetry, _retry);
-        _toolbar.SetAvailable(canRetry && (_layoutBackup is not null && _layoutBackup != _request || _backup is not null && _backup != _request.Options), _rollback);
+        _toolbar.SetAvailable(canRetry && !_accountLocked && CanRestoreSettings, _rollback);
         ScheduleAutomaticResize();
         if (notify)
             _updated();
@@ -489,6 +519,17 @@ internal sealed partial class SessionWindow : Form
         {
             Rectangle area = OverlayArea();
             int width = Math.Min(area.Width, _presentation.LogicalToDeviceUnits(1100));
+            _recoveryButtons.MaximumSize = new Size(Math.Max(1, width - _presentation.LogicalToDeviceUnits(22)), 0);
+            bool stack = width < _presentation.LogicalToDeviceUnits(780);
+            _recoveryButtons.WrapContents = stack;
+            if (_detailRow.GetRow(_recoveryButtons) != (stack ? 1 : 0))
+            {
+                if (stack) _detailRow.RowCount = 2;
+                else _detailRow.SetColumnSpan(_recoveryButtons, 1);
+                _detailRow.SetCellPosition(_recoveryButtons, stack ? new(0, 1) : new(1, 0));
+                if (stack) _detailRow.SetColumnSpan(_recoveryButtons, 2);
+                else _detailRow.RowCount = 1;
+            }
             _detailRow.MinimumSize = _detailRow.MaximumSize = new Size(width, 0);
             _detailRow.Location = new Point(area.Left + (area.Width - width) / 2, area.Top);
             _detailRow.BringToFront();
@@ -505,6 +546,11 @@ internal sealed partial class SessionWindow : Form
         _cancelCredentials.Text = _accountLocked ? "切断" : IsAutomaticReconnectPending ? StopReconnectCommand : "中止";
         _detailRetry.Text = _accountLocked ? "今すぐ再接続" : IsAwaitingCredentials ? CredentialRetryCommand : "再接続";
         _detailRetry.Visible = retry;
+        bool recovery = retry && CanEditFailedTarget;
+        _editTarget.Visible = recovery && EditTarget is not null && _lastFailure?.NameResolutionFailed == true;
+        _diagnose.Visible = recovery && DiagnoseTarget is not null;
+        _networkLog.Visible = recovery && OpenNetworkLog is not null && _lastFailure?.NameResolutionFailed != true;
+        _restoreSettings.Visible = recovery && CanRestoreSettings;
         _cancelCredentials.Visible = show && IsAutomaticReconnectPending || retry && (IsAwaitingCredentials || _accountLocked);
         _detailRow.Visible = show;
         LocateDetailRow();

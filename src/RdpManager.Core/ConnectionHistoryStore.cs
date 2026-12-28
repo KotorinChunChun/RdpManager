@@ -18,7 +18,8 @@ public sealed class ConnectionHistoryStore(string path)
     public ConnectionHistoryEntry? LatestFailure(Guid id)
     {
         lock (_gate)
-            return Read().FirstOrDefault(entry => entry.ProfileId == id && entry.Action is "接続失敗" or "接続中断");
+            return Read().FirstOrDefault(entry => entry.ProfileId == id && entry.Action is
+                "接続失敗" or "接続中断" or "通信断" or "認証失敗" or "アカウントロック" or "再起動後の接続待ち終了");
     }
 
     public void Add(ConnectionHistoryEntry entry)

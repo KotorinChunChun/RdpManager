@@ -78,6 +78,7 @@ internal sealed partial class SessionWindow
     {
         if (_closing || automatic && (_credentialRecovery || _accountLocked))
             return;
+        if (!automatic && manual is null && prepared is null && RetryUpdatedRegistration()) return;
         if (new LocalRdpTarget().Matches(_profile))
         {
             _networkRetryTimer.Stop();
@@ -136,6 +137,7 @@ internal sealed partial class SessionWindow
         _request = request;
         UpdateRemoteMonitorCommands();
         _afterDisconnect = null;
+        _lastFailure = null;
         _fatalError = null;
         _requestedRdpAccount = null;
         HasConnection = false;
@@ -227,6 +229,7 @@ internal sealed partial class SessionWindow
         HasConnection = true;
         RefreshNeighbors();
         _layoutBackup = null;
+        _backup = null;
         bool recovered = _credentialRecovery;
         _credentialRecovery = false;
         _retryAttempt = 0;
@@ -344,12 +347,22 @@ internal sealed partial class SessionWindow
         if (_accountLocked) return;
         ReleaseRetry();
         if (info.AccountLocked) { AccountLocked(); return; }
+        if (info.ReplacedByAnotherConnection)
+        {
+            // An explicit takeover is terminal, including during the five-minute reboot wait.
+            _afterDisconnect = null;
+            _restartDeadline = 0;
+            _networkRetryTimer.Stop();
+            _retryAttempt = 0;
+            _fatalError = null;
+        }
         if (_afterDisconnect is SettingsRequest restart)
         {
             _recordHistory?.Invoke("設定変更で再接続", "");
             Start(restart);
             return;
         }
+        _lastFailure = info;
         string detail = info.IsUserDisconnect ? info.Detail : _fatalError ?? info.Detail;
         if (_credentialRecovery && info.IsUserDisconnect)
         {

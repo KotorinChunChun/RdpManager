@@ -110,6 +110,14 @@ try
                 "History included another profile or reordered its entries.");
             history.Add(last with { Action = "ログオン成功" });
             Equal(last, history.LatestFailure(id));
+            foreach (var action in new[] { "通信断", "認証失敗", "アカウントロック", "再起動後の接続待ち終了" })
+            {
+                var latest = last with { Action = action, Detail = "RDP 516/0" };
+                history.Add(latest);
+                history.Add(last with { Action = "接続診断" });
+                history.Add(last with { ProfileId = Guid.NewGuid() });
+                Equal(latest, history.LatestFailure(id));
+            }
         }),
         ("Profile clipboard round trips portable text without the connection date", () =>
         {

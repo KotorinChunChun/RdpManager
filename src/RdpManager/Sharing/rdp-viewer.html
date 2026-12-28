@@ -12,7 +12,16 @@
   button, textarea { font: inherit; color: inherit; }
   button { background: #254fba; border: 1px solid #7193e3; border-radius: .3rem; padding: .35rem .7rem; cursor: pointer; }
   button:disabled { opacity: .55; cursor: default; }
-  #pairing { width: min(95vw, 42rem); margin: 1rem auto; }
+  #pairing { width: min(calc(100vw - 2rem), 42rem); margin: 1rem auto; }
+  .request { display: flex; gap: .75rem; align-items: center; }
+  .request button { flex: none; }
+  #guide { color: #c4d6f4; line-height: 1.5; }
+  #status { overflow-wrap: anywhere; }
+  @media (max-width: 600px) {
+    .request { flex-direction: column; align-items: stretch; }
+    button { min-height: 44px; }
+    #join { width: 100%; }
+  }
   label { display: block; margin: .7rem 0 .3rem; }
   textarea { box-sizing: border-box; width: 100%; resize: vertical; background: #0d1421; padding: .5rem; }
   video { display: block; width: 100%; height: calc(100vh - 4rem); object-fit: contain; touch-action: none; }
@@ -26,7 +35,10 @@
 </header>
 <main>
   <section id="pairing">
-    <button id="create">接続を申請</button>
+    <div class="request">
+      <button id="create" aria-describedby="guide">接続を申請</button>
+      <span id="guide">申請コードを共有する人に渡し、受け取った応答コードを入力してください。</span>
+    </div>
     <label for="offer">申請コード</label>
     <textarea id="offer" rows="3" readonly spellcheck="false"></textarea>
     <label for="answer">応答コード</label>
@@ -55,7 +67,8 @@ let moveScheduled = false;
 const pressedKeys = new Set();
 
 function release() {
-  send({ kind: 'release' });
+  // The data channel can be closing before onclose runs.
+  try { send({ kind: 'release' }); } catch {}
   pressedKeys.clear();
   latestMove = undefined;
 }
@@ -72,6 +85,8 @@ function close(message) {
   desktop.hidden = true;
   byId('pairing').hidden = false;
   create.disabled = false;
+  create.textContent = '再申請';
+  byId('guide').textContent = '再開するには、新しい申請コードを共有する人に渡してください。';
   join.disabled = disconnect.disabled = true;
   offer.value = answer.value = '';
   status.textContent = message;
@@ -100,6 +115,7 @@ create.onclick = async () => {
     connection = new RTCPeerConnection({ iceServers: [] });
     peer = connection;
     create.disabled = true;
+    byId('guide').textContent = '申請コードを共有する人に渡し、新しい応答コードを入力してください。';
     disconnect.disabled = false;
     status.textContent = '申請コードを作成中';
     peer.addTransceiver('video', { direction: 'recvonly' });
@@ -113,17 +129,17 @@ create.onclick = async () => {
         desktop.hidden = false;
         status.textContent = '閲覧のみ';
       } else if (['failed', 'disconnected', 'closed'].includes(peer.connectionState)) {
-        close('共有が終了しました');
+        close('共有との通信が切れました');
       }
     };
     channel = peer.createDataChannel('rdp-control');
-    channel.onclose = () => { if (peer === connection) close('共有が終了しました'); };
+    channel.onclose = () => { if (peer === connection) close('共有との通信が終了しました（理由不明）'); };
     channel.onmessage = ({ data }) => {
       if (peer !== connection) return;
       try {
         const update = JSON.parse(data);
         if (update.type === 'stopped') {
-          close('共有が終了しました');
+          close('共有元が共有を停止しました');
           return;
         }
         if (update.type !== 'permissions') return;
@@ -165,7 +181,7 @@ join.onclick = async () => {
     }
   }
 };
-disconnect.onclick = () => close('切断しました');
+disconnect.onclick = () => close('共有から退出しました');
 
 function send(input) {
   if (channel?.readyState === 'open') channel.send(JSON.stringify({ ...input, sourceRevision }));

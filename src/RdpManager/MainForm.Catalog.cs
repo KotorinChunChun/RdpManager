@@ -721,25 +721,32 @@ internal sealed partial class MainForm
         }
     }
 
-    private void EditProfile(Profile profile)
+    private void EditProfile(Profile profile) => OpenProfileEditor(profile, null);
+
+    private void OpenProfileEditor(Profile profile, SessionWindow? failed)
     {
         if (_loadError is not null)
             return;
         Profile? original = _profiles.Find(item => item.Id == profile.Id);
-        var editor = new ProfileEditor(profile, IsProfileInUse(profile.Id), value =>
+        var editor = new ProfileEditor(profile, failed is null && IsProfileInUse(profile.Id), value =>
         {
+            if (failed is not null && (!failed.CanEditFailedTarget || FindManaged(profile) != failed))
+                return "接続状態が変わりました。設定を開き直してください。";
             Profile? current = _profiles.Find(item => item.Id == profile.Id);
             if (current is null ? original is not null : current with { LastConnectedAt = original?.LastConnectedAt, LastWindowDetached = original?.LastWindowDetached } != original)
                 return "編集中に接続先の設定が変更されました。設定を開き直してください。";
-            return SaveProfile(value with
+            if (!SaveProfile(value with
             {
                 LastConnectedAt = current?.LastConnectedAt ?? value.LastConnectedAt,
                 LastWindowDetached = current?.LastWindowDetached
-            })
-                ? null : _catalogSaveError ?? "接続先を保存できませんでした。";
+            }))
+                return _catalogSaveError ?? "接続先を保存できませんでした。";
+            if (failed is not null && !MatchesRegistration(failed, value))
+                failed.OnRegistrationChanged();
+            return null;
         }, isNew: original is null, globalClipboard: _global.Clipboard, resolutions: _resolutions, passwords: _passwords,
             enterCredentials: original is null ? null : owner => OpenWithNewCredentialsAsync(profile, owner));
-        SettingsWindow.Show(this, editor, _ => { });
+        SettingsWindow.Show(failed?.PlacementOwner ?? this, editor, _ => { });
     }
 
     private void DuplicateProfile(Profile profile)

@@ -317,7 +317,27 @@ internal static class WebRtcTests
         if (commands.Any(input => input.Kind is "key" or "button"))
             throw new InvalidOperationException("Revoked control accepted input");
         publisher.Dispose();
-        await Expect(core, "status.textContent === '共有が終了しました' && desktop.srcObject === null");
+        const string cleared = "desktop.srcObject === null && desktop.hidden && !canControl && !pressedKeys.size && " +
+            "!offer.value && !answer.value && !create.disabled && create.textContent === '再申請' && join.disabled";
+        await Expect(core, "['共有元が共有を停止しました','共有との通信が終了しました（理由不明）','共有との通信が切れました'].includes(status.textContent) && " + cleared);
+        Console.WriteLine("Publisher closed: " + await core.ExecuteScriptAsync("status.textContent"));
+        var originalSize = window.ClientSize;
+        window.ClientSize = new Size(nativeResolution ? 360 : 920, 590);
+        await Expect(core, "document.documentElement.scrollWidth <= innerWidth && " +
+            (nativeResolution ? "innerWidth <= 600 && create.offsetHeight >= 44" : "innerWidth > 600"));
+        await core.ExecuteScriptAsync("create.click()");
+        await Expect(core, "offer.value.length > 0 && !join.disabled");
+        await core.ExecuteScriptAsync("window.oldChannel = channel; pressedKeys.add('ShiftLeft'); " +
+            "Object.defineProperty(peer, 'connectionState', {value: 'failed'}); peer.onconnectionstatechange()");
+        await Expect(core, "status.textContent === '共有との通信が切れました' && " + cleared);
+        await core.ExecuteScriptAsync("create.click(); window.oldChannel.onclose()");
+        await Expect(core, "offer.value.length > 0 && !join.disabled");
+        await core.ExecuteScriptAsync("channel.onmessage({data: JSON.stringify({type:'stopped'})})");
+        await Expect(core, "status.textContent === '共有元が共有を停止しました' && " + cleared);
+        await core.ExecuteScriptAsync("create.click(); disconnect.click()");
+        await Expect(core, "status.textContent === '共有から退出しました' && " + cleared);
+        window.ClientSize = originalSize;
+        Console.WriteLine("PASS request again, simulated interruption/stop, stale close and viewer exit");
         Console.WriteLine("PASS pause, permission revocation and stop disabled further viewing or remote input");
     }
 

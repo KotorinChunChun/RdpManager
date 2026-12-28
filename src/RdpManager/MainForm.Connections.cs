@@ -60,14 +60,14 @@ internal sealed partial class MainForm
         }
     }
 
-    private void Diagnose(Profile profile)
+    private void Diagnose(Profile profile, Form? owner = null)
     {
         var entry = ReadLatestFailure(profile.Id, out bool unavailable);
         string failure = unavailable ? "接続履歴を読み込めません。" : entry is null ? "失敗の履歴なし" :
             $"{entry.When.ToLocalTime():yyyy/MM/dd HH:mm}　{entry.Action}　{entry.Detail}";
         using var dialog = new ConnectionDiagnosticsDialog(profile, owner => ShowHistory(profile, owner),
             detail => RecordHistory(profile.Id, "接続診断", detail), failure);
-        dialog.ShowDialog(this);
+        dialog.ShowDialog(owner ?? this);
     }
 
     private void RecordHistory(Guid id, string action, string detail)
@@ -307,6 +307,27 @@ internal sealed partial class MainForm
     private void ShowManaged(Profile profile, SessionOptions? options, bool saveDefault) =>
         ShowManagedConnection(profile, options, saveDefault, profile, null);
 
+    private void AttachRecoveryActions(SessionWindow window)
+    {
+        Profile? Current() => _profiles.Find(p => p.Id == window.ProfileId);
+        window.DiagnoseTarget += () => Diagnose(Current() ?? window.Target, window.PlacementOwner);
+        window.OpenNetworkLog += () => ShowNetworkLogFor(window.PlacementOwner, window.ProfileName, [Current() ?? window.Target]);
+        if (Current() is null) return;
+        window.EditTarget += () =>
+        {
+            if (Current() is { } saved && window.CanEditFailedTarget)
+                OpenProfileEditor(saved, window);
+        };
+        window.RetryChangedTarget += () =>
+        {
+            if (Current() is not { } saved) return true;
+            if (MatchesRegistration(window, saved)) return false;
+            // Do not reuse the failed tab's old hostname or credentials after editing.
+            _ = OpenManagedAsync(saved, reconnect: true);
+            return true;
+        };
+    }
+
     private void ShowManagedConnection(Profile profile, SessionOptions? options, bool saveDefault, Profile registration,
         (string Account, byte[] Password)? credentials)
     {
@@ -319,6 +340,7 @@ internal sealed partial class MainForm
             _lastRecordings, this, SwitchToStandardFullScreenAsync, _captureHistory, SaveRemoteKeyFavorites,
             (previous, applied, monitors, automatic) => RememberAppliedConnection(registration, previous, applied, monitors, automatic))
             { PrefersTab = true, Registration = registration };
+        AttachRecoveryActions(window);
         if (options is null && effective.AutomaticResolution)
             window.SetAutomaticResolution(true);
         WatchConnectionMenu(window.DockGrip, window, menu =>

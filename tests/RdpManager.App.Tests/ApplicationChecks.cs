@@ -169,6 +169,7 @@ internal static partial class Program
             }),
             new("clipboard-progress-0157", VerifyClipboardProgress, "Transfer direction, details, cancel target and one warning for each copy"),
             new("packages-0157", VerifyTransferPackages, "Folder descriptors, safe staging, resume and integrity"),
+            new("recovery-0158", () => { VerifyRecoveryActions(); VerifyEditedEndpoint(directory); }, "Context-sensitive recovery, registration refresh and session replacement"),
             new("transfer-guard-0158", VerifyTransferGuard, "Safe disconnect and reconnect during transfers"),
             new("tab-menu-0158", () => VerifyTabMenu(Catalog()), "The tab menu order, unique access keys, local focus and the disconnect key"),
             new("grid-keys-0157", VerifyGridPickerKeys, "Grid picker arrow keys and Enter through the message loop"),

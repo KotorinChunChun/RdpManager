@@ -89,9 +89,11 @@ internal sealed partial class MainForm
         _sessionNetworkLog.Enqueue((id, time, detail.Length == 0 ? action : $"{action}　{detail}"));
     }
 
-    private void ShowNetworkLog(string title, Profile[] profiles)
+    private void ShowNetworkLog(string title, Profile[] profiles) => ShowNetworkLogFor(this, title, profiles);
+
+    private void ShowNetworkLogFor(Form owner, string title, Profile[] profiles)
     {
-        var workArea = Screen.FromControl(this).WorkingArea;
+        var workArea = Screen.FromControl(owner).WorkingArea;
         using var dialog = new Form
         {
             Text = WindowTitle.Create($"通信ログ - {title}"), StartPosition = FormStartPosition.CenterParent,
@@ -124,7 +126,7 @@ internal sealed partial class MainForm
         dialog.Controls.Add(layout);
         dialog.CancelButton = close;
         RefreshLog();
-        dialog.ShowDialog(this);
+        dialog.ShowDialog(owner);
 
         void RefreshLog()
         {

@@ -80,7 +80,8 @@ internal static partial class AiDiagnosticReport
         if (connection.LatestFailure is not { } entry)
             return "なし";
 
-        string action = entry.Action == "接続中断" ? "接続中断" : "接続失敗";
+        string action = entry.Action is "接続中断" or "通信断" or "認証失敗" or "アカウントロック" or "再起動後の接続待ち終了"
+            ? entry.Action : "接続失敗";
         return FormattableString.Invariant($"{entry.When.ToLocalTime():yyyy/MM/dd HH:mm}　{action}　{DescribeFailure(entry.Detail)}");
     }
 
