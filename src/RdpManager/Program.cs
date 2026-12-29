@@ -58,7 +58,7 @@ internal static class Program
             var resolutions = new ResolutionPresetStore(Path.Combine(dataDirectory, "resolution-presets.json"));
             using var window = new MainForm(store, resolutions, isTest);
             using var context = new ApplicationContext();
-            window.FormClosed += (_, _) => context.ExitThread();
+            window.FormClosed += (_, _) => ActiveXShutdown.ExitWhenReady(context.ExitThread);
             using var endpoint = new ManagementEndpoint(toolId, window, window.ShowManager, window.RequestManagementStop,
                 window.ManagementStopBlockReason, disconnectBlock: window.DisconnectExitBlockReason,
                 disconnect: window.RequestDisconnectExit);

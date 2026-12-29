@@ -177,8 +177,8 @@ internal sealed partial class SessionWindow
                     RemoteInputFocused?.Invoke();
                 });
             };
-            view.LoginCompleted += (_, _) => { if (_view == view) LoginCompleted(); };
-            view.Disconnected += reason => { if (_view == view) Disconnected(view.GetDisconnectInfo(reason)); };
+            view.LoginCompleted += (_, _) => { if (_view == view && _pendingDisconnect is null) LoginCompleted(); };
+            view.Disconnected += reason => ActiveXDisconnected(view, reason);
             view.FatalError += code =>
             {
                 if (_view == view)
@@ -333,6 +333,26 @@ internal sealed partial class SessionWindow
         }
     }
 
+    private System.Windows.Forms.Timer? _pendingDisconnect;
+
+    private void ActiveXDisconnected(RdpView view, int reason)
+    {
+        if (_closing || _view != view) return;
+        var info = view.GetDisconnectInfo(reason);
+        if (HasConnection || _afterDisconnect is not null || info.AccountLocked)
+        {
+            Disconnected(info);
+            return;
+        }
+        if (_pendingDisconnect is not null) return;
+        _pendingDisconnect = ActiveXShutdown.AfterCallback(() =>
+        {
+            if (_closing || _view != view) return;
+            _pendingDisconnect = null;
+            Disconnected(info);
+        });
+    }
+
     private void Disconnected(RdpDisconnectInfo info)
     {
         if (_closing)
@@ -347,9 +367,11 @@ internal sealed partial class SessionWindow
         if (_accountLocked) return;
         ReleaseRetry();
         if (info.AccountLocked) { AccountLocked(); return; }
-        if (info.ReplacedByAnotherConnection)
+        // A server logoff before the desktop is available must leave a way to retry.
+        // Neither this nor an explicit takeover should start another automatic attempt.
+        bool logoffBeforeLogin = !wasConnected && info.RemoteLogoff;
+        if (info.ReplacedByAnotherConnection || logoffBeforeLogin)
         {
-            // An explicit takeover is terminal, including during the five-minute reboot wait.
             _afterDisconnect = null;
             _restartDeadline = 0;
             _networkRetryTimer.Stop();
@@ -369,7 +391,9 @@ internal sealed partial class SessionWindow
             WaitForCredentials("再接続を中止しました。");
             return;
         }
-        if (info.IsUserDisconnect)
+        if (logoffBeforeLogin)
+            detail = $"ログオン完了前に接続先からサインアウトが通知されました（RDP {info.Reason}/{info.Extended}）。少し待ってから再接続してください。";
+        else if (info.IsUserDisconnect)
         {
             _recordHistory?.Invoke("切断", detail);
             _networkRetryTimer.Stop();

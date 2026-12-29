@@ -38,8 +38,37 @@ internal static partial class Program
         next.DisconnectAndClose();
     }
 
+    private static void VerifyPendingClientRelease()
+    {
+        static RdpView Attach(SessionWindow session)
+        {
+            session.Show();
+            var view = new RdpView();
+            session.DesktopDropArea.Controls.Add(view);
+            view.Configure(session.Target, session.Target.Options);
+            Poke(session, "_view", view);
+            return view;
+        }
+
+        using var first = NoticeWindow();
+        using var second = NoticeWindow();
+        using var a = Attach(first);
+        using var b = Attach(second);
+        first.DisconnectAndClose();
+        second.DisconnectAndClose();
+        int exits = 0;
+        bool released = false;
+        ActiveXShutdown.ExitWhenReady(() => { exits++; released = a.IsDisposed && b.IsDisposed; });
+        Require(first.IsDisposed && second.IsDisposed && exits == 0, "Exit did not wait for ActiveX shutdown.");
+        While(() => exits == 0, 3000);
+        Require(exits == 1 && released, "Application exited before both ActiveX controls were disposed.");
+        ActiveXShutdown.ExitWhenReady(() => exits++);
+        Require(exits == 2, "An idle exit should not wait.");
+    }
+
     private static void VerifyRecoveryActions()
     {
+        VerifyPendingClientRelease();
         using var window = NoticeWindow();
         int edit = 0, diagnose = 0, log = 0, reroute = 0;
         window.EditTarget += () => edit++;
@@ -81,6 +110,46 @@ internal static partial class Program
         Call(window, "AccountLocked");
         Require(Action("_schedule").Visible && !Action("_diagnose").Visible, "Lost lockout actions.");
         window.DisconnectAndClose();
+
+        // A failed ActiveX negotiation must not destroy the host during its callback.
+        // A replacement started while the native client settles owns the tab.
+        using (var pending = NoticeWindow())
+        using (var oldView = new RdpView())
+        using (var newView = new RdpView())
+        {
+            pending.Show();
+            Poke(pending, "_view", oldView);
+            Call(pending, "ActiveXDisconnected", oldView, 2308);
+            Require(!pending.HasConnectionFailure && !oldView.IsDisposed, "ActiveX was disposed inside the failure callback.");
+            Call(pending, "ReleaseView", false);
+            Poke(pending, "_view", newView);
+            Call(pending, "ActiveXDisconnected", newView, 260);
+            While(() => !pending.HasConnectionFailure, 2000);
+            Require(oldView.IsDisposed && newView.IsDisposed &&
+                Peek<RdpDisconnectInfo>(pending, "_lastFailure").Reason == 260, "A stale disconnect replaced the new failure.");
+            pending.DisconnectAndClose();
+        }
+
+        // Windows can report a logoff while it is still trying to resume a session.
+        // Only a completed logon makes this a normal remote sign-out.
+        using (var pending = NoticeWindow())
+        {
+            pending.Show();
+            Poke(pending, "_backup", pending.Target.Options with { Width = 1440 });
+            Call(pending, "Disconnected", new RdpDisconnectInfo(2, 12, null));
+            Require(!pending.IsDisposed && pending.HasConnectionFailure && !pending.IsAutomaticReconnectPending &&
+                pending.ConnectionFailureText.Contains("ログオン完了前") && pending.ConnectionFailureText.Contains("2/12") &&
+                Peek<Button>(pending, "_detailRetry").Visible && Peek<Button>(pending, "_restoreSettings").Visible,
+                "Sign-out before logon removed the recovery tab.");
+            pending.DisconnectAndClose();
+        }
+        using (var connected = NoticeWindow())
+        {
+            connected.Show();
+            typeof(SessionWindow).GetProperty("HasConnection", Hidden)!.SetValue(connected, true);
+            Call(connected, "Disconnected", new RdpDisconnectInfo(2, 12, null));
+            Require(connected.IsDisposed, "An intentional remote sign-out left a failure tab.");
+        }
 
         foreach (bool restarting in new[] { false, true })
         {

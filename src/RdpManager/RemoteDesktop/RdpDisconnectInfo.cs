@@ -9,7 +9,8 @@ internal sealed record RdpDisconnectInfo(int Reason, int Extended, string? Descr
     internal bool IsServerReboot => Extended == 0x1a;
     internal bool AuthenticationRejected => LogonUnconfirmed ||
         Reason is 2055 or 2567 or 2823 or 3079 or 3335 or 3591 or 3847 or 4615 or 8455;
-    internal bool IsUserDisconnect => Extended is 11 or 12 || Extended == 0 && Reason is 1 or 2;
+    internal bool RemoteLogoff => Extended == 12;
+    internal bool IsUserDisconnect => Extended == 11 || RemoteLogoff || Extended == 0 && Reason is 1 or 2;
     internal bool ReplacedByAnotherConnection => Extended == 5;
     internal bool NameResolutionFailed => Extended == 0 && Reason is 260 or 520 or 1288 or 1540;
     internal bool Retryable => Extended == 0 && Reason is 264 or 516 or 772 or 1028 or 1796 or 2308;
@@ -20,7 +21,7 @@ internal sealed record RdpDisconnectInfo(int Reason, int Extended, string? Descr
         {
             if (IsUserDisconnect)
             {
-                string label = Extended == 12 ? "接続先からサインアウト" :
+                string label = RemoteLogoff ? "接続先からサインアウト" :
                     Extended == 0 && Reason == 1 ? "手元から切断" : "接続先で切断";
                 return $"{label}（RDP {Reason}/{Extended}）";
             }

@@ -577,13 +577,18 @@ internal sealed partial class SessionWindow : Form
         }
         if (_view is null)
             return;
+        _pendingDisconnect?.Dispose();
+        _pendingDisconnect = null;
         RdpView view = _view;
         _view = null;
         if (_fullScreen && !Disposing)
             _fullScreenBar.SetDesktopTopMargin(0);
         _smartSizingApplied = null;
         _surface.Controls.Remove(view);
-        view.Dispose();
+        if (_closing && view.IsHandleCreated)
+            ActiveXShutdown.Release(view);
+        else
+            view.Dispose();
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)

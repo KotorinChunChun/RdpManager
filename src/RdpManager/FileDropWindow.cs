@@ -188,16 +188,20 @@ internal sealed class FileDropWindow : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (_transferCancellation is { } cancellation)
+        // An owner close is proposed before the owner asks whether to exit.
+        if (e.CloseReason == CloseReason.UserClosing && _transferCancellation is { } cancellation)
         {
+            _closeAfterTransfer = true;
+            _status.Text = "ファイル転送を中断しています。";
+            e.Cancel = true;
             cancellation.Cancel();
-            if (e.CloseReason == CloseReason.UserClosing)
-            {
-                _closeAfterTransfer = true;
-                _status.Text = "ファイル転送を中断しています。";
-                e.Cancel = true;
-            }
         }
         base.OnFormClosing(e);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        _transferCancellation?.Cancel();
+        base.OnFormClosed(e);
     }
 }

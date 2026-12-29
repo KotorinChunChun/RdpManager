@@ -130,11 +130,14 @@ namespace RdpManager.FileTransfer
             };
             guard.Start();
             FormClosing += (sender, e) => {
-                stopped = true;
-                e.Cancel = !closing && working && e.CloseReason == CloseReason.UserClosing;
-                ReleaseOffer();
+                // The owner can still cancel exit or wait for this transfer.
+                if (!closing && working && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    StopTransfer();
+                }
             };
-            FormClosed += delegate { closing = true; guard.Dispose(); };
+            FormClosed += delegate { closing = true; guard.Dispose(); StopTransfer(); };
         }
 
         private void UpdatePermissions()

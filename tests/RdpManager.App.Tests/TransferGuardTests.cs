@@ -4,8 +4,34 @@ using RdpManager.RemoteDesktop;
 
 internal static partial class Program
 {
+    private static void VerifyTransferOwnerClose()
+    {
+        using var owner = new Form();
+        using var view = new RdpView();
+        using var drop = new FileDropWindow("fixture", view);
+        using var dedicated = new TransferWindow("fixture", "test", false, 1, _ => true);
+        using var pending = new CancellationTokenSource();
+        typeof(FileDropWindow).GetField("_transferCancellation", Hidden)!.SetValue(drop, pending);
+        bool Stopped() => (bool)typeof(TransferWindow).GetField("stopped", Hidden)!.GetValue(dedicated)!;
+
+        bool cancelExit = true;
+        owner.FormClosing += (_, e) => e.Cancel = cancelExit;
+        owner.Show();
+        drop.Show(owner);
+        dedicated.Show(owner);
+        owner.Close();
+        Require(owner.Visible && drop.Visible && dedicated.Visible &&
+            !pending.IsCancellationRequested && !Stopped(), "Cancelled owner exit interrupted a transfer");
+
+        cancelExit = false;
+        owner.Close();
+        Require(owner.IsDisposed && drop.IsDisposed && dedicated.IsDisposed &&
+            pending.IsCancellationRequested && Stopped(), "Confirmed owner exit left a transfer running");
+    }
+
     private static void VerifyTransferGuard()
     {
+        VerifyTransferOwnerClose();
         using var s = NoticeWindow();
         s.Show();
         typeof(SessionWindow).GetProperty("HasConnection", Hidden)!.SetValue(s, true);
