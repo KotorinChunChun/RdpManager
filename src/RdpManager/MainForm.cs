@@ -206,9 +206,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         workspaceMenu.Items.Add("タブ・ウィンドウ配置の保存・復元", null, async (_, _) => await ShowWorkspaceAsync());
         dataSettings.ContextMenuStrip = workspaceMenu;
         dataSettings.Disposed += (_, _) => workspaceMenu.Dispose();
-        dataSettings.Dock = DockStyle.Fill;
-        dataSettings.Margin = new Padding(1, 1, 1, 0);
-        _rail.Controls.Add(dataSettings, 0, 5);
+        _rail.Controls.Add(SettingsAndTray(dataSettings), 0, 5);
         _root.Panel1.Controls.Add(_rail);
         SetSidebarBackground(Ui.DesktopBackground(_global.DesktopBackgroundRgb));
 
@@ -404,6 +402,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _failureDismissTimer.Tick += (_, _) => DismissFailure();
         VisibleChanged += (_, _) =>
         {
+            if (Visible && _trayIcon is { Visible: true } icon) icon.Visible = false;
             if (!Disposing)
                 RestartFailureDismissTimer();
         };
@@ -881,6 +880,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     {
         if (disposing)
         {
+            DisposeTray();
             CloseLanWindows();
             Application.RemoveMessageFilter(this);
             _focusRelease.Dispose();

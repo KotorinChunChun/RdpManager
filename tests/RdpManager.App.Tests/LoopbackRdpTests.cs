@@ -138,6 +138,14 @@ internal static class LoopbackRdpTests
             TabPage page = tabs.SelectedTab!;
             RdpView view = Descendants(page).OfType<RdpView>().Single();
             nint handle = view.Handle;
+            controls.OfType<Button>().Single(b => b.AccessibleName == "タスクトレイに格納").PerformClick();
+            if (manager.Visible || view.IsDisposed || view.Handle != handle)
+                throw new InvalidOperationException("Hiding the manager destroyed the connection.");
+            manager.ShowManager();
+            if (!manager.Visible || tabs.SelectedTab != page || view.Handle != handle || view.IsDisposed ||
+                listener.Pending() || window.Status != "接続処理中")
+                throw new InvalidOperationException("Restoring the tray replaced the tab or its transport.");
+            Console.WriteLine("PASS Tray preserved selected tab, live ActiveX handle and original connection");
             const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
             var create = typeof(MainForm).GetMethod("CreateFloatingGroup", privateInstance)!;
             var move = typeof(MainForm).GetMethod("MoveSessionToHost", privateInstance)!;

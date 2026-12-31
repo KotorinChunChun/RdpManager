@@ -104,12 +104,16 @@ internal static partial class Program
         var connect = ButtonNamed(manager, "接続");
         var reconnect = ButtonNamed(manager, "再接続");
         var settings = ButtonNamed(manager, "アプリ共通設定");
+        var tray = ButtonNamed(manager, "タスクトレイに格納");
+        var bottom = settings.Parent!;
         Require(templates.Parent == output.Parent && templates.Top == output.Top && templates.Right <= output.Left &&
                 templates.Parent != add.Parent && templates.Parent!.Top >= groups.Bottom &&
-                templates.Parent.Bottom <= settings.Top && settings.Top - templates.Parent.Bottom <= 5,
+                bottom.Parent == groups.Parent && bottom.Top - templates.Parent.Bottom is >= 0 and <= 5,
             "Templates and output are not side by side directly above the sidebar settings.");
-        Require(settings.Left == templates.Parent!.Left + templates.Left &&
-                settings.Right == output.Parent!.Left + output.Right, "Settings does not align with the button columns.");
+        Require(settings.Left + bottom.Left == templates.Parent!.Left + templates.Left &&
+                bottom == tray.Parent && settings.Right <= tray.Left && settings.Top == tray.Top &&
+                tray.Right + bottom.Left == output.Parent!.Left + output.Right,
+            "Settings and tray actions do not align with the button columns.");
         Require(add.Top == edit.Top && add.Right <= edit.Left && connect.Top == reconnect.Top &&
                 connect.Left == add.Left && reconnect.Left == edit.Left && connect.Top > add.Top &&
                 connect.BackColor == Color.White && !reconnect.Enabled,

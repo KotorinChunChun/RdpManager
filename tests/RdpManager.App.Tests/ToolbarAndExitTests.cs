@@ -179,6 +179,14 @@ internal static partial class Program
         Require(manager.Visible && !manager.IsDisposed && connected.HasConnection && !reconnecting.IsDisposed,
             "Cancelling exit hid the manager or ended a session.");
 
+        ButtonNamed(manager, "タスクトレイに格納").PerformClick();
+        var tray = (NotifyIcon)typeof(MainForm).GetField("_trayIcon", flags)!.GetValue(manager)!;
+        Require(!manager.Visible && tray.Visible && connected.Visible && connected.HasConnection,
+            "Hiding the manager hid the separate window or disconnected it.");
+        UseModal<NoticeDialog>(() => { tray.ContextMenuStrip!.Items[^1].PerformClick(); Application.DoEvents(); },
+            dialog => ButtonNamed(dialog, "キャンセル").PerformClick());
+        Require(manager.Visible && !tray.Visible && connected.HasConnection && !reconnecting.IsDisposed,
+            "Cancelling tray exit did not restore the manager and keep sessions.");
         UseModal<NoticeDialog>(manager.Close, dialog => ButtonNamed(dialog, "切断して終了").PerformClick());
         Require(manager.IsDisposed && connected.IsDisposed && reconnecting.IsDisposed && failed.IsDisposed,
             "Confirming exit left the manager or a session open.");

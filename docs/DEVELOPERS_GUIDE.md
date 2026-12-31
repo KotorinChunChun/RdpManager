@@ -83,6 +83,7 @@ dotnet run --project tests/RdpManager.App.Tests -c Release --no-build -- --check
 | タブ・ウィンドウ配置の保存と復元 | `workspace` |
 | 接続ツールバーの表示 | `session-toolbar`。原寸表示や描画領域に影響する場合は `session-layout` も実行 |
 | 自動解像度・複数画面の設定 | `automatic-resolution` または `monitor-layout` |
+| タスクトレイ格納・復元・終了 | `tray`、`application-exit`、`--loopback` |
 | 通信断や終了処理 | `reconnect` または `application-exit` |
 
 複数の項目は空白で区切ります。CLIに表示される `RUN` が実行対象です。`--layout` は複数の画面レイアウトをまとめて確認するときに使います。接続方式・通信・入力に変更がある場合は、該当する接続試験も実行します。
