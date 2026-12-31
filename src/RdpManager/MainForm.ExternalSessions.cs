@@ -12,6 +12,11 @@ internal sealed partial class MainForm
             return;
         if (_profiles.Find(item => item.Id == profile.Id) is { } saved)
             profile = profile with { Host = saved.Host, Port = saved.Port, UserName = saved.UserName, GatewayHost = saved.GatewayHost };
+        if (SharedView(profile.Id) is not null)
+        {
+            ShowFailure("LAN 画面共有を閉じてから RDP に接続してください。");
+            return;
+        }
         if (RejectLocalTarget(profile)) return;
         var endpoint = Endpoint(profile);
         if (_launchingOfficial.ContainsKey(endpoint) || !_opening.Add(endpoint))
@@ -75,6 +80,11 @@ internal sealed partial class MainForm
                 }
                 tile.ProfileId ??= launch.Profile.Id;
                 tile.Monitors = launch.Profile.Monitors;
+                // For external mstsc the observable milestone is its RDP session window, not process start.
+                if (_profiles.Find(p => p.Id == launch.Profile.Id) is { } current &&
+                    SameRegistration(current, launch.Profile) && current.RememberLastConnection &&
+                    current.LastMethod != ConnectionMethod.Rdp)
+                    SaveProfile(RememberMethod(current, ConnectionMethod.Rdp), reportSuccess: false);
             }
             else if (DesktopWindows.IsRemoteDesktopProcess(launch.ProcessId))
             {

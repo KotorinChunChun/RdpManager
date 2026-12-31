@@ -40,7 +40,7 @@ internal sealed partial class MainForm
             "tags" => target?.Tags ?? "RDP取込",
             "resolution" => entry.Session?.Managed is { HasConnection: true } managed ? $"{managed.DesktopSize.Width} × {managed.DesktopSize.Height}" :
                 target is not null ? CatalogResolution(target) : "",
-            _ => entry.Session is null && observation?.TcpReachable == false ? "到達不可" : entry.Status
+            _ => entry.Session is null && entry.LanConnected is null && observation?.TcpReachable == false ? "到達不可" : entry.Status
         };
     }
 

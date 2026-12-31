@@ -25,6 +25,11 @@ internal sealed partial class MainForm
     {
         if (SelectedEntry() is not { } entry)
             return;
+        if (entry.Profile is { } shared && SharedView(shared.Id) is { } view)
+        {
+            if (!reconnect) view.Close();
+            return;
+        }
         var (managed, external) = GetSelectedConnection(entry);
         if (managed is not null)
         {
@@ -119,7 +124,7 @@ internal sealed partial class MainForm
             ActivateTile(session);
             return Task.CompletedTask;
         }
-        return entry.Profile is { } profile ? OpenManagedAsync(profile) : Task.CompletedTask;
+        return entry.Profile is { } profile ? ChooseConnectionAsync(profile) : Task.CompletedTask;
     }
 
     private Task OpenManagedAsync(Profile profile, SessionOptions? initialOptions = null, bool saveDefault = false,
@@ -136,6 +141,11 @@ internal sealed partial class MainForm
     {
         if (_closing || _exitInProgress)
             return;
+        if (SharedView(profile.Id) is not null)
+        {
+            ShowFailure("LAN 画面共有を閉じてから RDP に接続してください。");
+            return;
+        }
         owner ??= ActiveForm ?? this;
         if (_profiles.Find(item => item.Id == profile.Id) is { } saved)
             profile = profile with { Host = saved.Host, Port = saved.Port, UserName = saved.UserName, GatewayHost = saved.GatewayHost };
@@ -469,7 +479,10 @@ internal sealed partial class MainForm
         if (_profiles.Find(profile => profile.Id == id) is Profile current)
         {
             if (_active.TryGetValue(id, out var window))
+            {
                 current = WithWindowPlacement(current, window);
+                if (MatchesRegistration(window, current)) current = RememberMethod(current, ConnectionMethod.Rdp);
+            }
             SaveProfile(current with { LastConnectedAt = DateTimeOffset.UtcNow }, reportSuccess: false);
         }
     }

@@ -11,7 +11,7 @@ internal sealed partial class MainForm
         .Order().Select(index => _entries[index]).ToArray();
 
     private ConnectionEntry CatalogEntry(Profile profile) =>
-        new(profile, _tiles.Find(tile => tile.Managed?.ProfileId == profile.Id) ?? FindExternal(profile));
+        new(profile, _tiles.Find(tile => tile.Managed?.ProfileId == profile.Id) ?? FindExternal(profile)) { LanConnected = SharedView(profile.Id)?.Sharing };
 
     private void ShowGroupMenu(string? group, Point screenPoint)
     {
@@ -103,6 +103,12 @@ internal sealed partial class MainForm
                 foreach (ConnectionEntry entry in targets)
                 {
                     _status.Text = $"「{entry.Name}」を{operation}しています。";
+                    if (entry.Profile is { } shared && SharedView(shared.Id) is { } viewer)
+                    {
+                        if (!connect) viewer.Close();
+                        outcomes.Add(new(entry, connect ? "LAN 画面共有を使用中" : "画面共有を切断しました", false));
+                        continue;
+                    }
                     if (connect)
                     {
                         var session = entry.Session?.Managed ?? (entry.Profile is { } profile ? FindManaged(profile) : null);

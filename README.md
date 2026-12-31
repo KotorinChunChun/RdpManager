@@ -5,7 +5,9 @@ RdpManager は、複数の Windows PC へのリモートデスクトップ接続
 ## 利用の準備
 
 - **操作する PC** は Windows 11 x64 が対象です。標準セットアップには .NET 10 デスクトップ ランタイム（Windows x64）が必要です。[Microsoft の .NET 10 ダウンロード](https://dotnet.microsoft.com/ja-jp/download/dotnet/10.0)
-- **接続先の PC** は Windows Pro、Enterprise、Education、Windows Server などの RDP ホスト対応エディションが必要です。「設定」→「システム」→「リモート デスクトップ」で接続を許可します。[Windows の接続許可の設定](https://learn.microsoft.com/ja-jp/windows-server/remote/remote-desktop-services/remotepc/remote-desktop-allow-access)
+- **RDP で接続される PC** は Windows Pro、Enterprise、Education、Windows Server などの RDP ホスト対応エディションが必要です。「設定」→「システム」→「リモート デスクトップ」で接続を許可します。[Windows の接続許可の設定](https://learn.microsoft.com/ja-jp/windows-server/remote/remote-desktop-services/remotepc/remote-desktop-allow-access)
+
+- **サインイン中の画面を LAN で共有する場合** は、操作側・共有側ともに LAN 画面共有に対応した RdpManager を使います。共有側で「このPCを共有」を開き、申請または招待ごとに相手を確認して許可します。[LAN 画面共有の手順](docs/user-guide.md#サインイン中の-pc-を-lan-で共有する)
 
 ## インストール
 
@@ -14,10 +16,10 @@ RdpManager は、複数の Windows PC へのリモートデスクトップ接続
 
 配布物の選び方、旧版からの移行、自動起動は利用ガイドを参照してください。[インストール・更新と自動起動](docs/user-guide.md#インストール更新と自動起動)
 
-## 最初の接続
+## 最初の RDP 接続
 
 1. 管理画面左側の「追加」（＋）から「新規」を選び、PC 名または IP アドレスと利用アカウントを入力します。標準の RDP ポートは `3389` です。
-2. 「保存」を押し、追加した接続先をダブルクリックします。Windows が資格情報を求めたら、接続先のアカウントでサインインします。
+2. 「保存」を押し、追加した接続先をダブルクリックして「リモート デスクトップ（RDP）」を選びます。Windows が資格情報を求めたら、接続先のアカウントでサインインします。
 3. メインウィンドウに開いた接続画面をクリックして操作します。手元に戻るには、既定では Alt と Ctrl だけを一緒に押して離します。
 4. あとで操作を続けるときは「非表示」を選びます。一覧から同じ接続先をダブルクリックすると画面に戻れます。接続を終えるときは「切断」を押し、確認画面で接続先名を確認して「切断」を選びます。
 

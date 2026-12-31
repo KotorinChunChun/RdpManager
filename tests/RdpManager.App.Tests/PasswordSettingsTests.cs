@@ -372,8 +372,10 @@ internal static partial class Program
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var store = new ProfileStore(Path.Combine(directory, "manual-credential-qa", "profiles.json"));
-        var current = new Profile { Name = "登録A", Host = "127.0.0.1", Port = 1, UserName = @"fixture\current" };
-        var other = current with { Id = Guid.NewGuid(), Name = "登録B", UserName = @"fixture\other" };
+        var current = new Profile { Name = "登録A", Host = "127.0.0.1", Port = 1,
+            UserName = @"fixture\current", LastMethod = ConnectionMethod.LanInvite };
+        var other = current with { Id = Guid.NewGuid(), Name = "登録B",
+            UserName = @"fixture\other", LastMethod = ConnectionMethod.Rdp };
         store.Save([current, other]);
         using var manager = new MainForm(store, isTest: true);
         manager.Show();
@@ -390,7 +392,15 @@ internal static partial class Program
         connected.SetValue(first, true);
         Activate(current);
         Require(active[current.Id] == first && first.HasConnection, "Activating a connected profile replaced its session.");
-        UseModal<NoticeDialog>(() => Activate(other), dialog => ((Button)dialog.CancelButton!).PerformClick());
+        Require(store.Load().First(x => x.Id == current.Id).LastMethod == ConnectionMethod.LanInvite,
+            "Showing a session changed the remembered mode before login.");
+        typeof(MainForm).GetMethod("MarkConnected", flags)!.Invoke(manager, [current.Id]);
+        var savedProfile = store.Load().First(x => x.Id == current.Id);
+        using (var choice = new RdpManager.Sharing.LanConnectionDialog(savedProfile))
+            Require(choice.Method == ConnectionMethod.Rdp && savedProfile.LastConnectedAt.HasValue,
+                "An RDP login notification failed to restore the RDP default.");
+        Console.WriteLine("PASS simulated RDP logon resets prior LAN preference only after login, reopening RDP does not replace session");
+        UseModal<NoticeDialog>(() => SelectRdp(() => Activate(other)), dialog => ((Button)dialog.CancelButton!).PerformClick());
         Require(active.Count == 1 && active[current.Id] == first && first.HasConnection,
             "A second profile silently reused or replaced the first connection.");
 

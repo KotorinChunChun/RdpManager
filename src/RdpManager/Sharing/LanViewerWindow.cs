@@ -1,0 +1,306 @@
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using RdpManager.Core;
+using RdpManager.Windows;
+
+namespace RdpManager.Sharing;
+
+internal static class LanMessages
+{
+    internal static string Explain(Exception error) => error switch
+    {
+        SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse } => "受付用のポートが使用中です。別の共有が開いていないか確認してください。",
+        SocketException { SocketErrorCode: SocketError.HostNotFound } => "接続先の PC 名を確認してください。",
+        SocketException => "接続できません。共有元の受付状態、LAN アドレスとファイアウォールの設定を確認してください。",
+        AuthenticationException or CryptographicException => "暗号化通信を確認できません。共有元で新しく受付を開始してください。",
+        EndOfStreamException => "相手が接続を終了しました。",
+        IOException => "相手との通信が途切れました。",
+        OperationCanceledException => "相手から応答がないため接続を終了しました。",
+        TimeoutException or InvalidOperationException or InvalidDataException => error.Message,
+        ExternalException or ArgumentException or OutOfMemoryException => "画面を取得または表示できません。対象のモニターを確認してください。",
+        _ => "共有を継続できません。接続元と共有元の状態を確認してください。"
+    };
+}
+
+// Local window only. No RDP credentials, profile clipboard, file transfer or automatic reconnect.
+internal sealed class LanViewerWindow : Form
+{
+    private readonly Profile _profile;
+    private LanInvitation? _ticket;
+    private readonly CancellationTokenSource _end = new();
+    private readonly Label _state = Ui.Label("接続しています…");
+    private readonly Label _prompt = Ui.Label("");
+    private readonly Button _endButton;
+    private readonly LanScreenView _view = new();
+    private LanSession? _session;
+    internal Profile Target => _profile;
+    internal bool Sharing { get; private set; }
+    internal bool Finished { get; private set; }
+    internal event Action? Changed;
+
+    internal LanViewerWindow(Profile profile, LanInvitation? ticket)
+    {
+        _profile = profile;
+        _ticket = ticket;
+        Text = WindowTitle.Create("LAN 画面共有　" + profile.Name);
+        Icon = Ui.AppIcon;
+        Font = Ui.Body;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ForeColor = Ui.Ink;
+        BackColor = Ui.Canvas;
+        ClientSize = new Size(980, 644);
+        MinimumSize = new Size(480, 300);
+        StartPosition = FormStartPosition.CenterScreen;
+        _state.Font = Ui.Bold;
+        _state.ForeColor = Ui.Accent;
+        _endButton = Ui.Button("切断", (_, _) => Close());
+        _endButton.Anchor = AnchorStyles.Right;
+        _prompt.AutoSize = true;
+        _prompt.Font = Ui.Bold;
+        _prompt.BackColor = Ui.Sidebar;
+        _prompt.ForeColor = Color.White;
+        _prompt.UseMnemonic = false;
+        _prompt.TextAlign = ContentAlignment.MiddleCenter;
+        _prompt.MaximumSize = new Size(395, 0);
+        _prompt.Anchor = AnchorStyles.None;
+        _prompt.Margin = new Padding(20);
+        var bar = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, AutoSize = true,
+            Padding = new Padding(12, 6, 1, 6), Dock = DockStyle.Fill, Margin = Padding.Empty };
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.Controls.Add(_state, 0, 0);
+        bar.Controls.Add(_endButton, 1, 0);
+        var root = Ui.Vertical(SizeType.AutoSize, SizeType.Percent);
+        root.Controls.Add(bar, 0, 0);
+        var surface = Ui.Vertical(SizeType.Percent);
+        surface.BackColor = Ui.Sidebar;
+        surface.Controls.Add(_prompt);
+        _view.Visible = false;
+        var stack = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        stack.Controls.AddRange([_view, surface]);
+        _view.Send += input => _session?.Send(input);
+        _view.ReturnFocus += () => _endButton.Focus();
+        root.Controls.Add(stack, 0, 1);
+        Controls.Add(root);
+        Deactivate += (_, _) => _view.Release();
+        Shown += async (_, _) => await RunAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        CancellationToken cancel = _end.Token;
+        try
+        {
+            LanInvitation? ticket = _ticket;
+            _ticket = null;
+            _prompt.Text = "共有元に接続しています…";
+            using var channel = await OpenAsync(ticket, cancel);
+            ticket = null;
+            cancel.ThrowIfCancellationRequested();
+            _state.Text = "共有元の承認待ち（60秒）";
+            using var session = new LanSession(channel);
+            _session = session;
+            await session.ViewAsync((frame, control) =>
+            {
+                _view.Display(frame, control);
+                _state.Text = control ? "操作できます　画面をクリックして入力 • F12 で手元へ" : "閲覧のみ　共有元で操作を許可できます";
+                if (Sharing) return;
+                Sharing = true;
+                _prompt.Text = "";
+                _view.Visible = true;
+                _view.BringToFront();
+                Changed?.Invoke();
+            }, cancel);
+        }
+        catch (Exception ex) when (!IsDisposed && !cancel.IsCancellationRequested)
+        {
+            _prompt.Text = LanMessages.Explain(ex);
+        }
+        catch (Exception) when (cancel.IsCancellationRequested || IsDisposed) { }
+        finally
+        {
+            Finished = true;
+            Sharing = false;
+            _session = null;
+            if (!IsDisposed && !cancel.IsCancellationRequested)
+            {
+                _view.Clear();
+                _view.Visible = false;
+                _state.Text = "共有終了";
+                _endButton.Text = "閉じる";
+                Changed?.Invoke();
+            }
+        }
+    }
+
+    private async Task<SslStream> OpenAsync(LanInvitation? ticket, CancellationToken cancel)
+    {
+        if (ticket is null)
+            return await LanInvitation.RequestAsync(_profile.Host, code =>
+            {
+                if (!cancel.IsCancellationRequested)
+                    _prompt.Text = $"確認番号　{code}\n\nこの番号を共有元の人に伝えてください。";
+            }, cancel);
+        await ticket.CheckTargetAsync(_profile.Host, cancel);
+        _prompt.Text = "招待コードを確認しました。共有元の承認をお待ちください。";
+        return await ticket.ConnectAsync(cancel);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !_end.IsCancellationRequested)
+        {
+            _end.Cancel();
+            _session?.Dispose();
+            _ticket = null;
+            _end.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}
+
+internal sealed class LanScreenView : Control
+{
+    private Bitmap? _frame;
+    private bool _control;
+    private bool _engaged;
+    private long _lastMove;
+    private readonly HashSet<MouseButtons> _pressed = [];
+    internal event Action<LanInput>? Send;
+    internal event Action? ReturnFocus;
+
+    internal LanScreenView()
+    {
+        Dock = DockStyle.Fill;
+        BackColor = Ui.Sidebar;
+        AccessibleName = "LAN 共有画面";
+        DoubleBuffered = true;
+        ResizeRedraw = true;
+        ImeMode = ImeMode.Disable;
+        TabStop = false;
+    }
+
+    internal void Display(byte[] jpeg, bool control)
+    {
+        var next = LanDesktop.Decode(jpeg);
+        if (_control != control) Release();
+        _control = control;
+        _frame?.Dispose();
+        _frame = next;
+        Invalidate();
+    }
+
+    internal void Clear()
+    {
+        _control = false;
+        _frame?.Dispose();
+        _frame = null;
+        Invalidate();
+    }
+
+    internal static Rectangle PictureBounds(Size source, Size client)
+    {
+        var fit = LanDesktop.Fit(source, client);
+        return new Rectangle((client.Width - fit.Width) / 2, (client.Height - fit.Height) / 2, fit.Width, fit.Height);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (_frame is not null)
+            e.Graphics.DrawImage(_frame, PictureBounds(_frame.Size, ClientSize));
+    }
+
+    internal void Release()
+    {
+        _engaged = false;
+        _pressed.Clear();
+        if (Capture) Capture = false;
+        if (_control) Send?.Invoke(new(LanEvent.Release));
+    }
+
+    private bool Pointer(LanEvent kind, Point point, int value = 0)
+    {
+        if (!_control || _frame is null || !Focused || (kind != LanEvent.Down && !_engaged)) return false;
+        var rect = PictureBounds(_frame.Size, ClientSize);
+        if (!rect.Contains(point)) return false;
+        Send?.Invoke(new(kind, value, (ushort)LanDesktop.Normalize(point.X - rect.Left, rect.Width),
+            (ushort)LanDesktop.Normalize(point.Y - rect.Top, rect.Height)));
+        return true;
+    }
+
+    private static int ButtonId(MouseButtons button) =>
+        button switch { MouseButtons.Left => 0, MouseButtons.Middle => 1, MouseButtons.Right => 2, _ => -1 };
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (!_control || ButtonId(e.Button) < 0) return;
+        Focus();
+        if (Pointer(LanEvent.Down, e.Location, ButtonId(e.Button)))
+        {
+            _engaged = true;
+            _pressed.Add(e.Button);
+        }
+        else Release();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (Environment.TickCount64 - _lastMove < 16) return;
+        _lastMove = Environment.TickCount64;
+        Pointer(LanEvent.Move, e.Location);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (_pressed.Remove(e.Button) && !Pointer(LanEvent.Up, e.Location, ButtonId(e.Button))) Release();
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if (!Pointer(LanEvent.Wheel, e.Location, e.Delta)) base.OnMouseWheel(e);
+    }
+
+    protected override void OnLostFocus(EventArgs e) { Release(); base.OnLostFocus(e); }
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        if (!Capture && _pressed.Count != 0) Release();
+        base.OnMouseCaptureChanged(e);
+    }
+
+    private bool KeyMessage(ref Message m)
+    {
+        if (!_control || !_engaged || !Focused || m.Msg is not (0x100 or 0x101 or 0x104 or 0x105)) return false;
+        var key = (Keys)(int)m.WParam;
+        bool up = m.Msg is 0x101 or 0x105;
+        if (key == Keys.F12)
+        {
+            if (!up) { Release(); ReturnFocus?.Invoke(); }
+            return true;
+        }
+        if (key is Keys.LWin or Keys.RWin) return false;
+        int scan = NativeInput.KeyMessageScan(key, unchecked((int)m.LParam));
+        if (scan != 0) Send?.Invoke(new(up ? LanEvent.KeyUp : LanEvent.KeyDown, scan));
+        return true;
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData) =>
+        KeyMessage(ref msg) || base.ProcessCmdKey(ref msg, keyData);
+
+    protected override void WndProc(ref Message m)
+    {
+        if (!KeyMessage(ref m)) base.WndProc(ref m);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _frame?.Dispose();
+        base.Dispose(disposing);
+    }
+}

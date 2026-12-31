@@ -17,6 +17,8 @@ internal static partial class Program
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        if (args is ["--lan-sandbox", var role, var folder])
+            return LanSandbox(role, folder);
         if (args is ["--management-version", var expectedVersion])
             return VerifyManagementVersion(expectedVersion);
         if (args is ["--webrtc"])
@@ -572,11 +574,11 @@ internal static partial class Program
                 .All(label => menu.Items.Cast<ToolStripItem>().Any(item => item.Text == label)),
                 "The unconnected card did not open the registered profile menu.");
             menu!.Close();
-            UseModal<AccountEditor>(() =>
+            UseModal<AccountEditor>(() => SelectRdp(() =>
             {
                 SendMouse(board, 0x0203, firstCard);
                 SendMouse(board, 0x0202, firstCard);
-            }, dialog => ButtonNamed(dialog, "キャンセル").PerformClick());
+            }), dialog => ButtonNamed(dialog, "キャンセル").PerformClick());
             UseModal<ProfileEditor>(() => ButtonNamed(manager, "編集").PerformClick(), dialog =>
             {
                 Require(ControlOf<TextBox>(dialog, control => control.AccessibleName == "表示名").Text == profiles[500].Name,
@@ -2195,7 +2197,7 @@ internal static partial class Program
     {
         var catalog = ControlOf<DataGridView>(manager);
         catalog.CurrentCell = catalog[0, 0];
-        UseModal<AccountEditor>(() => ButtonNamed(manager, "接続").PerformClick(), dialog =>
+        UseModal<AccountEditor>(() => SelectRdp(() => ButtonNamed(manager, "接続").PerformClick()), dialog =>
         {
             RequireInsideEditor(dialog, ControlOf<TextBox>(dialog, control => control.AccessibleName == "利用アカウント"));
             ButtonNamed(dialog, "接続").PerformClick();

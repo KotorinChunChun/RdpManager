@@ -197,7 +197,7 @@ internal sealed partial class MainForm
     }
 
     private ConnectionEntry GetTreeEntry(Profile profile) =>
-        new(profile, _tiles.FirstOrDefault(tile => tile.ProfileId == profile.Id && tile.IsAlive));
+        new(profile, _tiles.FirstOrDefault(tile => tile.ProfileId == profile.Id && tile.IsAlive)) { LanConnected = SharedView(profile.Id)?.Sharing };
 
     private void DragGroupProfile(object? sender, ItemDragEventArgs e)
     {
@@ -462,10 +462,11 @@ internal sealed partial class MainForm
         bool connectedOnly = _filters.SelectedIndex == 3;
         var sessions = _tiles.Where(tile => tile.IsAlive && (!connectedOnly || tile.IsConnected)).ToLookup(tile => tile.ProfileId);
         var connected = connectedOnly ? sessions.Where(matches => matches.Key.HasValue).Select(matches => matches.Key!.Value).ToHashSet() : null;
+        connected?.UnionWith(_lanViewers.Where(pair => pair.Value.Sharing).Select(pair => pair.Key));
         var profiles = ProfileSearch.Filter(_profiles.Where(profile => MatchesCatalogGroup(profile.Group, group)), _query.Text, null, _filters.SelectedIndex == 1,
             _filters.SelectedIndex == 2, connected);
         var entries = profiles.SelectMany(profile => sessions[profile.Id].DefaultIfEmpty(),
-            (profile, session) => new ConnectionEntry(profile, session)).ToList();
+            (profile, session) => new ConnectionEntry(profile, session) { LanConnected = SharedView(profile.Id)?.Sharing }).ToList();
         bool allowUnregistered = MatchesCatalogGroup("", group) && _filters.SelectedIndex is 0 or 3;
         if (allowUnregistered && _tiles.Count != 0)
         {
@@ -489,17 +490,29 @@ internal sealed partial class MainForm
         try
         {
             await _reachability.RefreshAsync(_profiles.Select(profile => profile.ProbeEndpoint).ToArray());
-            if (!_closing && !IsDisposed)
-            {
-                _localTarget = new();
-                if (_catalogSortColumn is "ip" or "ping" or "status") RefreshCatalog();
-                UpdateConnectionBorders();
-            }
+            if (_closing || IsDisposed || !IsHandleCreated) return;
+            // A modal loop can end before the network probe. Update the catalog on its owner thread.
+            if (InvokeRequired)
+                await InvokeAsync(RefreshAfterProbe);
+            else
+                RefreshAfterProbe();
+        }
+        catch (InvalidOperationException) when (_closing || IsDisposed || !IsHandleCreated)
+        {
+            // The window was destroyed while dispatching the probe result.
         }
         finally
         {
             _checkingReachability = false;
         }
+    }
+
+    private void RefreshAfterProbe()
+    {
+        if (_closing || IsDisposed || !IsHandleCreated) return;
+        _localTarget = new();
+        if (_catalogSortColumn is "ip" or "ping" or "status") RefreshCatalog();
+        UpdateConnectionBorders();
     }
 
     private void UpdateConnectionBorders()
@@ -514,7 +527,7 @@ internal sealed partial class MainForm
         var connected = _tiles.Where(tile => tile.IsAlive && tile.IsConnected).Select(tile => tile.ProfileId).ToHashSet();
         foreach (var (id, node) in _profileNodes.Concat(_allProfileNodes))
         {
-            string status = connected.Contains(id) ? "接続中"
+            string status = connected.Contains(id) || SharedView(id)?.Sharing == true ? "接続中"
                 : GetConnectionBorder(false, (Profile)node.Tag!) == Color.Firebrick ? "到達不可" : "未接続";
             var profile = (Profile)node.Tag!;
             string label = IsLocalTarget(profile) ? $"【自端末】{profile.Name}" : profile.Name;
@@ -657,7 +670,7 @@ internal sealed partial class MainForm
         ConnectionEntry? entry = SelectedEntry();
         Profile? profile = entry?.Profile;
         var (managed, external) = GetSelectedConnection(entry);
-        bool hasSession = managed is not null || external is not null;
+        bool hasSession = managed is not null || external is not null || (profile is not null && SharedView(profile.Id) is not null);
         bool stopRetry = managed?.IsAutomaticReconnectPending == true;
         _editButton.Enabled = profile is not null;
         var (name, icon) = managed?.IsAwaitingCredentials == true ? ("中止", ToolbarIcon.StopReconnect) :
@@ -733,12 +746,13 @@ internal sealed partial class MainForm
             if (failed is not null && (!failed.CanEditFailedTarget || FindManaged(profile) != failed))
                 return "接続状態が変わりました。設定を開き直してください。";
             Profile? current = _profiles.Find(item => item.Id == profile.Id);
-            if (current is null ? original is not null : current with { LastConnectedAt = original?.LastConnectedAt, LastWindowDetached = original?.LastWindowDetached } != original)
+            if (current is null ? original is not null : current with { LastConnectedAt = original?.LastConnectedAt, LastWindowDetached = original?.LastWindowDetached, LastMethod = original?.LastMethod ?? default } != original)
                 return "編集中に接続先の設定が変更されました。設定を開き直してください。";
             if (!SaveProfile(value with
             {
                 LastConnectedAt = current?.LastConnectedAt ?? value.LastConnectedAt,
-                LastWindowDetached = current?.LastWindowDetached
+                LastWindowDetached = current?.LastWindowDetached,
+                LastMethod = current is not null && SameRegistration(current, value) ? current.LastMethod : default
             }))
                 return _catalogSaveError ?? "接続先を保存できませんでした。";
             if (failed is not null && !MatchesRegistration(failed, value))
@@ -752,7 +766,7 @@ internal sealed partial class MainForm
     private void DuplicateProfile(Profile profile)
     {
         string name = ProfileClipboard.AvailableDuplicateName(profile.Name, _profiles.Select(item => item.Name), _profiles.Count + 2)!;
-        EditProfile(profile with { Id = Guid.NewGuid(), Name = name, LastConnectedAt = null, LastWindowDetached = null });
+        EditProfile(profile with { Id = Guid.NewGuid(), Name = name, LastConnectedAt = null, LastWindowDetached = null, LastMethod = default });
     }
 
     private bool SaveProfile(Profile profile, bool reportSuccess = true)
@@ -783,6 +797,7 @@ internal sealed partial class MainForm
             dialog.AcceptButton = dialog.CancelButton;
             dialog.ActiveControl = (Control?)dialog.CancelButton;
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            SharedView(profile.Id)?.Close();
             foreach (var tile in _tiles.Where(t => t.ProfileId == profile.Id && t.Managed is null).ToArray())
                 if (!await CloseExternalAsync(tile)) return;
             if (_active.TryGetValue(profile.Id, out var managed))
@@ -804,7 +819,7 @@ internal sealed partial class MainForm
         finally { _opening.Remove(endpoint); }
     }
 
-    private bool IsProfileInUse(Guid id) => _active.ContainsKey(id) || _tiles.Any(tile => tile.ProfileId == id);
+    private bool IsProfileInUse(Guid id) => SharedView(id) is not null || _active.ContainsKey(id) || _tiles.Any(tile => tile.ProfileId == id);
 
     private bool SaveCatalog(List<Profile> profiles, Guid? selected = null, bool reportSuccess = true)
     {
@@ -970,7 +985,7 @@ internal sealed partial class MainForm
         }
     }
 
-    private bool CanRestoreCatalog() => _opening.Count == 0 && _active.Count == 0 && _launchingOfficial.Count == 0 &&
+    private bool CanRestoreCatalog() => !HasLanActivity && _opening.Count == 0 && _active.Count == 0 && _launchingOfficial.Count == 0 &&
         !_tiles.Any(tile => tile.Managed is null && tile.ProfileId.HasValue && tile.IsAlive);
 
     private void ApplyRestoredCatalog(IReadOnlyList<Profile> profiles)

@@ -59,6 +59,8 @@ internal static partial class Program
 
         ApplicationCheck[] checks =
         [
+            new("lan-modes", () => CheckLanModes(directory), "Connection choices and LAN windows"),
+            new("lan-geometry", CheckLanGeometry, "LAN desktop picture and control geometry"),
             new("lan-transport", CheckLanTransport, "LAN share authentication, consent, transfer and cancellation"),
             new("local-target", () => VerifyLocalTarget(directory), "Local names, IP, list, trees and preflight"),
             new("compression-layout", VerifyCompressionSettingsLayout),

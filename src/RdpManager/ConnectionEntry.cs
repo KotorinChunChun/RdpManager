@@ -27,8 +27,14 @@ internal sealed record ConnectionEntry(Profile? Profile, SessionTile? Session)
     internal string Name => Profile?.Name ?? Session!.Caption;
     internal Profile? Target => Profile ?? Session?.Managed?.Target;
     internal string? Host => Target?.Host;
-    internal bool IsConnected => Session?.IsConnected == true;
-    internal string Status => Session is { IsAlive: true } session ? session.Status : "未接続";
+    internal bool? LanConnected { get; init; }
+    internal bool IsConnected => LanConnected == true || Session?.IsConnected == true;
+    internal string Status => LanConnected switch
+    {
+        true => "画面共有中",
+        false => "共有の承認待ち",
+        _ => Session is { IsAlive: true } session ? session.Status : "未接続"
+    };
 
     internal bool SameTarget(ConnectionEntry? other) => other is not null &&
         ((Session is not null && Session == other.Session) ||

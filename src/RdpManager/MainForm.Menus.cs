@@ -349,7 +349,13 @@ internal sealed partial class MainForm
         var menu = NewMenu();
         var managed = selectedSession is { IsAlive: true } ? selectedSession.Managed : FindManaged(profile);
         var external = selectedSession is { IsAlive: true, Managed: null } ? selectedSession : FindExternal(profile);
-        if (managed is SessionWindow window)
+        if (SharedView(profile.Id) is { } shared)
+        {
+            menu.Items.Add("共有画面を表示", null, (_, _) => { if (!shared.IsDisposed) Present(shared); });
+            menu.Items.Add("共有を切断", null, (_, _) => shared.Close());
+            menu.Items.Add("接続履歴", null, (_, _) => ShowHistory(profile));
+        }
+        else if (managed is SessionWindow window)
             AddManagedCommands(menu, window, profile);
         else if (external is not null)
         {
@@ -357,7 +363,7 @@ internal sealed partial class MainForm
         }
         else
         {
-            menu.Items.Add("接続", null, async (_, _) => await OpenManagedAsync(profile));
+            menu.Items.Add("接続", null, async (_, _) => await ChooseConnectionAsync(profile));
             menu.Items.Add(SessionWindow.CredentialEntryCommand, null, async (_, _) => await OpenWithNewCredentialsAsync(profile, owner.FindForm()));
             if (profile.WakeMac.Length > 0 && profile.GatewayHost.Length == 0)
                 menu.Items.Add("起動して接続", null, async (_, _) => await WakeAndConnectAsync(profile));

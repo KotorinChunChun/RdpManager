@@ -124,7 +124,7 @@ internal static class LoopbackRdpTests
             var board = controls.OfType<TileBoard>().Single();
             if (!board.Visible || board.Selection?.Profile?.Id != profile.Id || board.Selection.Session is not null)
                 throw new InvalidOperationException("The registered target is missing from the thumbnail view before connection.");
-            controls.OfType<Button>().Single(button => button.AccessibleName == "接続").PerformClick();
+            Program.SelectRdp(() => controls.OfType<Button>().Single(button => button.AccessibleName == "接続").PerformClick());
             var panes = controls.OfType<SessionPanes>().Single();
             var tabs = panes.LeftTabs;
             var groups = controls.OfType<TreeView>().Single();

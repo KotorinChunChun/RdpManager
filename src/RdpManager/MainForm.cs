@@ -229,6 +229,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _failureBar.Controls.Add(Ui.Button("詳細", (_, _) => ShowFailureDetails()), 1, 0);
         _failureBar.Controls.Add(Ui.Button("通知を閉じる", (_, _) => DismissFailure()), 2, 0);
         _actionRow.Controls.Add(_query);
+        AddShareButton();
         _query.Dock = DockStyle.Top;
         _actionRow.Padding = new Padding(0, 10, 0, 0);
         _filters.Items.AddRange(["絞込なし", "お気に入り", "最近使った", "接続中"]);
@@ -709,6 +710,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
 
     internal string? ManagementStopBlockReason()
     {
+        if (HasLanActivity) return "LAN 画面共有または受付を終了してから停止してください。";
         if (_exitInProgress || _batchInProgress || _opening.Count > 0 || _launchingOfficial.Count > 0 || _active.Count > 0 ||
             _externalPages.Count > 0 || _tiles.Any(tile => tile.Managed is null && tile.IsAlive))
             return "接続中または取り込み中です。接続を切断し、取り込んだ画面を戻してから停止してください。";
@@ -749,6 +751,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             }
         }
         _closing = true;
+        CloseLanWindows();
         foreach (var tile in _tiles.Where(tile => tile.Managed is null && tile.PlacementBeforeActivation is not null && tile.IsAlive))
             RestoreExternalPlacement(tile);
         foreach (SessionWindow window in _active.Values.ToArray())
@@ -771,6 +774,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         string[] targets = _active.Values
             .Where(window => window.HasConnection || window.HasPendingConnection)
             .Select(window => $"・{window.ProfileName}（{window.Status}）")
+            .Concat(LanExitTargets())
             .Concat(external.Select(tile => $"・{tile.Caption}（Windows 標準 RDP）"))
             .Concat(pending.Select(launch => $"・{launch.Profile.Name}（Windows 標準 RDP 起動中）"))
             .ToArray();
@@ -877,6 +881,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     {
         if (disposing)
         {
+            CloseLanWindows();
             Application.RemoveMessageFilter(this);
             _focusRelease.Dispose();
             _refresh.Dispose();

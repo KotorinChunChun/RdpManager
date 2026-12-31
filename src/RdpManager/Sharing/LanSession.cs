@@ -56,13 +56,28 @@ internal sealed class LanSession(SslStream stream) : IDisposable
         async Task SendPictures(CancellationToken active)
         {
             byte[] header = new byte[8];
+            byte[]? lastFrame = null;
+            int lastGrant = 0;
+            long lastSend = 0;
             while (true)
             {
                 active.ThrowIfCancellationRequested();
                 byte[] image = await capture(active);
                 active.ThrowIfCancellationRequested();
                 if (image.Length is < 1 or > MaxJpeg) throw new InvalidDataException("共有映像のサイズが上限を超えました。");
-                BinaryPrimitives.WriteInt32BigEndian(header, _revision);
+                // Suppress identical desktop frames, but send permission changes immediately and
+                // keep the viewer's timeout independent of whether the desktop is changing.
+                long now = Environment.TickCount64;
+                if (lastGrant == _revision && now - lastSend < 2500 &&
+                    lastFrame is not null && lastFrame.AsSpan().SequenceEqual(image))
+                {
+                    await Task.Delay(100, active);
+                    continue;
+                }
+                lastFrame = image;
+                lastGrant = _revision;
+                lastSend = now;
+                BinaryPrimitives.WriteInt32BigEndian(header, lastGrant);
                 BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), image.Length);
                 using var deadline = Timeout(active);
                 await stream.WriteAsync(header, deadline.Token);

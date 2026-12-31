@@ -35,6 +35,14 @@ internal static partial class Program
         try { await decoded.CheckTargetAsync("192.168.1.98", cancel); }
         catch (InvalidOperationException) { blocked = true; }
         Require(blocked && !valid.ToString()!.Contains(valid.Code), "Target mismatch accepted or invitation disclosed.");
+        if (LanInvitation.Addresses().FirstOrDefault() is { } local)
+        {
+            var self = new LanInvitation(new IPEndPoint(local, 60000), other);
+            bool stopped = false;
+            try { await self.CheckTargetAsync(local.ToString(), cancel); }
+            catch (InvalidOperationException) { stopped = true; }
+            Require(stopped, "LAN self target was accepted.");
+        }
         using var listener = new LanListener(IPAddress.Loopback);
         foreach (string value in new[] { "", "RDM1-", valid.Code[1..], listener.Invitation.Code,
             new LanInvitation(new IPEndPoint(IPAddress.Parse("192.168.1.99"), 80), other).Code,
@@ -96,6 +104,10 @@ internal static partial class Program
         answer.SetResult(LanPermission.View);
         await Until(() => shown > 0);
         Require(!viewer.Send(press) && received.Count == 0, "Read-only client took control.");
+        await Task.Delay(420, cancel);
+        Require(captured >= 2 && shown == 1, "Unchanged desktop was sent continuously.");
+        await Until(() => shown >= 2);
+        Console.WriteLine("PASS idle frame suppression and heartbeat");
         host.Grant(true);
         await Until(() => viewer.CanControl);
         Require(!viewer.Send(new LanInput(LanEvent.Down, 9)) && !viewer.Send(new LanInput(LanEvent.KeyDown, 700)),
@@ -109,7 +121,7 @@ internal static partial class Program
         viewer.Send(press);
         host.Grant(true);
         int index = shown;
-        await Until(() => shown > index + 1);
+        await Until(() => shown > index && viewer.CanControl);
         Require(received.Count == 1 && viewer.CanControl, "Old grant replayed after renewal.");
         host.Grant(false);
         await Until(() => !viewer.CanControl);

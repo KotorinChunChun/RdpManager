@@ -175,7 +175,7 @@ internal sealed class ProfileEditor : EditorForm
     private readonly TextBox _group;
     private readonly TextBox _tags;
     private readonly CheckBox _favorite;
-    private readonly CheckBox _remember = new() { Text = "直前の接続方法を記憶する", AutoSize = true };
+    private readonly CheckBox _remember = new() { Text = "直前の接続方法を記憶する", AccessibleDescription = "接続に成功した方式（RDP・LAN 申請・招待）と接続中の設定を記憶します。", AutoSize = true };
     private readonly ResolutionComboBox _resolutionChoice = new() { DropDownStyle = ComboBoxStyle.DropDownList,
         DropDownWidth = 320, AccessibleName = "解像度の候補" };
     private readonly ComboBox _transferMethod = TransferOptions.Choices(true);

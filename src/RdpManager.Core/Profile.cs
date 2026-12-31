@@ -42,6 +42,8 @@ public sealed record SessionOptions(int Width, int Height, AudioChoice Microphon
                 RemoteSpeaker.Id != AudioChoice.RemotePlayback.Id));
 }
 
+public enum ConnectionMethod { Rdp, LanRequest, LanInvite }
+
 public sealed record Profile
 {
     [JsonRequired]
@@ -62,6 +64,8 @@ public sealed record Profile
     public bool Favorite { get; init; }
     public bool RememberLastConnection { get; init; } = true;
     public bool? LastWindowDetached { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ConnectionMethod LastMethod { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool AutomaticResolution { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -100,6 +104,8 @@ public sealed record Profile
         if (Name.Length > 512 || UserName.Length > 512 || Group.Length > 512 || Tags.Length > 2048 ||
             Name.Any(char.IsControl) || UserName.Any(char.IsControl) || Group.Any(char.IsControl) || Tags.Any(char.IsControl))
             throw new InvalidDataException("接続先データの文字数または制御文字を確認してください。");
+        if (!Enum.IsDefined(LastMethod))
+            throw new InvalidDataException("前回の接続方式を確認してください。");
         if (TransferMode is { } transfer && !Enum.IsDefined(transfer))
             throw new InvalidDataException("ファイル転送方式を確認してください。");
         if (Clipboard is { } clipboard && !Enum.IsDefined(clipboard))

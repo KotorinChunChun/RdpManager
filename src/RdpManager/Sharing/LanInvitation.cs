@@ -73,8 +73,16 @@ internal sealed class LanInvitation
     internal async Task CheckTargetAsync(string host, CancellationToken cancel)
     {
         var addresses = await ResolveAsync(host, cancel);
+        RequireOtherComputer(Endpoint.Address);
         if (!addresses.Contains(Endpoint.Address))
             throw new InvalidOperationException("招待されたPCと登録した接続先が一致しません。共有元で選んだLANアドレスを確認してください。");
+    }
+
+    // LAN sharing is direct and ignores the RDP port and RD Gateway.
+    private static void RequireOtherComputer(IPAddress address)
+    {
+        if (Addresses().Contains(address))
+            throw new InvalidOperationException("この PC 自身の画面共有には接続できません。別の PC を選んでください。");
     }
 
     private static async Task<IPAddress[]> ResolveAsync(string host, CancellationToken cancel)
@@ -91,6 +99,7 @@ internal sealed class LanInvitation
         var addresses = await ResolveAsync(host, cancel);
         var address = addresses.FirstOrDefault(IsLan) ??
             throw new InvalidOperationException("接続先にLAN内のIPv4アドレスがありません。PC名またはアドレスを確認してください。");
+        RequireOtherComputer(address);
         return await OpenAsync(new IPEndPoint(address, RequestPort), null, compare, cancel);
     }
 
