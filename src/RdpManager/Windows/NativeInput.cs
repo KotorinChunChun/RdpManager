@@ -14,6 +14,7 @@ internal sealed class FocusReleaseShortcut(Func<SessionWindow?> remoteWithFocus,
     private NativeInput.HookProcedure? _callback;
     private nint _hook;
     private bool _fullScreenKeyDown;
+    internal Func<Keys, bool, bool>? LanWindowsKey { get; set; }
 
     internal void Refresh()
     {
@@ -29,6 +30,10 @@ internal sealed class FocusReleaseShortcut(Func<SessionWindow?> remoteWithFocus,
         {
             var key = (Keys)Marshal.ReadInt32(data);
             bool released = message is 0x0101 or 0x0105;
+            // Win is intercepted by the local shell before the usual KeyDown.
+            // The LAN view is eligible only after its picture has been clicked.
+            if (key is Keys.LWin or Keys.RWin && LanWindowsKey?.Invoke(key, released) == true)
+                return 1;
             SessionWindow? session = remoteWithFocus();
             if (session != _session)
             {

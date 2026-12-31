@@ -22,7 +22,7 @@ internal sealed partial class MainForm
                 Present(existing);
                 return;
             }
-            var host = new LanHostWindow();
+            var host = new LanHostWindow(isTest: _isTest);
             _lanHost = host;
             host.Changed += () =>
             {
@@ -122,6 +122,7 @@ internal sealed partial class MainForm
         var method = invitation is null && rtcInvitation is null ? ConnectionMethod.LanRequest : ConnectionMethod.LanInvite;
         var viewer = new LanViewerWindow(target, invitation, webRtc, rtcInvitation);
         _lanViewers.Add(target.Id, viewer);
+        viewer.PictureEngaged += _focusRelease.Refresh;
         bool started = false;
         void Refresh()
         {
@@ -146,6 +147,8 @@ internal sealed partial class MainForm
         viewer.FormClosed += (_, _) =>
         {
             _lanViewers.Remove(target.Id);
+            viewer.PictureEngaged -= _focusRelease.Refresh;
+            if (_active.Count == 0 && _lanViewers.Count == 0) _focusRelease.Dispose();
             if (started && !_closing && !IsDisposed)
             {
                 started = false;

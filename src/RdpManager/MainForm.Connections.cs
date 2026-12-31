@@ -373,7 +373,7 @@ internal sealed partial class MainForm
                 _clipboardHandoff = null;
                 _clipboardTargetActive = false;
             }
-            if (_active.Count == 0)
+            if (_active.Count == 0 && _lanViewers.Count == 0)
                 _focusRelease.Dispose();
             RemoveTab(window);
             _tiles.RemoveAll(tile => tile.Managed == window);

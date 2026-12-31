@@ -13,6 +13,7 @@ internal static class Program
     private static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        if (Sharing.LanAdminHost.TryRun(args)) return;
         if (RunManager(args) is not { } setup)
             return;
 

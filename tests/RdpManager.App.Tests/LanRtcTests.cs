@@ -51,14 +51,33 @@ internal static partial class Program
             {
                 CheckLanCodes();
                 using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(115));
-                await CheckWebRtcRequestPanel(guard.Token);
+                if (Environment.UserName == "WDAGUtilityAccount")
+                {
+                    string? fixedRuntime = Environment.GetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER");
+                    foreach (string? path in new[] { null, fixedRuntime }.Distinct())
+                    {
+                        try
+                        {
+                            var version = Microsoft.Web.WebView2.Core.CoreWebView2Environment.GetAvailableBrowserVersionString(path);
+                            Console.WriteLine($"Sandbox WebView2 explicit={path is not null}: {version}");
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"Sandbox WebView2 explicit={path is not null}: {ex.GetBaseException().HResult:X8}");
+                        }
+                    }
+                }
+                // Exercise the transport first so runtime errors retain their original HRESULT.
                 await RunLanDataChannel(owner, guard.Token);
+                await CheckWebRtcRequestPanel(guard.Token);
                 await CheckWebRtcRefusal(owner, guard.Token);
                 result = 0;
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"{ex.GetType().Name} {ex.Message} {ex.InnerException?.GetType().Name}");
+                Console.Error.WriteLine($"{ex.GetType().Name} {ex.Message}");
+                for (Exception? inner = ex; inner is not null; inner = inner.InnerException)
+                    Console.Error.WriteLine($"{inner.GetType().Name} 0x{inner.HResult:X8} {inner.TargetSite?.Name}");
                 Console.Error.WriteLine(ex.StackTrace);
             }
             finally { owner.Close(); }
@@ -141,7 +160,7 @@ internal static partial class Program
         Require(!captured && !displayed && !input && !viewer.CanControl, "Refused viewer accessed the desktop.");
     }
 
-    private static async Task RunLanDataChannel(Form owner, CancellationToken cancel)
+    private static async Task RunLanDataChannel(Form owner, CancellationToken cancel, string? guestFolder = null)
     {
         // Exercise the real browser transport on this computer with synthetic payloads.
         // Self-connection through the production address and invitation dialog remains forbidden.
@@ -170,6 +189,11 @@ internal static partial class Program
 
         using var host = new LanSession(a);
         using var viewer = new LanSession(b);
+        if (guestFolder is not null)
+        {
+            await CheckRtcInput(host, viewer, guestFolder, cancel);
+            return;
+        }
         var decision = new TaskCompletionSource<LanPermission>(TaskCreationOptions.RunContinuationsAsynchronously);
         var pressed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int captured = 0, applied = 0;
@@ -189,6 +213,11 @@ internal static partial class Program
         }, live.Token);
         Task watching = viewer.ViewAsync((pixels, control) =>
         {
+            if (viewer.Paused)
+            {
+                Require(!control && pixels.Length == 0, "Protected desktop leaked an image.");
+                return;
+            }
             Require(pixels.AsSpan().SequenceEqual(sent), "Image bytes changed.");
             if (control) grant.TrySetResult();
             else if (grant.Task.IsCompleted) revoke.TrySetResult();
@@ -203,6 +232,21 @@ internal static partial class Program
         await grant.Task.WaitAsync(TimeSpan.FromSeconds(7), cancel);
         Require(viewer.Send(new(LanEvent.KeyDown, 0x1e)), "Input blocked.");
         await pressed.Task.WaitAsync(TimeSpan.FromSeconds(7), cancel);
+        Require(host.EnhancedViewer && viewer.EnhancedHost, "WebRTC extensions not negotiated.");
+        int moved = 0;
+        host.BarMoveRequested += () => moved++;
+        Require(viewer.RequestBarMove(), "WebRTC move request refused.");
+        while (moved != 1) await Task.Delay(10, cancel);
+        host.SetPaused(true);
+        while (!viewer.Paused) await Task.Delay(10, cancel);
+        Require(!viewer.CanControl && !viewer.RequestBarMove() && !viewer.Send(new(LanEvent.KeyDown, 0x1e)),
+            "WebRTC input on protected screen.");
+        await Task.Delay(TimeSpan.FromSeconds(13), cancel);
+        Require(!sharing.IsCompleted && !watching.IsCompleted && viewer.Paused, "Idle timeout while protected.");
+        host.SetPaused(false);
+        while (!viewer.CanControl) await Task.Delay(10, cancel);
+        Require(applied == 1 && !viewer.Paused, "Unexpected WebRTC replay.");
+        Console.WriteLine("PASS bar move and 13s simulated protection with no video/input, same WebRTC channel resumed");
         host.Grant(false);
         await revoke.Task.WaitAsync(TimeSpan.FromSeconds(7), cancel);
         Require(!viewer.Send(new(LanEvent.KeyDown, 0x1e)) && applied == 1, "Revoked input.");

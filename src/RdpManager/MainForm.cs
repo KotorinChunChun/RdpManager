@@ -1,4 +1,5 @@
 using RdpManager.Core;
+using RdpManager.Sharing;
 using RdpManager.Windows;
 
 namespace RdpManager;
@@ -121,7 +122,10 @@ internal sealed partial class MainForm : Form, IMessageFilter
         _store = store;
         _profileClipboard = profileClipboard ?? (() => Clipboard.GetText(TextDataFormat.UnicodeText),
             text => Clipboard.SetText(text, TextDataFormat.UnicodeText));
-        _focusRelease = new FocusReleaseShortcut(FocusedManagedSession, this, ForegroundFullScreenWindow, LeaveFullScreen);
+        _focusRelease = new FocusReleaseShortcut(FocusedManagedSession, this, ForegroundFullScreenWindow, LeaveFullScreen)
+        {
+            LanWindowsKey = (key, up) => Form.ActiveForm is LanViewerWindow viewer && viewer.RouteWindowsKey(key, up)
+        };
         _board = new TileBoard(GetConnectionBorder);
         _isTest = isTest;
         _passwords = new RdpPasswordStore(isTest);

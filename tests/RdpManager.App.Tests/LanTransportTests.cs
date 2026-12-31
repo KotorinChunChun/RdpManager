@@ -95,7 +95,7 @@ internal static partial class Program
         Task publish = host.PublishAsync(answer.Task, Picture, received.Add, stop.Token);
         Task view = viewer.ViewAsync((bytes, _) =>
         {
-            Require(bytes.SequenceEqual(new byte[] { 8, 9, 10 }), "Payload mismatch.");
+            Require(viewer.Paused ? bytes.Length == 0 : bytes.SequenceEqual(new byte[] { 8, 9, 10 }), "Payload mismatch.");
             shown++;
         }, stop.Token);
         await Task.Delay(150, cancel);
@@ -126,10 +126,50 @@ internal static partial class Program
         host.Grant(false);
         await Until(() => !viewer.CanControl);
         Require(!viewer.Send(press), "Revocation not visible.");
+        Require(viewer.EnhancedHost && host.EnhancedViewer && !viewer.RequestBarMove(), "Feature or access mismatch.");
+        int moves = 0;
+        host.BarMoveRequested += () => moves++;
+        host.Grant(true);
+        await Until(() => viewer.CanControl);
+        Require(viewer.RequestBarMove(), "Bar move refused.");
+        await Until(() => moves == 1);
+        Require(received.Count == 1, "Control message became desktop input.");
+        foreach (int code in new[] { 0xe05b, 0xe05c })
+        {
+            int start = received.Count;
+            Require(viewer.Send(new(LanEvent.KeyDown, code)) && viewer.Send(new(LanEvent.KeyUp, code)), "Win send failed.");
+            await Until(() => received.Count == start + 2);
+            Require(received[start] == new LanInput(LanEvent.KeyDown, code) &&
+                received[start + 1] == new LanInput(LanEvent.KeyUp, code), "Win key pair changed.");
+        }
+        int applied = received.Count;
+        int held = released;
+        host.SetPaused(true);
+        viewer.Send(press); // in flight under old permission
+        await Until(() => viewer.Paused);
+        Require(!viewer.Send(press) && !viewer.RequestBarMove() && !host.CanControl && host.ControlAllowed &&
+            released > held, "Protected desktop accepted input.");
+        host.SetPaused(false);
+        await Until(() => viewer.CanControl);
+        Require(received.Count == applied && !viewer.Paused && !publish.IsCompleted, "Stale keys replayed or reconnect.");
+        host.SetPaused(true);
+        await Until(() => viewer.Paused);
+        host.Grant(false);
+        host.SetPaused(false);
+        await Until(() => !viewer.Paused);
+        Require(!viewer.CanControl && !host.ControlAllowed, "Regranted despite revocation.");
+        host.Grant(false, blocked: true);
+        await Until(() => viewer.Blocked);
+        Require(!viewer.CanControl && received.Count == applied, "Restricted input should be view only.");
+        host.Grant(true);
+        await Until(() => viewer.CanControl && !viewer.Blocked);
+        Require(viewer.Send(press), "Manual regrant failed.");
+        await Until(() => received.Count == applied + 1);
+        Console.WriteLine("PASS TLS Win L/R, permitted bar movement only, protected desktop, resume, no replay, revocation and input restriction");
         stop.Cancel();
         try { await Task.WhenAll(publish, view); }
         catch (Exception e) when (e is OperationCanceledException or IOException or ObjectDisposedException) { }
-        Require(!viewer.CanControl && !host.CanControl && received.Count == 1, "Activity after shutdown.");
+        Require(!viewer.CanControl && !host.CanControl && received.Count == applied + 1, "Activity after shutdown.");
         Console.WriteLine("PASS no capture until approval, viewer-only, control, revocation, no stale input and shutdown");
 
         using var deny = new LanListener(IPAddress.Loopback);

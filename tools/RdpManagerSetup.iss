@@ -1,4 +1,4 @@
-#define ProductMutexes "Local\" + ProductName + ".Catalog,Local\" + ProductName + ".Catalog.Test"
+#define ProductMutexes "Local\" + ProductName + ".Catalog,Local\" + ProductName + ".Catalog.Test,Local\" + ProductName + ".LanAdmin,Local\" + ProductName + ".LanAdmin.Test"
 
 [Setup]
 AppId={#ProductAppId}
@@ -46,7 +46,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var InstallDir, RegisteredDir: String; HasRegistration: Boolean;
 begin
   if CheckForMutexes('{#ProductMutexes}') then
-    Result := 'RdpManager が実行中です。アプリを終了してからやり直してください。'
+    Result := 'RdpManager が実行中です。通知領域の管理者共有を含め、アプリを終了してからやり直してください。'
   else
     Result := LegacyMsiMigrationNotice;
   if Result = '' then
@@ -79,4 +79,13 @@ begin
     Log(MessageText);
     SuppressibleMsgBox(MessageText, mbError, MB_OK, IDOK);
   end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var Command: String;
+begin
+  if (CurUninstallStep = usUninstall) and
+     RegQueryStringValue(HKCU64, 'Software\Microsoft\Windows\CurrentVersion\Run', 'RdpManager.LanAdmin', Command) and
+     (CompareText(Command, '"' + ExpandConstant('{app}\{#ProductName}.exe') + '" --lan-admin-startup') = 0) then
+    RegDeleteValue(HKCU64, 'Software\Microsoft\Windows\CurrentVersion\Run', 'RdpManager.LanAdmin');
 end;

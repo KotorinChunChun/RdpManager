@@ -9,6 +9,8 @@ internal sealed class LanConnectionDialog : Form
     private readonly RadioButton _invite = Option("LAN 画面共有　招待コードで接続");
     private readonly ComboBox _transport = LanRtcExchange.ProtocolPicker();
     private readonly Label _requestHint = Hint("");
+    private readonly Label _signIn = Ui.Label("サインイン状態を確認中…　確認中でも接続できます。");
+    private readonly CancellationTokenSource _probe = new();
     private readonly TextBox _code = new()
     {
         PlaceholderText = "共有元の招待コードを貼り付け",
@@ -37,7 +39,7 @@ internal sealed class LanConnectionDialog : Form
         ShowInTaskbar = false;
         MinimizeBox = MaximizeBox = false;
         FormBorderStyle = FormBorderStyle.FixedDialog;
-        ClientSize = new Size(524, 410);
+        ClientSize = new Size(524, 462);
         var name = Ui.Label(profile.Name == profile.Host ? profile.Name : $"{profile.Name}　{profile.Host}");
         name.Font = Ui.Bold;
         name.UseMnemonic = false;
@@ -55,7 +57,24 @@ internal sealed class LanConnectionDialog : Form
             SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize,
             SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize);
         layout.Padding = new Padding(18, 14, 18, 14);
-        layout.Controls.Add(name, 0, 0);
+        var heading = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize);
+        heading.AutoSize = true;
+        heading.Margin = new Padding(0, 0, 0, 3);
+        _signIn.AccessibleName = "接続先のサインイン状態";
+        _signIn.MaximumSize = new Size(478, 0);
+        _signIn.Margin = new Padding(0, 2, 0, 2);
+        _signIn.ForeColor = Ui.Muted;
+        _signIn.UseMnemonic = false;
+        heading.Controls.Add(name, 0, 0);
+        heading.Controls.Add(_signIn, 0, 1);
+        layout.Controls.Add(heading, 0, 0);
+        Shown += async (_, _) =>
+        {
+            var cancel = _probe.Token;
+            var result = await LanSignInProbe.CheckAsync(profile, cancel);
+            if (!cancel.IsCancellationRequested && !IsDisposed && Visible)
+                ShowSignInStatus(result);
+        };
         layout.Controls.Add(_rdp, 0, 1);
         layout.Controls.Add(Hint("登録した RDP 設定で接続します。相手の画面がロックされる場合があります。"), 0, 2);
         layout.Controls.Add(_request, 0, 3);
@@ -100,6 +119,14 @@ internal sealed class LanConnectionDialog : Form
         Margin = new Padding(24, 1, 0, 3), MaximumSize = new Size(460, 0)
     };
 
+    internal void ShowSignInStatus(LanSignIn result)
+    {
+        _signIn.ForeColor = result is LanSignIn.Active or LanSignIn.ExistingConnection ? Ui.Accent : Ui.Muted;
+        _signIn.Text = LanSignInProbe.Describe(result);
+        // An answer may arrive after the operator started entering a code. Don't
+        // switch radio buttons, erase the code, change focus, or connect for them.
+    }
+
     private void UpdateChoice()
     {
         _transport.Visible = _transport.Enabled = !_rdp.Checked;
@@ -138,6 +165,7 @@ internal sealed class LanConnectionDialog : Form
     {
         if (disposing)
         {
+            if (!_probe.IsCancellationRequested) { _probe.Cancel(); _probe.Dispose(); }
             Invitation = null;
             RtcInvitation = null;
             _help.Dispose();

@@ -42,10 +42,15 @@ internal static partial class Program
             if (isViewer)
             {
                 Require(!LanDesktop.IsInteractiveDesktop(), "Run only in an isolated test desktop.");
-                if (role == "viewer") LanViewerTrial(folder);
+                if (File.Exists(Path.Combine(folder, "rtc.check"))) LanRtcViewerTrial(folder, role == "invite-viewer");
+                else if (role == "viewer") LanViewerTrial(folder);
                 else LanInvitationViewer(folder);
             }
             else if (role == "surface") LanTestSurface(folder);
+            else if (role == "hotkeys") CheckSandboxHotkeys();
+            else if (role == "rtc-desktop") CheckSandboxRtcDesktop(folder);
+            else if (File.Exists(Path.Combine(folder, "rtc.check")) && role is "host" or "invite-host")
+                LanRtcHostTrial(folder, role == "invite-host");
             else if (role == "invite-host") LanInvitationHost(folder);
             else if (role == "host") LanHostTrial(folder);
             else throw new ArgumentException("Unknown Sandbox test.");
@@ -83,6 +88,13 @@ internal static partial class Program
     {
         string F(string name) => Path.Combine(folder, name);
         var session = Process.GetCurrentProcess().SessionId;
+        if (File.Exists(F("support.check")))
+        {
+            LanWait("first host frame", () => host.Sharing);
+            var monitor = Screen.PrimaryScreen!.Bounds;
+            var target = new Point(monitor.Width / 3 + 16, monitor.Height * 2 / 3 + 16);
+            Console.WriteLine($"Before marker: host={host.Bounds} target={target} surface visible={DesktopWindows.GetProcessId(NativeInput.WindowFromPoint(target)) == surface.Id} screen={monitor} desktop={LanDesktop.IsInteractiveDesktop()}");
+        }
         LanWait("read-only marker", () => host.Sharing && File.Exists(F("readonly")), 14000);
         Require(!File.Exists(F("clicked")), "Read-only input reached target.");
         var handle = main.Handle;
@@ -90,6 +102,7 @@ internal static partial class Program
         Require(!main.Visible && host.Visible && host.Sharing, "Tray interrupted sharing or hid the controls.");
         ButtonNamed(host, "操作を許可").PerformClick();
         LanWait("remote test edit", () => File.Exists(F("typed")), 16000);
+        if (File.Exists(F("support.check"))) ProbeSandboxTransitions(folder, host, surface);
         ButtonNamed(host, "操作を取り消す").PerformClick();
         LanWait("withdrawal", () => File.Exists(F("revoked")), 11000);
         Require(!File.Exists(F("unexpected")) && Process.GetCurrentProcess().SessionId == session &&
@@ -120,6 +133,8 @@ internal static partial class Program
             using var image = new Bitmap(view.Width, view.Height);
             view.DrawToBitmap(image, view.ClientRectangle);
             samples++;
+            if (samples == 1 || samples == 50)
+                Console.WriteLine($"Probe: view={view.Size} picture={view.Picture}, target sample={image.GetPixel(image.Width / 3 + 16, image.Height * 2 / 3 + 16)}");
             for (int x = image.Width / 3; x < image.Width / 2; x += 4)
             for (int y = image.Height / 2; y < image.Height - 12; y += 4)
             {
@@ -159,6 +174,7 @@ internal static partial class Program
         LanWait("fixture focus", () => File.Exists(F("focus")));
         Letter();
         LanWait("fixture letter", () => File.Exists(F("typed")));
+        if (File.Exists(F("support.check"))) CheckSharingTransitions(folder, viewer, view);
         LanWait("revoke", () => !LanControlGranted(viewer) && viewer.Sharing);
         Click();
         Letter();
@@ -355,7 +371,9 @@ internal static partial class Program
             else File.WriteAllText(F("unexpected"), "rejected");
         };
         form.Show();
-        File.WriteAllText(F("surface"), "ok");
+        form.Activate();
+        form.Refresh();
+        File.WriteAllText(F("surface"), LanAdminHost.IsElevated ? "elevated" : "standard");
         var budget = Stopwatch.StartNew();
         While(() =>
         {
@@ -367,6 +385,12 @@ internal static partial class Program
             if (!updated && clicks == 1 && File.Exists(F("restored")))
             {
                 updated = true;
+                if (File.Exists(F("support.check")))
+                {
+                    form.TopMost = false;
+                    form.TopMost = true;
+                    form.Activate();
+                }
                 text.BackColor = Color.FromArgb(161, 70, 213);
                 text.Refresh();
                 File.WriteAllText(F("updated"), "ok");
@@ -429,6 +453,7 @@ internal static partial class Program
             LanWait("surface update", () => File.Exists(F("updated")));
             var bounds = Screen.PrimaryScreen!.Bounds;
             var sample = new Point(bounds.Width / 3 + 16, bounds.Height * 2 / 3 + 16);
+            Console.WriteLine($"Probe test app visible={DesktopWindows.GetProcessId(NativeInput.WindowFromPoint(sample)) == surface.Id} sample={sample} coveredByBar={host.Bounds.Contains(sample)} bar={host.Bounds} screen={bounds}");
             LanWait("visible test input", () => DesktopWindows.GetProcessId(NativeInput.WindowFromPoint(sample)) == surface.Id);
             LanWait("target holding Shift", () => File.Exists(F("confirmed")), 16000);
             Require(DesktopWindows.GetProcessId(NativeInput.GetForegroundWindow()) == surface.Id,
@@ -453,7 +478,7 @@ internal static partial class Program
             LanWait("second view", () => host.Sharing && File.Exists(F("readonly2")), 14000);
             Require(!File.Exists(F("unexpected")), "Unexpected additional input.");
             Console.WriteLine("PASS key released on disconnect, fresh approval and different comparison, second request view only");
-            Children(host).OfType<Button>().Single(b => b.Visible && b.Text.StartsWith("共有と受付を停止")).PerformClick();
+            ButtonNamed(host, "共有と受付を停止").PerformClick();
             LanWait("stop", () => !host.Listening && !host.Sharing);
             Require(!surface.HasExited && LanDesktop.IsInteractiveDesktop() && Process.GetCurrentProcess().SessionId == session,
                 "Disconnect changed the shared Windows session.");

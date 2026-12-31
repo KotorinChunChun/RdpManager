@@ -27,17 +27,41 @@ internal sealed class LanSession(Stream stream) : IDisposable
     private readonly Channel<byte[]> _outgoing = Channel.CreateBounded<byte[]>(96);
     private int _revision;
     private bool _stopped;
-
-    internal bool CanControl => !_stopped && _revision > 0;
+    private long? _lastBarMove;
+    // Old senders ignore the coordinates of a keepalive. Negotiate picture extensions
+    // only after consent so mixed versions can still exchange ordinary JPEG frames.
+    private const ushort Extension = 0x5244, SupportsV2 = 1, MoveBar = 2;
+    private const int ExtendedPicture = 1 << 30, InputRejected = 1 << 29;
+    internal bool EnhancedViewer { get; private set; }
+    internal bool EnhancedHost { get; private set; }
+    internal bool Paused { get; private set; }
+    internal bool Blocked { get; private set; }
+    internal bool ControlAllowed { get; private set; }
+    internal bool CanControl => !_stopped && !Paused && _revision > 0;
     internal event Action? ReleaseInput;
+    internal event Action? BarMoveRequested;
 
-    internal void Grant(bool control)
+    internal void Grant(bool control, bool blocked = false)
     {
         if (_stopped) return;
+        ControlAllowed = control;
+        Blocked = blocked && !control;
+        RenewGrant();
+    }
+
+    internal void SetPaused(bool paused)
+    {
+        if (_stopped || Paused == paused) return;
+        Paused = paused;
+        RenewGrant();
+    }
+
+    private void RenewGrant()
+    {
         int next;
         do next = System.Security.Cryptography.RandomNumberGenerator.GetInt32(1, int.MaxValue);
         while (next == Math.Abs(_revision));
-        _revision = control ? next : -next;
+        _revision = ControlAllowed && !Paused ? next : -next;
         ReleaseInput?.Invoke();
     }
 
@@ -63,7 +87,11 @@ internal sealed class LanSession(Stream stream) : IDisposable
                 active.ThrowIfCancellationRequested();
                 byte[] image = await capture(active);
                 active.ThrowIfCancellationRequested();
-                if (image.Length is < 1 or > MaxJpeg) throw new InvalidDataException("共有映像のサイズが上限を超えました。");
+                // Never send a stale picture after the input desktop switches, even if
+                // capture was in flight. Keep older peers alive with a neutral image.
+                if (Paused) image = EnhancedViewer ? [] : LanDesktop.PausePicture;
+                if (image.Length > MaxJpeg || image.Length == 0 && !Paused)
+                    throw new InvalidDataException("共有映像のサイズが上限を超えました。");
                 // Suppress identical desktop frames, but send permission changes immediately and
                 // keep the viewer's timeout independent of whether the desktop is changing.
                 long now = Environment.TickCount64;
@@ -77,10 +105,11 @@ internal sealed class LanSession(Stream stream) : IDisposable
                 lastGrant = _revision;
                 lastSend = now;
                 BinaryPrimitives.WriteInt32BigEndian(header, lastGrant);
-                BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), image.Length);
+                int flags = EnhancedViewer ? ExtendedPicture | (Blocked ? InputRejected : 0) : 0;
+                BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), image.Length | flags);
                 using var deadline = Timeout(active);
                 await stream.WriteAsync(header, deadline.Token);
-                await stream.WriteAsync(image, deadline.Token);
+                if (image.Length != 0) await stream.WriteAsync(image, deadline.Token);
                 await Task.Delay(80, active);
             }
         }
@@ -101,10 +130,17 @@ internal sealed class LanSession(Stream stream) : IDisposable
                 var command = new LanInput((LanEvent)buffer[4], BinaryPrimitives.ReadInt32BigEndian(buffer.AsSpan(5)),
                     BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(9)), BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(11)));
                 if (!command.Valid) throw new InvalidDataException("受け付けられない操作です。");
+                if (command is { Kind: LanEvent.Ping, X: Extension, Y: SupportsV2 }) EnhancedViewer = true;
                 if (CanControl && BinaryPrimitives.ReadInt32BigEndian(buffer) == _revision)
                 {
                     if (command.Kind == LanEvent.Release) ReleaseInput?.Invoke();
                     else if (command.Kind != LanEvent.Ping) apply(command);
+                    else if (EnhancedViewer && command is { X: Extension, Y: MoveBar } &&
+                        (_lastBarMove == null || now - _lastBarMove >= 350))
+                    {
+                        _lastBarMove = now;
+                        BarMoveRequested?.Invoke();
+                    }
                 }
             }
         }
@@ -128,9 +164,14 @@ internal sealed class LanSession(Stream stream) : IDisposable
         catch (TimeoutException) { return LanPermission.Denied; }
     }
 
-    internal bool Send(LanInput input)
+    internal bool Send(LanInput input) =>
+        CanControl && input.Valid && input.Kind != LanEvent.Ping && Enqueue(input);
+
+    internal bool RequestBarMove() =>
+        CanControl && EnhancedHost && Enqueue(new(LanEvent.Ping, 0, Extension, MoveBar));
+
+    private bool Enqueue(LanInput input)
     {
-        if (!CanControl || !input.Valid || input.Kind == LanEvent.Ping) return false;
         var buffer = new byte[CommandLength];
         BinaryPrimitives.WriteInt32BigEndian(buffer, _revision);
         buffer[4] = (byte)input.Kind;
@@ -153,6 +194,7 @@ internal sealed class LanSession(Stream stream) : IDisposable
         }
         if ((LanPermission)reply[0] is not (LanPermission.View or LanPermission.Control))
             throw new InvalidOperationException("共有が承認されなかったか、承認の時間が切れました。");
+        Enqueue(new(LanEvent.Ping, 0, Extension, SupportsV2));
         await DuplexAsync(ReceivePictures, SendInput, cancel);
 
         async Task ReceivePictures(CancellationToken active)
@@ -163,12 +205,20 @@ internal sealed class LanSession(Stream stream) : IDisposable
                 using var deadline = Timeout(active);
                 await stream.ReadExactlyAsync(header, deadline.Token);
                 int revision = BinaryPrimitives.ReadInt32BigEndian(header);
-                int length = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4));
-                if (revision is 0 or int.MinValue || length is < 1 or > MaxJpeg)
+                int encoded = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4));
+                bool enhanced = (encoded & ExtendedPicture) != 0;
+                bool blocked = (encoded & InputRejected) != 0;
+                int length = encoded & ~(ExtendedPicture | InputRejected);
+                if (revision is 0 or int.MinValue || length is < 0 or > MaxJpeg ||
+                    (length == 0 || blocked) && (!enhanced || revision > 0))
                     throw new InvalidDataException("共有映像の情報が無効です。");
                 var frame = new byte[length];
-                await stream.ReadExactlyAsync(frame, deadline.Token);
+                if (length > 0) await stream.ReadExactlyAsync(frame, deadline.Token);
                 active.ThrowIfCancellationRequested();
+                if (_revision != revision && CanControl) ReleaseInput?.Invoke();
+                EnhancedHost = enhanced;
+                Paused = length == 0;
+                Blocked = blocked;
                 _revision = revision;
                 display(frame, CanControl);
             }

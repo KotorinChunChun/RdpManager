@@ -5,7 +5,7 @@ using Microsoft.Win32;
 namespace RdpManager.Sharing;
 
 // One attended share. Neither the listener nor its permissions survive closing this window.
-internal sealed class LanHostWindow : Form
+internal sealed partial class LanHostWindow : Form
 {
     private readonly ComboBox _transport = LanRtcExchange.ProtocolPicker();
     private readonly LanRtcExchange _exchange = new();
@@ -28,6 +28,7 @@ internal sealed class LanHostWindow : Form
     private TaskCompletionSource<LanPermission>? _answer;
     private LanSession? _session;
     private Screen? _screen;
+    private LanDesktop? _desktop;
     private bool _requests, _hotkey, _compare;
     private string _stopReason = "";
     private IPAddress? _peer;
@@ -37,7 +38,7 @@ internal sealed class LanHostWindow : Form
     internal bool Sharing { get; private set; }
     internal event Action? Changed;
 
-    internal LanHostWindow()
+    internal LanHostWindow(bool adminHost = false, bool isTest = false)
     {
         Text = WindowTitle.Create("このPCを共有");
         Icon = Ui.AppIcon;
@@ -68,10 +69,15 @@ internal sealed class LanHostWindow : Form
         _help.SetToolTip(issue, "信頼する相手にだけ伝える5分間有効の使い切りコードを発行します。");
         _help.SetToolTip(_monitor, "選んだモニターに表示されるウィンドウや通知も共有されます。");
         _help.SetToolTip(_address, "相手の RdpManager に登録された PC 名または IP アドレスと対応するものを選択します。");
+        _rights.Text = LanAdminHost.PrivilegeText(LanAdminHost.IsElevated);
+        _rights.ForeColor = LanAdminHost.IsElevated ? Color.Firebrick : Ui.Ink;
+        _rights.Font = Ui.Bold;
+        _rights.AccessibleName = "管理者操作と UAC";
         _settings = Stack(
             Ui.Label("共有するモニター"), _monitor, Ui.Label("LAN アドレス"), _address,
             Ui.Label("画面共有の通信方式"), _transport, Ui.Row(receive, issue, refresh),
-            Ui.Label("いずれも、この PC で許可するまで画面は送信されません。"));
+            Ui.Label("いずれも、この PC で許可するまで画面は送信されません。"),
+            AdminActions(adminHost, isTest));
 
         var copy = Ui.Button("招待コードをコピー", (_, _) =>
         {
@@ -85,30 +91,29 @@ internal sealed class LanHostWindow : Form
         _view = Ui.Button("閲覧のみ許可", (_, _) => Decide(LanPermission.View));
         var deny = Ui.Button("拒否", (_, _) => Decide(LanPermission.Denied));
         _checked.CheckedChanged += (_, _) => UpdatePermissionButtons();
-        _approval = Stack(_request, _checked, Ui.Label("操作を許可すると、相手がマウスとキーボードを使えます。"),
+        _approval = Stack(_request, _checked, Ui.Label(LanAdminHost.IsElevated
+            ? "操作を許可すると、相手は管理者アプリも操作できます。"
+            : "操作を許可すると、相手がマウスとキーボードを使えます。"),
             Ui.Row(deny, _view, _allow));
         _control = Ui.Button("操作を許可", (_, _) =>
         {
             if (!Sharing || _session is null) return;
-            _session.Grant(!_session.CanControl);
+            _session.Grant(!_session.ControlAllowed);
             UpdateSharedState();
         });
         _help.SetToolTip(_control, "操作を取り消しても画面の閲覧は続きます。");
         _stop = Ui.Button("共有を停止", (_, _) => Stop("共有と受付を停止しました。"), true);
         _stop.BackColor = _stop.FlatAppearance.BorderColor = Color.FromArgb(172, 43, 53);
-        var outer = Stack(_status, _settings, _invitation, _exchange, _approval, Ui.Row(_stop, _control));
-        outer.Dock = DockStyle.None;
-        outer.Location = new Point(Padding.Left, Padding.Top);
-        outer.MinimumSize = new Size(482, 0);
+        _move = Ui.Button("移動", (_, _) => MoveSharedBar());
+        _help.SetToolTip(_move, "このモニターの別の隅へ共有バーを移動します。");
+        _outer = Stack(_status, _rights, _settings, _invitation, _exchange, _approval, Ui.Row(_stop, _control, _move));
+        _outer.Dock = DockStyle.None;
+        _outer.Location = new Point(Padding.Left, Padding.Top);
+        _outer.MinimumSize = new Size(482, 0);
         MinimumSize = new Size(540, 0);
-        Controls.Add(outer);
-        _control.Visible = _stop.Visible = _invitation.Visible = _approval.Visible = false;
-        _safety.Tick += (_, _) =>
-        {
-            if (Listening && (_screen is null || !LanDesktop.IsInteractiveDesktop() ||
-                !Screen.AllScreens.Any(s => s.DeviceName == _screen.DeviceName && s.Bounds == _screen.Bounds)))
-                Stop("サインイン状態またはモニターが変わったため、受付と共有を停止しました。");
-        };
+        Controls.Add(_outer);
+        _move.Visible = _control.Visible = _stop.Visible = _invitation.Visible = _approval.Visible = false;
+        _safety.Tick += (_, _) => CheckDesktop();
         RefreshDevices();
     }
 
@@ -160,6 +165,21 @@ internal sealed class LanHostWindow : Form
         }
     }
 
+    private static Mutex? ReservePublisher()
+    {
+        try
+        {
+            var publisher = new Mutex(false, @"Local\RdpManager.LanPublisher", out bool first);
+            if (first) return publisher;
+            publisher.Dispose();
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or WaitHandleCannotBeOpenedException)
+        {
+            // An existing elevated instance can deny a standard token access.
+        }
+        return null;
+    }
+
     private async Task StartAsync(bool requests)
     {
         if (Listening) return;
@@ -173,9 +193,17 @@ internal sealed class LanHostWindow : Form
             _status.Text = "現在のデスクトップは共有できません。サインイン状態をご確認ください。";
             return;
         }
+        // Only one attended publisher per Windows session, including the optional elevated host.
+        using var publisher = ReservePublisher();
+        if (publisher is null)
+        {
+            _status.Text = "この PC の別の RdpManager で受付中です。先にその共有を停止してください。";
+            return;
+        }
         using var lifetime = new CancellationTokenSource();
         _lifetime = lifetime;
         _screen = output.Screen;
+        var desktop = _desktop = new LanDesktop(output.Screen);
         _requests = requests;
         _stopReason = "";
         _settings.Visible = false;
@@ -199,7 +227,7 @@ internal sealed class LanHostWindow : Form
                 using var session = new LanSession(channel);
                 lifetime.Token.ThrowIfCancellationRequested();
                 _session = session;
-                var desktop = new LanDesktop(output.Screen);
+                session.BarMoveRequested += MoveSharedBar;
                 session.ReleaseInput += desktop.Release;
                 var answer = new TaskCompletionSource<LanPermission>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _answer = answer;
@@ -207,7 +235,7 @@ internal sealed class LanHostWindow : Form
                     output.Number);
                 try
                 {
-                    await session.PublishAsync(answer.Task, token =>
+                    await session.PublishAsync(answer.Task, async token =>
                     {
                         if (!Sharing)
                         {
@@ -215,11 +243,11 @@ internal sealed class LanHostWindow : Form
                             _approval.Visible = false;
                             _control.Visible = true;
                             _hotkey = RegisterHotKey(Handle, StopHotkey, 0x4003, (uint)Keys.F12);
-                            UpdateSharedState();
+                            ShowSharedBar();
                             Changed?.Invoke();
                         }
-                        return desktop.CaptureAsync(token);
-                    }, desktop.Apply, lifetime.Token);
+                        return await CaptureAsync(session, desktop, token);
+                    }, input => ApplyInput(session, desktop, input), lifetime.Token);
                     result = "共有は許可されませんでした。";
                 }
                 catch (IOException) when (requests && !lifetime.IsCancellationRequested)
@@ -242,6 +270,7 @@ internal sealed class LanHostWindow : Form
             SystemEvents.DisplaySettingsChanged -= DisplayChanged;
             _lifetime = null;
             _screen = null;
+            _desktop = null;
             if (!IsDisposed)
             {
                 _safety.Stop();
@@ -327,17 +356,6 @@ internal sealed class LanHostWindow : Form
         }
     }
 
-    private void UpdateSharedState()
-    {
-        bool control = _session?.CanControl == true;
-        _status.ForeColor = _stop.BackColor;
-        _status.Text = $"共有中　{_monitor.SelectedItem}\n{_peer}　{(control ? "操作を許可しています" : "閲覧のみ")}";
-        _control.Text = control ? "操作を取り消す" : "操作を許可";
-        _stop.Text = _requests ? "共有と受付を停止" : "共有を停止";
-        if (_hotkey) _stop.Text += "（Ctrl+Alt+F12）";
-        RefreshPosition();
-    }
-
     private void EndViewer()
     {
         _session = null;
@@ -347,6 +365,7 @@ internal sealed class LanHostWindow : Form
         UnregisterStop();
         if (IsDisposed) return;
         _control.Visible = _approval.Visible = false;
+        RestoreHostWindow();
         _request.Text = "";
         SetSharingTopMost(false);
         Changed?.Invoke();
@@ -362,17 +381,84 @@ internal sealed class LanHostWindow : Form
         SetWindowPos(Handle, enabled ? topMost : notTopMost, 0, 0, 0, 0, noSize | noMove | noActivate);
     }
 
-    private void SessionChanged(object sender, SessionSwitchEventArgs e) => StopFromEvent();
-    private void DisplayChanged(object? sender, EventArgs e) => StopFromEvent();
+    private void SessionChanged(object sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff or
+            SessionSwitchReason.RemoteDisconnect or SessionSwitchReason.ConsoleDisconnect)
+            CheckFromEvent(sessionEnded: true);
+    }
 
-    private void StopFromEvent()
+    private void DisplayChanged(object? sender, EventArgs e) => CheckFromEvent(sessionEnded: false);
+
+    private void CheckFromEvent(bool sessionEnded)
     {
         try
         {
+            var lifetime = _lifetime;
             if (IsHandleCreated && !IsDisposed)
-                BeginInvoke(() => Stop("サインイン状態またはモニターが変わったため、受付と共有を停止しました。"));
+                BeginInvoke(() =>
+                {
+                    if (lifetime != _lifetime) return;
+                    if (sessionEnded) Stop("サインイン状態が変わったため、受付と共有を停止しました。");
+                    else CheckDesktop();
+                });
         }
         catch (InvalidOperationException) { }
+    }
+
+    private void CheckDesktop()
+    {
+        if (!Listening || _desktop is null) return;
+        switch (_desktop.State)
+        {
+            case LanSurfaceState.Ended:
+                Stop("サインイン状態またはモニターが変わったため、受付と共有を停止しました。");
+                break;
+            case LanSurfaceState.Protected when _session is { } session && Sharing:
+                Pause(session, true);
+                break;
+        }
+    }
+
+    private void Pause(LanSession session, bool paused)
+    {
+        if (session.Paused == paused) return;
+        session.SetPaused(paused);
+        if (Sharing && !IsDisposed) UpdateSharedState();
+    }
+
+    private async Task<byte[]> CaptureAsync(LanSession session, LanDesktop desktop, CancellationToken token)
+    {
+        try
+        {
+            var frame = await desktop.CaptureAsync(token, session.EnhancedViewer);
+            token.ThrowIfCancellationRequested();
+            // Recheck on the UI thread: secure desktop may have won a race with the encoder.
+            var state = desktop.State;
+            if (state == LanSurfaceState.Ended)
+                throw new InvalidOperationException("サインイン状態またはモニターが変わったため、共有を終了しました。");
+            if (state == LanSurfaceState.Protected) throw new LanSurfacePausedException();
+            Pause(session, false);
+            return frame;
+        }
+        catch (LanSurfacePausedException)
+        {
+            Pause(session, true);
+            return [];
+        }
+    }
+
+    private void ApplyInput(LanSession session, LanDesktop desktop, LanInput input)
+    {
+        try { desktop.Apply(input); }
+        catch (LanSurfacePausedException) { Pause(session, true); }
+        catch (LanInputBlockedException)
+        {
+            // UIPI may block input to a higher integrity process. Preserve the
+            // picture and require an explicit new grant instead of auto-elevating.
+            session.Grant(false, blocked: true);
+            UpdateSharedState();
+        }
     }
 
     private void Stop(string reason)

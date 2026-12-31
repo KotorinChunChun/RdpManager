@@ -30,7 +30,8 @@ internal sealed class LanRtcStream : Stream
         owner.Controls.Add(_web);
         _web.SendToBack();
         string folder = LocalDirectorySecurity.EnsureUserDirectory(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RdpManager.WebRtc"));
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            LanAdminHost.IsElevated ? "RdpManager.WebRtc.Admin" : "RdpManager.WebRtc"));
         try
         {
             var env = await CoreWebView2Environment.CreateAsync(userDataFolder: folder)
