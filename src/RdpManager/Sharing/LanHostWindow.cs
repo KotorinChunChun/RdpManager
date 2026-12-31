@@ -277,7 +277,7 @@ internal sealed class LanHostWindow : Form
         _approval.Visible = true;
         UpdatePermissionButtons();
         _stop.Text = "受付を停止";
-        TopMost = true;
+        SetSharingTopMost(true);
         RefreshPosition();
     }
 
@@ -323,8 +323,18 @@ internal sealed class LanHostWindow : Form
         if (IsDisposed) return;
         _control.Visible = _approval.Visible = false;
         _request.Text = "";
-        TopMost = false;
+        SetSharingTopMost(false);
         Changed?.Invoke();
+    }
+
+    // Setting Form.TopMost can activate the window. In particular, when the viewer
+    // disconnects, leave focus on the app that should receive any pending key-ups.
+    private void SetSharingTopMost(bool enabled)
+    {
+        if (!IsHandleCreated) return;
+        const int topMost = -1, notTopMost = -2;
+        const uint noSize = 0x0001, noMove = 0x0002, noActivate = 0x0010;
+        SetWindowPos(Handle, enabled ? topMost : notTopMost, 0, 0, 0, 0, noSize | noMove | noActivate);
     }
 
     private void SessionChanged(object sender, SessionSwitchEventArgs e) => StopFromEvent();
@@ -385,6 +395,9 @@ internal sealed class LanHostWindow : Form
         }
         base.Dispose(disposing);
     }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
 
     [DllImport("user32.dll")]
     private static extern bool RegisterHotKey(nint window, int id, uint modifiers, uint key);

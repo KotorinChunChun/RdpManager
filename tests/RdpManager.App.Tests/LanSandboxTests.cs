@@ -79,38 +79,164 @@ internal static partial class Program
         File.Move(path + ".tmp", path);
     }
 
+    private static void CheckHostControl(MainForm main, LanHostWindow host, string folder, Process surface)
+    {
+        string F(string name) => Path.Combine(folder, name);
+        var session = Process.GetCurrentProcess().SessionId;
+        LanWait("read-only marker", () => host.Sharing && File.Exists(F("readonly")), 14000);
+        Require(!File.Exists(F("clicked")), "Read-only input reached target.");
+        var handle = main.Handle;
+        ButtonNamed(main, "タスクトレイに格納").PerformClick();
+        Require(!main.Visible && host.Visible && host.Sharing, "Tray interrupted sharing or hid the controls.");
+        ButtonNamed(host, "操作を許可").PerformClick();
+        LanWait("remote test edit", () => File.Exists(F("typed")), 16000);
+        ButtonNamed(host, "操作を取り消す").PerformClick();
+        LanWait("withdrawal", () => File.Exists(F("revoked")), 11000);
+        Require(!File.Exists(F("unexpected")) && Process.GetCurrentProcess().SessionId == session &&
+            !surface.HasExited && LanDesktop.IsInteractiveDesktop() && host.Sharing && !main.Visible,
+            "Unexpected input, window or session change.");
+        main.ShowManager();
+        Require(main.Visible && main.Handle == handle && host.Visible && host.Sharing, "Restore interrupted sharing.");
+        File.WriteAllText(F("restored"), "ok");
+        Console.WriteLine("PASS live tray hide/restore, initial read only, click and A permitted, revoked click and A blocked");
+    }
+
+    private static bool LanControlGranted(LanViewerWindow viewer) =>
+        Children(viewer).OfType<Label>().Any(c => c.Text.StartsWith("操作できます"));
+
+    private static Action CheckViewerControl(LanViewerWindow viewer, string folder)
+    {
+        string F(string name) => Path.Combine(folder, name);
+        var view = ControlOf<LanScreenView>(viewer);
+        // First-frame delivery can precede the fixture input window's first paint.
+        // Wait for its marker in the decoded image, never click a guessed location.
+        var point = Point.Empty;
+        var expected = Color.FromArgb(51, 196, 83);
+        int samples = 0;
+        bool MarkerReady()
+        {
+            if (!point.IsEmpty) return true;
+            if (!viewer.Sharing || !view.Visible || view.Width < 40 || view.Height < 40) return false;
+            using var image = new Bitmap(view.Width, view.Height);
+            view.DrawToBitmap(image, view.ClientRectangle);
+            samples++;
+            for (int x = image.Width / 3; x < image.Width / 2; x += 4)
+            for (int y = image.Height / 2; y < image.Height - 12; y += 4)
+            {
+                var c = image.GetPixel(x, y);
+                if (Math.Abs(c.R - expected.R) + Math.Abs(c.G - expected.G) + Math.Abs(c.B - expected.B) >= 24) continue;
+                point = new Point(x + 12, y + 12);
+                return true;
+            }
+            return false;
+        }
+        LanWait("synthetic input marker", MarkerReady);
+        Console.WriteLine($"PASS viewer {view.Width}x{view.Height}, marker at {point}, samples={samples}");
+        void Click()
+        {
+            viewer.Activate();
+            view.Focus();
+            Require(view.Focused, "Viewer is not focused.");
+            int coords = point.X | (point.Y << 16);
+            SendMessage(view.Handle, 0x201, 1, coords);
+            SendMessage(view.Handle, 0x202, 0, coords);
+        }
+        void Letter()
+        {
+            SendMessage(view.Handle, 0x100, (int)Keys.A, 0x001e0001);
+            SendMessage(view.Handle, 0x101, (int)Keys.A, unchecked((int)0xc01e0001));
+        }
+        Click();
+        While(() => !File.Exists(F("clicked")), 350);
+        Require(!File.Exists(F("clicked")), "Read-only viewer was able to click.");
+        File.WriteAllText(F("readonly"), "ok");
+        LanWait("control", () => LanControlGranted(viewer));
+        Letter();
+        While(() => !File.Exists(F("typed")), 150);
+        Require(!File.Exists(F("typed")), "Input before focusing the picture.");
+        Click();
+        LanWait("fixture click", () => File.Exists(F("clicked")));
+        LanWait("fixture focus", () => File.Exists(F("focus")));
+        Letter();
+        LanWait("fixture letter", () => File.Exists(F("typed")));
+        LanWait("revoke", () => !LanControlGranted(viewer) && viewer.Sharing);
+        Click();
+        Letter();
+        While(() => !File.Exists(F("unexpected")), 450);
+        Require(!File.Exists(F("unexpected")), "Input delivered after revoke.");
+        File.WriteAllText(F("revoked"), "ok");
+        LanWait("tray restore", () => File.Exists(F("restored")));
+        return () =>
+        {
+            // Recheck against a *new* frame after restoring the manager.
+            expected = Color.FromArgb(161, 70, 213);
+            point = Point.Empty;
+            LanWait("updated marker after restore", MarkerReady, 10000);
+            Console.WriteLine($"PASS updated marker at {point}");
+            Click();
+        };
+    }
+
+    private static Process StartLanSurface(string folder) =>
+        Process.Start(new ProcessStartInfo(Environment.ProcessPath!)
+        {
+            ArgumentList = { typeof(Program).Assembly.Location, "--lan-sandbox", "surface", folder },
+            UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
+        })!;
+
     private static void LanInvitationHost(string folder)
     {
         string F(string name) => Path.Combine(folder, name);
-        using var host = new LanHostWindow();
-        host.Show();
-        var ip = ControlOf<ComboBox>(host, c => c.AccessibleName == "共有元の LAN アドレス").SelectedItem!;
-        WriteFixture(F("private.address"), Encoding.UTF8.GetBytes(ip.ToString()!));
-        LanWait("viewer key", () => File.Exists(F("viewer.pub")), 25000);
-        using var key = RSA.Create();
-        key.ImportSubjectPublicKeyInfo(File.ReadAllBytes(F("viewer.pub")), out _);
-        foreach (bool allow in new[] { false, true })
+        var session = Process.GetCurrentProcess().SessionId;
+        using var main = new MainForm(new ProfileStore(Path.Combine(folder, "owner", "profiles.json")), isTest: true);
+        main.Show();
+        ButtonNamed(main, "このPCを共有").PerformClick();
+        using var host = Application.OpenForms.OfType<LanHostWindow>().Single();
+        host.Location = new Point(12, 12);
+        using var surface = StartLanSurface(folder);
+        try
         {
-            ButtonNamed(host, "招待コードを発行").PerformClick();
-            var box = ControlOf<TextBox>(host, b => b.AccessibleName == "招待コード");
-            Require(box.Visible && box.Text.StartsWith("RDM1-") && host.Listening, "No invitation.");
-            WriteFixture(F(allow ? "invite2" : "invite1"), key.Encrypt(Encoding.ASCII.GetBytes(box.Text), RSAEncryptionPadding.OaepSHA256));
-            var read = ButtonNamed(host, "閲覧のみ許可");
-            LanWait("incoming invitation", () => read.Visible, 18000);
-            Require(!host.Sharing && box.TextLength == 0, "Premature sharing or lingering invitation.");
-            if (!allow)
+            LanWait("test surface", () => File.Exists(F("surface")), 10000);
+            var ip = ControlOf<ComboBox>(host, c => c.AccessibleName == "共有元の LAN アドレス").SelectedItem!;
+            WriteFixture(F("private.address"), Encoding.UTF8.GetBytes(ip.ToString()!));
+            LanWait("viewer key", () => File.Exists(F("viewer.pub")), 25000);
+            using var key = RSA.Create();
+            key.ImportSubjectPublicKeyInfo(File.ReadAllBytes(F("viewer.pub")), out _);
+            // Leave a TCP connection in the backlog. No TLS or sharing request can complete yet.
+            using (var pending = new LanListener((IPAddress)ip))
             {
-                ButtonNamed(host, "拒否").PerformClick();
-                LanWait("decline", () => !host.Listening);
-                continue;
+                WriteFixture(F("pending"), key.Encrypt(Encoding.ASCII.GetBytes(pending.Invitation.Code), RSAEncryptionPadding.OaepSHA256));
+                LanWait("invitation connection timeout", () => File.Exists(F("timed-out")), 22000);
             }
-            read.PerformClick();
-            LanWait("host sharing", () => host.Sharing);
-            LanWait("viewer disconnect", () => !host.Listening && !host.Sharing, 22000);
+            foreach (bool allow in new[] { false, true })
+            {
+                ButtonNamed(host, "招待コードを発行").PerformClick();
+                var box = ControlOf<TextBox>(host, b => b.AccessibleName == "招待コード");
+                Require(box.Visible && box.Text.StartsWith("RDM1-") && host.Listening, "No invitation.");
+                WriteFixture(F(allow ? "invite2" : "invite1"), key.Encrypt(Encoding.ASCII.GetBytes(box.Text), RSAEncryptionPadding.OaepSHA256));
+                var read = ButtonNamed(host, "閲覧のみ許可");
+                LanWait("incoming invitation", () => read.Visible, 18000);
+                Require(!host.Sharing && box.TextLength == 0, "Premature sharing or lingering invitation.");
+                if (!allow)
+                {
+                    ButtonNamed(host, "拒否").PerformClick();
+                    LanWait("decline", () => !host.Listening);
+                    continue;
+                }
+                read.PerformClick();
+                CheckHostControl(main, host, folder, surface);
+                LanWait("viewer disconnect", () => !host.Listening && !host.Sharing, 22000);
+            }
+            Require(!surface.HasExited && LanDesktop.IsInteractiveDesktop() && Process.GetCurrentProcess().SessionId == session,
+                "Invitation disconnect changed the Windows session.");
+            Console.WriteLine("PASS invite grant, revocation and disconnect kept the same signed-in session");
         }
-        Require(LanDesktop.IsInteractiveDesktop(), "Changed desktop.");
-        Console.WriteLine("PASS invitation refused then approved, active desktop retained and one-time listener stopped");
-        host.Close();
+        finally
+        {
+            File.WriteAllText(F("done"), "ok");
+            surface.WaitForExit(2500);
+            host.Close();
+        }
     }
 
     private static void LanInvitationViewer(string folder)
@@ -122,6 +248,23 @@ internal static partial class Program
         Application.DoEvents();
         using var key = RSA.Create(2048);
         WriteFixture(F("viewer.pub"), key.ExportSubjectPublicKeyInfo());
+        LanWait("stalled invitation", () => File.Exists(F("pending")), 10000);
+        var pending = LanInvitation.Parse(Encoding.ASCII.GetString(
+            key.Decrypt(File.ReadAllBytes(F("pending")), RSAEncryptionPadding.OaepSHA256)));
+        using (var stalled = new LanViewerWindow(store.Load().Single(), pending))
+        {
+            bool approval = false;
+            foreach (var label in Children(stalled).OfType<Label>())
+                label.TextChanged += (_, _) => approval |= label.Text.Contains("承認");
+            stalled.Show();
+            LanWait("invitation timeout", () => stalled.Finished, 17000);
+            Require(!approval && !stalled.Sharing, "Approval shown before the invitation handshake.");
+            Require(Children(stalled).OfType<Label>().Any(l => l.Visible && l.Text.Contains("ファイアウォール")),
+                "Missing connection timeout guidance.");
+            stalled.Close();
+            Console.WriteLine("PASS stalled TLS connection did not show approval and explained the connection timeout");
+        }
+        File.WriteAllText(F("timed-out"), "ok");
         foreach (bool allow in new[] { false, true })
         {
             string invite = F(allow ? "invite2" : "invite1");
@@ -153,6 +296,7 @@ internal static partial class Program
             Require(!File.ReadAllText(store.FilePath).Contains("RDM1-"), "Invitation persisted.");
             Require(ControlOf<DataGridView>(main)["status", 0].Value?.ToString() == "画面共有中",
                 "Live share status missing.");
+            CheckViewerControl(viewer, folder);
             UseModal<NoticeDialog>(main.Close, notice => ((Button)notice.CancelButton!).PerformClick());
             Require(viewer.Sharing && !main.IsDisposed, "Cancel exit cut session.");
             ButtonNamed(main, "切断").PerformClick();
@@ -179,17 +323,29 @@ internal static partial class Program
             ForeColor = Color.Black, BorderStyle = BorderStyle.None };
         form.Controls.Add(text);
         string F(string name) => Path.Combine(folder, name);
+        int clicks = 0;
+        int focusReported = 0;
+        bool updated = false;
         text.MouseDown += (_, e) =>
         {
-            if (e.Button == MouseButtons.Left && e.X > 0 && e.Y > 0) File.WriteAllText(F("clicked"), "ok");
+            if (e.Button != MouseButtons.Left || e.X <= 0 || e.Y <= 0) return;
+            if (++clicks > 1 && !File.Exists(F("restored"))) File.WriteAllText(F("unexpected"), "click");
+            File.WriteAllText(F(clicks == 1 ? "clicked" : "clickedAgain"), "ok");
         };
+        bool held = false;
+        bool confirmed = false;
+        form.Deactivate += (_, _) => { if (held) File.WriteAllText(F("inactive"), "ok"); };
         text.KeyDown += (_, e) =>
         {
-            if (e.KeyCode == Keys.ShiftKey) File.WriteAllText(F("held"), "ok");
+            if (e.KeyCode != Keys.ShiftKey) return;
+            held = true;
+            File.WriteAllText(F("held"), "ok");
         };
         text.KeyUp += (_, e) =>
         {
-            if (e.KeyCode == Keys.ShiftKey && File.Exists(F("held"))) File.WriteAllText(F("released"), "ok");
+            if (e.KeyCode != Keys.ShiftKey || !held) return;
+            held = false;
+            File.WriteAllText(F("released"), "ok");
         };
         text.TextChanged += (_, _) =>
         {
@@ -201,8 +357,23 @@ internal static partial class Program
         var budget = Stopwatch.StartNew();
         While(() =>
         {
-            if (File.Exists(F("clicked")) && text.Focused && NativeInput.GetForegroundWindow() == form.Handle &&
-                !File.Exists(F("focus"))) File.WriteAllText(F("focus"), "ok");
+            if (held && !confirmed && text.Focused && Control.ModifierKeys.HasFlag(Keys.Shift))
+            {
+                confirmed = true;
+                File.WriteAllText(F("confirmed"), "ok");
+            }
+            if (!updated && clicks == 1 && File.Exists(F("restored")))
+            {
+                updated = true;
+                text.BackColor = Color.FromArgb(161, 70, 213);
+                text.Refresh();
+                File.WriteAllText(F("updated"), "ok");
+            }
+            if (clicks > focusReported && text.Focused && NativeInput.GetForegroundWindow() == form.Handle)
+            {
+                focusReported = clicks;
+                File.WriteAllText(F(clicks == 1 ? "focus" : "refocused"), "ok");
+            }
             return !File.Exists(F("done")) && budget.Elapsed.TotalSeconds < 110;
         }, 112000);
         form.Close();
@@ -217,18 +388,17 @@ internal static partial class Program
 
     private static void LanHostTrial(string folder)
     {
+        var session = Process.GetCurrentProcess().SessionId;
         string F(string name) => Path.Combine(folder, name);
-        var id = Process.GetCurrentProcess().SessionId;
-        using var host = new LanHostWindow { StartPosition = FormStartPosition.Manual, Location = new Point(12, 12) };
-        host.Show();
+        using var main = new MainForm(new ProfileStore(Path.Combine(folder, "owner", "profiles.json")), isTest: true);
+        main.Show();
+        ButtonNamed(main, "このPCを共有").PerformClick();
+        using var host = Application.OpenForms.OfType<LanHostWindow>().Single();
+        host.Location = new Point(12, 12);
         var addresses = ControlOf<ComboBox>(host, c => c.AccessibleName == "共有元の LAN アドレス");
         Require(addresses.SelectedItem is IPAddress, "Missing private IPv4.");
         string ip = addresses.SelectedItem!.ToString()!;
-        using var surface = Process.Start(new ProcessStartInfo(Environment.ProcessPath!)
-        {
-            ArgumentList = { typeof(Program).Assembly.Location, "--lan-sandbox", "surface", folder },
-            UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
-        })!;
+        using var surface = StartLanSurface(folder);
         try
         {
             LanWait("test surface", () => File.Exists(F("surface")), 10000);
@@ -247,18 +417,28 @@ internal static partial class Program
             ControlOf<CheckBox>(host).Checked = true;
             Require(allow.Enabled && read.Enabled, "No decision after comparison.");
             read.PerformClick();
-            LanWait("read-only marker", () => host.Sharing && File.Exists(F("readonly")), 14000);
-            Require(!File.Exists(F("clicked")), "Read-only input reached target.");
-            Console.WriteLine("PASS direct verification, read-only real picture and no control");
+            CheckHostControl(main, host, folder, surface);
+            // In a small Sandbox, the restored manager can cover the input window.
+            // Never try to send input to the manager itself.
+            ButtonNamed(main, "タスクトレイに格納").PerformClick();
+            Require(!main.Visible && host.Visible && host.Sharing, "Second tray hide interrupted the share.");
             ButtonNamed(host, "操作を許可").PerformClick();
-            LanWait("remote test edit", () => File.Exists(F("typed")), 16000);
-            ButtonNamed(host, "操作を取り消す").PerformClick();
-            LanWait("withdrawal", () => File.Exists(F("revoked")), 11000);
-            Require(!File.Exists(F("unexpected")) && Process.GetCurrentProcess().SessionId == id &&
-                !surface.HasExited && LanDesktop.IsInteractiveDesktop(), "Unexpected input or session change.");
-            ButtonNamed(host, "操作を許可").PerformClick();
-            LanWait("client left with key held", () => File.Exists(F("released")) && !host.Sharing, 13000);
+            LanWait("surface update", () => File.Exists(F("updated")));
+            var bounds = Screen.PrimaryScreen!.Bounds;
+            var sample = new Point(bounds.Width / 3 + 16, bounds.Height * 2 / 3 + 16);
+            LanWait("visible test input", () => DesktopWindows.GetProcessId(NativeInput.WindowFromPoint(sample)) == surface.Id);
+            LanWait("target holding Shift", () => File.Exists(F("confirmed")), 16000);
+            Require(DesktopWindows.GetProcessId(NativeInput.GetForegroundWindow()) == surface.Id,
+                "Test input lost focus before disconnect.");
+            File.WriteAllText(F("disconnect-now"), "ok");
+            LanWait("client disconnected", () => !host.Sharing, 12000);
+            LanWait("released Shift", () => File.Exists(F("released")), 5000);
+            Require(DesktopWindows.GetProcessId(NativeInput.GetForegroundWindow()) == surface.Id &&
+                (Control.ModifierKeys & Keys.Shift) == 0 && !File.Exists(F("inactive")),
+                "Sharing window took focus or left a key held on disconnect.");
+            Console.WriteLine("PASS viewer disconnect kept focus in the shared application and delivered Shift key-up");
             Require(host.Listening, "Explicit reception stopped after viewer left.");
+            main.ShowManager();
             File.WriteAllText(F("again"), "ok");
             LanWait("second request", () => read.Visible && File.Exists(F("verify2")), 17000);
             Require(!read.Enabled && !allow.Enabled && !ControlOf<CheckBox>(host).Checked && !host.Sharing,
@@ -272,6 +452,8 @@ internal static partial class Program
             Console.WriteLine("PASS key released on disconnect, fresh approval and different comparison, second request view only");
             Children(host).OfType<Button>().Single(b => b.Visible && b.Text.StartsWith("共有と受付を停止")).PerformClick();
             LanWait("stop", () => !host.Listening && !host.Sharing);
+            Require(!surface.HasExited && LanDesktop.IsInteractiveDesktop() && Process.GetCurrentProcess().SessionId == session,
+                "Disconnect changed the shared Windows session.");
             Console.WriteLine("PASS mouse focused target, A key received, revoke, same Windows session remained active and sharing stopped");
         }
         finally
@@ -307,70 +489,19 @@ internal static partial class Program
             File.Move(F("verify.temp"), F("verify"));
             LanWait("first picture", () => viewer.Sharing || viewer.Finished, 12000);
             Require(viewer.Sharing, "Session terminated before first picture.");
-            var view = ControlOf<LanScreenView>(viewer);
-            static Bitmap Render(LanScreenView view)
-            {
-                Bitmap result = new(view.Width, view.Height);
-                view.DrawToBitmap(result, view.ClientRectangle);
-                return result;
-            }
-            using var image = Render(view);
-            Point point = Point.Empty;
-            for (int x = image.Width / 3; x < image.Width / 2; x += 4)
-            {
-                for (int y = image.Height / 2; y < image.Height; y += 4)
-                {
-                    var c = image.GetPixel(x, y);
-                    if (Math.Abs(c.R - 51) + Math.Abs(c.G - 196) + Math.Abs(c.B - 83) < 24)
-                    {
-                        point = new Point(x + 12, y + 12);
-                        break;
-                    }
-                }
-                if (!point.IsEmpty) break;
-            }
-            Require(!point.IsEmpty, "Synthetic target did not render.");
             Require(store.Load().Single().LastMethod == ConnectionMethod.LanRequest, "Request method was not saved.");
-            Console.WriteLine($"PASS actual viewer {image.Width}x{image.Height}, marker at {point}, successful request saved");
-            void Click()
-            {
-                viewer.Activate();
-                view.Focus();
-                Require(view.Focused, "Viewer is not focused.");
-                int coords = point.X | (point.Y << 16);
-                SendMessage(view.Handle, 0x201, 1, coords);
-                SendMessage(view.Handle, 0x202, 0, coords);
-            }
-            void Letter()
-            {
-                SendMessage(view.Handle, 0x100, (int)Keys.A, 0x001e0001);
-                SendMessage(view.Handle, 0x101, (int)Keys.A, unchecked((int)0xc01e0001));
-            }
-            Click();
-            While(() => !File.Exists(F("clicked")), 350);
-            Require(!File.Exists(F("clicked")), "Read-only viewer was able to click.");
-            File.WriteAllText(F("readonly"), "ok");
-            bool CanControl() => Children(viewer).OfType<Label>().Any(c => c.Text.StartsWith("操作できます"));
-            LanWait("control", CanControl);
-            Letter();
-            While(() => !File.Exists(F("typed")), 150);
-            Require(!File.Exists(F("typed")), "Input before focusing the picture.");
-            Click();
-            LanWait("fixture click", () => File.Exists(F("clicked")));
-            LanWait("fixture focus", () => File.Exists(F("focus")));
-            Letter();
-            LanWait("fixture letter", () => File.Exists(F("typed")));
-            LanWait("revoke", () => !CanControl() && viewer.Sharing);
-            Letter();
-            While(() => !File.Exists(F("unexpected")), 450);
-            Require(!File.Exists(F("unexpected")), "Input delivered after revoke.");
-            File.WriteAllText(F("revoked"), "ok");
-            LanWait("grant after revoke", CanControl, 8000);
-            Click();
+            var view = ControlOf<LanScreenView>(viewer);
+            var click = CheckViewerControl(viewer, folder);
+            LanWait("grant after revoke", () => LanControlGranted(viewer), 8000);
+            int sent = 0;
+            view.Send += input => { if (input.Kind == LanEvent.Down) sent++; };
+            click();
+            Require(sent == 1, "Second click was not sent.");
+            LanWait("focus after tray restore", () => File.Exists(F("refocused")));
             SendMessage(view.Handle, 0x100, (int)Keys.ShiftKey, 0x002a0001);
-            LanWait("held Shift", () => File.Exists(F("held")));
+            LanWait("held Shift", () => File.Exists(F("held")) && File.Exists(F("disconnect-now")), 10000);
             viewer.Close();
-            LanWait("resumed reception", () => File.Exists(F("again")));
+            LanWait("resumed reception", () => File.Exists(F("again")), 15000);
             UseModal<LanConnectionDialog>(() => ButtonNamed(main, "接続").PerformClick(), dialog =>
             {
                 Require(dialog.Method == ConnectionMethod.LanRequest, "Request preference missing.");

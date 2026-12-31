@@ -98,8 +98,10 @@ internal sealed class LanViewerWindow : Form
             _ticket = null;
             _prompt.Text = "共有元に接続しています…";
             using var channel = await OpenAsync(ticket, cancel);
-            ticket = null;
             cancel.ThrowIfCancellationRequested();
+            if (ticket is not null)
+                _prompt.Text = "招待コードを確認しました。共有元の承認をお待ちください。";
+            ticket = null;
             _state.Text = "共有元の承認待ち（60秒）";
             using var session = new LanSession(channel);
             _session = session;
@@ -114,6 +116,10 @@ internal sealed class LanViewerWindow : Form
                 _view.BringToFront();
                 Changed?.Invoke();
             }, cancel);
+        }
+        catch (OperationCanceledException) when (!cancel.IsCancellationRequested && !IsDisposed && _session is null)
+        {
+            _prompt.Text = "共有元に時間内に接続できませんでした。受付状態、LAN アドレスとファイアウォールの受信設定を確認してください。";
         }
         catch (Exception ex) when (!IsDisposed && !cancel.IsCancellationRequested)
         {
@@ -145,7 +151,6 @@ internal sealed class LanViewerWindow : Form
                     _prompt.Text = $"確認番号　{code}\n\nこの番号を共有元の人に伝えてください。";
             }, cancel);
         await ticket.CheckTargetAsync(_profile.Host, cancel);
-        _prompt.Text = "招待コードを確認しました。共有元の承認をお待ちください。";
         return await ticket.ConnectAsync(cancel);
     }
 
