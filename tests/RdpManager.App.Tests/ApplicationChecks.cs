@@ -59,6 +59,7 @@ internal static partial class Program
 
         ApplicationCheck[] checks =
         [
+            new("lan-transport", CheckLanTransport, "LAN share authentication, consent, transfer and cancellation"),
             new("local-target", () => VerifyLocalTarget(directory), "Local names, IP, list, trees and preflight"),
             new("compression-layout", VerifyCompressionSettingsLayout),
             new("catalog-layout", () => VerifyLayout(Catalog()), "Main catalog docking"),
