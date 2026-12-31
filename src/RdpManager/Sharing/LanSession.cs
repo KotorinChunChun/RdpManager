@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Net.Security;
 using System.Threading.Channels;
 
 namespace RdpManager.Sharing;
@@ -21,7 +20,7 @@ internal readonly record struct LanInput(LanEvent Kind, int Value = 0, ushort X 
 
 // The authenticated stream is duplex. Only the sharing PC may send pictures or change access.
 // Input is bound to the grant observed in the viewer; revoking and regranting invalidates queued input.
-internal sealed class LanSession(SslStream stream) : IDisposable
+internal sealed class LanSession(Stream stream) : IDisposable
 {
     internal const int MaxJpeg = 8 * 1024 * 1024;
     private const int CommandLength = 13;

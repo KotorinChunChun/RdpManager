@@ -79,13 +79,13 @@ internal sealed class LanInvitation
     }
 
     // LAN sharing is direct and ignores the RDP port and RD Gateway.
-    private static void RequireOtherComputer(IPAddress address)
+    internal static void RequireOtherComputer(IPAddress address)
     {
         if (Addresses().Contains(address))
             throw new InvalidOperationException("この PC 自身の画面共有には接続できません。別の PC を選んでください。");
     }
 
-    private static async Task<IPAddress[]> ResolveAsync(string host, CancellationToken cancel)
+    internal static async Task<IPAddress[]> ResolveAsync(string host, CancellationToken cancel)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         deadline.CancelAfter(TimeSpan.FromSeconds(8));

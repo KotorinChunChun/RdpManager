@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ja"><head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>RdpManager LAN</title>
+</head><body><script>
+'use strict';
+// No media permissions, signaling service, public STUN server or TURN relay.
+const host = window.chrome.webview;
+const send = (type, data) => host.postMessage({ type, data });
+let pc, dc, closed = false, writing = false;
+function stop(failure) {
+  if (closed) return;
+  closed = true;
+  if (failure) send('end', failure);
+  dc?.close();
+  pc?.close();
+}
+function gather() {
+  return new Promise((resolve, reject) => {
+    function check() {
+      if (pc.iceGatheringState !== 'complete') return;
+      clearTimeout(timeout);
+      pc.removeEventListener('icegatheringstatechange', check);
+      resolve();
+    }
+    const timeout = setTimeout(() => reject(new Error('gather')), 9500);
+    pc.addEventListener('icegatheringstatechange', check);
+    check();
+  });
+}
+function start() {
+  pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
+  pc.onconnectionstatechange = () => {
+    if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) stop('connection');
+  };
+  pc.ondatachannel = e => e.channel.close();
+  dc = pc.createDataChannel('RdpManager-screen-v1', { ordered: true, negotiated: true, id: 0 });
+  dc.binaryType = 'arraybuffer';
+  dc.onclose = () => stop('closed');
+  dc.onerror = () => stop('channel');
+  dc.onopen = () => send('open');
+  dc.onmessage = ({ data }) => {
+    if (closed) return;
+    if (!(data instanceof ArrayBuffer) || data.byteLength < 1 || data.byteLength > 16384) {
+      stop('size');
+      return;
+    }
+    send('packet', btoa(String.fromCharCode(...new Uint8Array(data))));
+  };
+  dc.bufferedAmountLowThreshold = 65536;
+  dc.onbufferedamountlow = acknowledge;
+}
+function acknowledge() {
+  if (writing && !closed && dc.bufferedAmount <= 262144) {
+    writing = false;
+    send('written');
+  }
+}
+function write(data) {
+  if (writing || dc?.readyState !== 'open') return stop('write');
+  writing = true;
+  const raw = atob(data);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; ++i) bytes[i] = raw.charCodeAt(i);
+  // RFC 8831, section 6.6. Bound each ordered message to 16 KiB.
+  for (let i = 0; i < bytes.length; i += 16384) dc.send(bytes.subarray(i, i + 16384));
+  acknowledge();
+}
+host.addEventListener('message', async ({data: { type, data }}) => {
+  if (closed) return;
+  try {
+    if (type === 'write') return write(data);
+    if (type === 'close') return stop();
+    if (type === 'reply') {
+      await pc.setRemoteDescription({ type:'answer', sdp:data });
+      return;
+    }
+    if (pc || type !== 'offer' && type !== 'answer') return stop('state');
+    start();
+    if (type === 'answer') await pc.setRemoteDescription({ type:'offer', sdp:data });
+    await pc.setLocalDescription(type === 'offer' ? await pc.createOffer() : await pc.createAnswer());
+    await gather();
+    if (!closed) send('description', pc.localDescription.sdp);
+  } catch {
+    stop('description');
+  }
+});
+send('ready');
+</script></body></html>

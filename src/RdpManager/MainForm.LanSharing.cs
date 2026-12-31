@@ -86,11 +86,15 @@ internal sealed partial class MainForm
         }
         ConnectionMethod method;
         LanInvitation? invitation;
+        LanRtcCode? rtcInvitation;
+        bool webRtc;
         using (var choose = new LanConnectionDialog(profile))
         {
             if (choose.ShowDialog(this) != DialogResult.OK || _closing || _exitInProgress) return;
             method = choose.Method;
             invitation = choose.Invitation;
+            webRtc = choose.WebRtc;
+            rtcInvitation = choose.RtcInvitation;
         }
         if (_profiles.Find(p => p.Id == profile.Id) is not { } current || !SameRegistration(current, profile))
         {
@@ -108,15 +112,15 @@ internal sealed partial class MainForm
             ShowFailure("この接続先の RDP ウィンドウを閉じてから LAN 画面共有を選んでください。");
             return;
         }
-        OpenLanViewer(current, invitation);
+        OpenLanViewer(current, invitation, webRtc, rtcInvitation);
     }
 
-    private void OpenLanViewer(Profile target, LanInvitation? invitation)
+    private void OpenLanViewer(Profile target, LanInvitation? invitation, bool webRtc, LanRtcCode? rtcInvitation)
     {
         if (SharedView(target.Id) is { } old) { Present(old); return; }
         if (_lanViewers.Remove(target.Id, out var finished)) finished.Close();
-        var method = invitation is null ? ConnectionMethod.LanRequest : ConnectionMethod.LanInvite;
-        var viewer = new LanViewerWindow(target, invitation);
+        var method = invitation is null && rtcInvitation is null ? ConnectionMethod.LanRequest : ConnectionMethod.LanInvite;
+        var viewer = new LanViewerWindow(target, invitation, webRtc, rtcInvitation);
         _lanViewers.Add(target.Id, viewer);
         bool started = false;
         void Refresh()

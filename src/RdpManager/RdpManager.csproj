@@ -20,6 +20,7 @@
     <Compile Include="../RdpManager.RemoteAudio/FileDropStorage.cs" Link="RemoteDesktop/FileDropStorage.cs" />
     <Compile Include="../RdpManager.RemoteAudio/Transfer*.cs" Link="RemoteDesktop/%(Filename).cs" />
     <EmbeddedResource Include="RdpManager.ico" />
+    <EmbeddedResource Include="Sharing/LanPeer.html" LogicalName="RdpManager.Sharing.LanPeer.html" />
     <EmbeddedResource Include="Sharing/Publisher.html" LogicalName="RdpManager.Sharing.Publisher.html" />
     <Content Include="Sharing/rdp-viewer.html" Link="rdp-viewer.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

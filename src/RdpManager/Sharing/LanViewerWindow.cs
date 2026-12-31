@@ -15,8 +15,10 @@ internal static class LanMessages
         SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse } => "受付用のポートが使用中です。別の共有が開いていないか確認してください。",
         SocketException { SocketErrorCode: SocketError.HostNotFound } => "接続先の PC 名を確認してください。",
         SocketException => "接続できません。共有元の受付状態、LAN アドレスとファイアウォールの設定を確認してください。",
+        FormatException => error.Message,
         AuthenticationException or CryptographicException => "暗号化通信を確認できません。共有元で新しく受付を開始してください。",
         EndOfStreamException => "相手が接続を終了しました。",
+        LanRtcException => error.Message,
         IOException => "相手との通信が途切れました。",
         OperationCanceledException => "相手から応答がないため接続を終了しました。",
         TimeoutException or InvalidOperationException or InvalidDataException => error.Message,
@@ -30,6 +32,8 @@ internal sealed class LanViewerWindow : Form
 {
     private readonly Profile _profile;
     private LanInvitation? _ticket;
+    private LanRtcCode? _invite;
+    private readonly LanRtcExchange? _exchange;
     private readonly CancellationTokenSource _end = new();
     private readonly Label _state = Ui.Label("接続しています…");
     private readonly Label _prompt = Ui.Label("");
@@ -41,10 +45,11 @@ internal sealed class LanViewerWindow : Form
     internal bool Finished { get; private set; }
     internal event Action? Changed;
 
-    internal LanViewerWindow(Profile profile, LanInvitation? ticket)
+    internal LanViewerWindow(Profile profile, LanInvitation? ticket, bool webRtc = false, LanRtcCode? invite = null)
     {
         _profile = profile;
         _ticket = ticket;
+        _invite = invite;
         Text = WindowTitle.Create("LAN 画面共有　" + profile.Name);
         Icon = Ui.AppIcon;
         Font = Ui.Body;
@@ -81,6 +86,12 @@ internal sealed class LanViewerWindow : Form
         _view.Visible = false;
         var stack = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
         stack.Controls.AddRange([_view, surface]);
+        if (webRtc)
+        {
+            _exchange = new LanRtcExchange { Padding = new Padding(20), BackColor = Ui.Canvas };
+            stack.Controls.Add(_exchange);
+            _exchange.BringToFront();
+        }
         _view.Send += input => _session?.Send(input);
         _view.ReturnFocus += () => _endButton.Focus();
         root.Controls.Add(stack, 0, 1);
@@ -97,7 +108,7 @@ internal sealed class LanViewerWindow : Form
             LanInvitation? ticket = _ticket;
             _ticket = null;
             _prompt.Text = "共有元に接続しています…";
-            using var channel = await OpenAsync(ticket, cancel);
+            using var channel = _exchange is null ? (Stream)await OpenAsync(ticket, cancel) : await OpenRtcAsync(_exchange, cancel);
             cancel.ThrowIfCancellationRequested();
             if (ticket is not null)
                 _prompt.Text = "招待コードを確認しました。共有元の承認をお待ちください。";
@@ -119,7 +130,9 @@ internal sealed class LanViewerWindow : Form
         }
         catch (OperationCanceledException) when (!cancel.IsCancellationRequested && !IsDisposed && _session is null)
         {
-            _prompt.Text = "共有元に時間内に接続できませんでした。受付状態、LAN アドレスとファイアウォールの受信設定を確認してください。";
+            _prompt.Text = _exchange is null
+                ? "共有元に時間内に接続できませんでした。受付状態、LAN アドレスとファイアウォールの受信設定を確認してください。"
+                : "WebRTC で接続できませんでした。共有元の PC 名と LAN の状態を確認してください。";
         }
         catch (Exception ex) when (!IsDisposed && !cancel.IsCancellationRequested)
         {
@@ -142,6 +155,20 @@ internal sealed class LanViewerWindow : Form
         }
     }
 
+    private async Task<Stream> OpenRtcAsync(LanRtcExchange exchange, CancellationToken cancel)
+    {
+        var invite = _invite;
+        _invite = null;
+        var target = await LanRtcExchange.ResolveTargetAsync(_profile.Host, invite, cancel);
+        var stream = await exchange.ConnectAsync(this, target, false, invite is not null, invite, status =>
+        {
+            _state.Text = status;
+            _prompt.Text = "接続後に共有元と確認番号を照合してください。";
+        }, cancel);
+        _prompt.Text = $"確認番号　{exchange.Comparison}\n\nこの番号が共有元と一致することを確認してください。";
+        return stream;
+    }
+
     private async Task<SslStream> OpenAsync(LanInvitation? ticket, CancellationToken cancel)
     {
         if (ticket is null)
@@ -161,6 +188,7 @@ internal sealed class LanViewerWindow : Form
             _end.Cancel();
             _session?.Dispose();
             _ticket = null;
+            _invite = null;
             _end.Dispose();
         }
         base.Dispose(disposing);

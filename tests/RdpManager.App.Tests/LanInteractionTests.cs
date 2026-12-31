@@ -13,6 +13,14 @@ internal static partial class Program
         ((Button)choose.AcceptButton!).PerformClick();
     });
 
+    private static void SelectDirectLan(Form form)
+    {
+        var transport = ControlOf<ComboBox>(form, c => c.AccessibleName == "画面共有の通信方式");
+        Require(transport.Text.StartsWith("WebRTC"), "WebRTC was not preselected.");
+        transport.SelectedIndex = 1;
+        Require(transport.Text.StartsWith("TCP"), "Expected explicit legacy TCP.");
+    }
+
     private static void CheckLanModes(string directory)
     {
         var path = Path.Combine(directory, "lan-qa", "profiles.json");
@@ -86,6 +94,10 @@ internal static partial class Program
                 Require(form.Visible && form.Invitation is null, "Invalid code accepted.");
                 input.Text = fake.Code;
                 ok.PerformClick();
+                Require(form.Visible && form.WebRtc && form.RtcInvitation is null, "Silently fell back to TCP.");
+                SelectDirectLan(form);
+                input.Text = fake.Code;
+                ok.PerformClick();
             });
             Require(dialog.DialogResult == DialogResult.OK && dialog.Invitation?.Code == fake.Code, "Valid code rejected.");
         }
@@ -102,6 +114,7 @@ internal static partial class Program
         UseModal<LanConnectionDialog>(() => ButtonNamed(manager, "接続").PerformClick(), dialog =>
         {
             ControlOf<RadioButton>(dialog, option => option.Text.Contains("招待コード")).Checked = true;
+            SelectDirectLan(dialog);
             ControlOf<TextBox>(dialog).Text = fake.Code;
             ((Button)dialog.AcceptButton!).PerformClick();
         });

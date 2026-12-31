@@ -192,6 +192,7 @@ internal static partial class Program
         main.Show();
         ButtonNamed(main, "このPCを共有").PerformClick();
         using var host = Application.OpenForms.OfType<LanHostWindow>().Single();
+        SelectDirectLan(host);
         host.Location = new Point(12, 12);
         using var surface = StartLanSurface(folder);
         try
@@ -273,6 +274,7 @@ internal static partial class Program
             {
                 Require(dialog.Method == ConnectionMethod.Rdp, "Refusal changed preference.");
                 ControlOf<RadioButton>(dialog, c => c.Text.Contains("招待コード")).Checked = true;
+                SelectDirectLan(dialog);
                 ControlOf<TextBox>(dialog).Text = Encoding.ASCII.GetString(
                     key.Decrypt(File.ReadAllBytes(invite), RSAEncryptionPadding.OaepSHA256));
                 ((Button)dialog.AcceptButton!).PerformClick();
@@ -394,6 +396,7 @@ internal static partial class Program
         main.Show();
         ButtonNamed(main, "このPCを共有").PerformClick();
         using var host = Application.OpenForms.OfType<LanHostWindow>().Single();
+        SelectDirectLan(host);
         host.Location = new Point(12, 12);
         var addresses = ControlOf<ComboBox>(host, c => c.AccessibleName == "共有元の LAN アドレス");
         Require(addresses.SelectedItem is IPAddress, "Missing private IPv4.");
@@ -476,6 +479,7 @@ internal static partial class Program
             UseModal<LanConnectionDialog>(() => ButtonNamed(main, "接続").PerformClick(), dialog =>
             {
                 ControlOf<RadioButton>(dialog, c => c.Text.Contains("接続を申請")).Checked = true;
+                SelectDirectLan(dialog);
                 ((Button)dialog.AcceptButton!).PerformClick();
             });
             using var viewer = Application.OpenForms.OfType<LanViewerWindow>().Single();
@@ -505,6 +509,7 @@ internal static partial class Program
             UseModal<LanConnectionDialog>(() => ButtonNamed(main, "接続").PerformClick(), dialog =>
             {
                 Require(dialog.Method == ConnectionMethod.LanRequest, "Request preference missing.");
+                SelectDirectLan(dialog);
                 ((Button)dialog.AcceptButton!).PerformClick();
             });
             using var second = Application.OpenForms.OfType<LanViewerWindow>().Single();

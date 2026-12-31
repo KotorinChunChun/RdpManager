@@ -7,6 +7,8 @@ namespace RdpManager.Sharing;
 // One attended share. Neither the listener nor its permissions survive closing this window.
 internal sealed class LanHostWindow : Form
 {
+    private readonly ComboBox _transport = LanRtcExchange.ProtocolPicker();
+    private readonly LanRtcExchange _exchange = new();
     private readonly ComboBox _address = Choice("共有元の LAN アドレス");
     private readonly ComboBox _monitor = Choice("共有するモニター");
     private readonly Label _status = Ui.Label("この PC のサインイン中の画面を共有できます。");
@@ -26,7 +28,7 @@ internal sealed class LanHostWindow : Form
     private TaskCompletionSource<LanPermission>? _answer;
     private LanSession? _session;
     private Screen? _screen;
-    private bool _requests, _hotkey;
+    private bool _requests, _hotkey, _compare;
     private string _stopReason = "";
     private IPAddress? _peer;
     private const int StopHotkey = 1558;
@@ -62,13 +64,13 @@ internal sealed class LanHostWindow : Form
         var receive = Ui.Button("接続申請を受け付ける", async (_, _) => await StartAsync(true), true);
         var issue = Ui.Button("招待コードを発行", async (_, _) => await StartAsync(false));
         var refresh = Ui.Button("再取得", (_, _) => RefreshDevices());
-        _help.SetToolTip(receive, "このウィンドウで停止するまで、LAN 内からの申請を1台ずつ確認します。");
+        _help.SetToolTip(receive, "相手の申請を受け付けます。接続ごとに両者の確認番号を照合します。");
         _help.SetToolTip(issue, "信頼する相手にだけ伝える5分間有効の使い切りコードを発行します。");
         _help.SetToolTip(_monitor, "選んだモニターに表示されるウィンドウや通知も共有されます。");
         _help.SetToolTip(_address, "相手の RdpManager に登録された PC 名または IP アドレスと対応するものを選択します。");
         _settings = Stack(
             Ui.Label("共有するモニター"), _monitor, Ui.Label("LAN アドレス"), _address,
-            Ui.Row(receive, issue, refresh),
+            Ui.Label("画面共有の通信方式"), _transport, Ui.Row(receive, issue, refresh),
             Ui.Label("いずれも、この PC で許可するまで画面は送信されません。"));
 
         var copy = Ui.Button("招待コードをコピー", (_, _) =>
@@ -94,7 +96,7 @@ internal sealed class LanHostWindow : Form
         _help.SetToolTip(_control, "操作を取り消しても画面の閲覧は続きます。");
         _stop = Ui.Button("共有を停止", (_, _) => Stop("共有と受付を停止しました。"), true);
         _stop.BackColor = _stop.FlatAppearance.BorderColor = Color.FromArgb(172, 43, 53);
-        var outer = Stack(_status, _settings, _invitation, _approval, Ui.Row(_stop, _control));
+        var outer = Stack(_status, _settings, _invitation, _exchange, _approval, Ui.Row(_stop, _control));
         outer.Dock = DockStyle.None;
         outer.Location = new Point(Padding.Left, Padding.Top);
         outer.MinimumSize = new Size(482, 0);
@@ -190,18 +192,19 @@ internal sealed class LanHostWindow : Form
             do
             {
                 lifetime.Token.ThrowIfCancellationRequested();
-                using var listener = new LanListener(address, requests);
-                ShowWaiting(listener, output.Number);
-                var (channel, peer) = await listener.AcceptAsync(lifetime.Token);
+                using var listener = _transport.SelectedIndex == 1 ? new LanListener(address, requests) : null;
+                using Stream channel = listener is null
+                    ? await OpenRtcAsync(address, requests, lifetime.Token)
+                    : await AcceptDirectAsync(listener, output.Number, lifetime.Token);
                 using var session = new LanSession(channel);
                 lifetime.Token.ThrowIfCancellationRequested();
-                _peer = peer;
                 _session = session;
                 var desktop = new LanDesktop(output.Screen);
                 session.ReleaseInput += desktop.Release;
                 var answer = new TaskCompletionSource<LanPermission>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _answer = answer;
-                ShowRequest(listener, output.Number);
+                ShowRequest(listener is null ? _exchange.Comparison : requests ? listener.Invitation.Verification : null,
+                    output.Number);
                 try
                 {
                     await session.PublishAsync(answer.Task, token =>
@@ -253,6 +256,27 @@ internal sealed class LanHostWindow : Form
         }
     }
 
+    private async Task<Stream> OpenRtcAsync(IPAddress address, bool requests, CancellationToken cancel)
+    {
+        _status.ForeColor = Ui.Accent;
+        _stop.Text = requests ? "受付を停止" : "招待を取り消す";
+        var stream = await _exchange.ConnectAsync(this, address, true, !requests, null, text =>
+        {
+            _status.Text = text;
+            RefreshPosition();
+        }, cancel);
+        _peer = _exchange.Peer;
+        return stream;
+    }
+
+    private async Task<Stream> AcceptDirectAsync(LanListener listener, int number, CancellationToken cancel)
+    {
+        ShowWaiting(listener, number);
+        var (channel, peer) = await listener.AcceptAsync(cancel);
+        _peer = peer;
+        return channel;
+    }
+
     private void ShowWaiting(LanListener listener, int number)
     {
         _status.ForeColor = Ui.Accent;
@@ -265,15 +289,16 @@ internal sealed class LanHostWindow : Form
         RefreshPosition();
     }
 
-    private void ShowRequest(LanListener listener, int number)
+    private void ShowRequest(string? verification, int number)
     {
         _invitation.Visible = false;
         _code.Clear();
         _status.Text = $"モニター {number} の共有申請　60秒以内に確認してください。";
-        _request.Text = _requests ? $"申請元　{_peer}\n確認番号　{listener.Invitation.Verification}"
+        _compare = verification is not null;
+        _request.Text = _compare ? $"相手　{_peer}\n確認番号　{verification}"
             : $"招待コードでの接続　{_peer}\nこの相手に画面を共有しますか？";
         _checked.Checked = false;
-        _checked.Visible = _requests;
+        _checked.Visible = _compare;
         _approval.Visible = true;
         UpdatePermissionButtons();
         _stop.Text = "受付を停止";
@@ -290,11 +315,11 @@ internal sealed class LanHostWindow : Form
     }
 
     private void UpdatePermissionButtons() =>
-        _view.Enabled = _allow.Enabled = _answer is not null && (!_requests || _checked.Checked);
+        _view.Enabled = _allow.Enabled = _answer is not null && (!_compare || _checked.Checked);
 
     private void Decide(LanPermission permission)
     {
-        if (permission != LanPermission.Denied && _requests && !_checked.Checked) return;
+        if (permission != LanPermission.Denied && _compare && !_checked.Checked) return;
         if (_answer?.TrySetResult(permission) == true)
         {
             _answer = null;

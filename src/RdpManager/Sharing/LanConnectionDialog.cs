@@ -7,10 +7,12 @@ internal sealed class LanConnectionDialog : Form
     private readonly RadioButton _rdp = Option("リモート デスクトップ（RDP）");
     private readonly RadioButton _request = Option("LAN 画面共有　接続を申請");
     private readonly RadioButton _invite = Option("LAN 画面共有　招待コードで接続");
+    private readonly ComboBox _transport = LanRtcExchange.ProtocolPicker();
+    private readonly Label _requestHint = Hint("");
     private readonly TextBox _code = new()
     {
         PlaceholderText = "共有元の招待コードを貼り付け",
-        AccessibleName = "招待コード", Dock = DockStyle.Fill, MaxLength = 256,
+        AccessibleName = "招待コード", Dock = DockStyle.Fill, MaxLength = LanRtcCode.Limit,
         Margin = new Padding(24, 5, 0, 0)
     };
     private readonly Label _feedback = Ui.Label("");
@@ -20,6 +22,8 @@ internal sealed class LanConnectionDialog : Form
     internal ConnectionMethod Method => _request.Checked ? ConnectionMethod.LanRequest :
         _invite.Checked ? ConnectionMethod.LanInvite : ConnectionMethod.Rdp;
     internal LanInvitation? Invitation { get; private set; }
+    internal bool WebRtc => _transport.SelectedIndex == 0;
+    internal LanRtcCode? RtcInvitation { get; private set; }
 
     internal LanConnectionDialog(Profile profile)
     {
@@ -33,7 +37,7 @@ internal sealed class LanConnectionDialog : Form
         ShowInTaskbar = false;
         MinimizeBox = MaximizeBox = false;
         FormBorderStyle = FormBorderStyle.FixedDialog;
-        ClientSize = new Size(524, 364);
+        ClientSize = new Size(524, 410);
         var name = Ui.Label(profile.Name == profile.Host ? profile.Name : $"{profile.Name}　{profile.Host}");
         name.Font = Ui.Bold;
         name.UseMnemonic = false;
@@ -49,27 +53,29 @@ internal sealed class LanConnectionDialog : Form
         CancelButton = cancel;
         var layout = Ui.Vertical(SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize,
             SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize,
-            SizeType.Percent, SizeType.AutoSize);
+            SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize);
         layout.Padding = new Padding(18, 14, 18, 14);
         layout.Controls.Add(name, 0, 0);
         layout.Controls.Add(_rdp, 0, 1);
         layout.Controls.Add(Hint("登録した RDP 設定で接続します。相手の画面がロックされる場合があります。"), 0, 2);
         layout.Controls.Add(_request, 0, 3);
-        layout.Controls.Add(Hint("相手の「このPCを共有」で受付中のとき、確認番号を照合して接続します。"), 0, 4);
+        layout.Controls.Add(_requestHint, 0, 4);
         layout.Controls.Add(_invite, 0, 5);
         layout.Controls.Add(Hint("相手に発行してもらった、5分間有効の使い切りコードを入力します。"), 0, 6);
-        layout.Controls.Add(_code, 0, 7);
+        layout.Controls.Add(_transport, 0, 7);
+        layout.Controls.Add(_code, 0, 8);
         _feedback.Margin = new Padding(0, 8, 0, 4);
         _feedback.ForeColor = Color.Firebrick;
         _feedback.AutoSize = false;
         _feedback.Dock = DockStyle.Fill;
         _feedback.TextAlign = ContentAlignment.MiddleLeft;
-        layout.Controls.Add(_feedback, 0, 8);
+        layout.Controls.Add(_feedback, 0, 9);
         var actions = Ui.Row(_open, cancel);
         actions.Dock = DockStyle.None;
         actions.Anchor = AnchorStyles.Right;
-        layout.Controls.Add(actions, 0, 9);
+        layout.Controls.Add(actions, 0, 10);
         Controls.Add(layout);
+        _transport.SelectedIndexChanged += (_, _) => { _code.Clear(); UpdateChoice(); };
         _code.TextChanged += (_, _) => UpdateChoice();
         foreach (var option in new[] { _rdp, _request, _invite })
             option.CheckedChanged += (_, _) => UpdateChoice();
@@ -96,18 +102,26 @@ internal sealed class LanConnectionDialog : Form
 
     private void UpdateChoice()
     {
+        _transport.Visible = _transport.Enabled = !_rdp.Checked;
+        _requestHint.Text = WebRtc
+            ? "申請コードを相手に渡し、返ってきた応答コードを入力します。"
+            : "相手の「このPCを共有」で受付中のとき、確認番号を照合して接続します。";
         _feedback.ForeColor = Ui.Muted;
         _feedback.Text = _rdp.Checked ? "" : "LAN 画面共有はサインインを維持します。操作には相手の許可が必要です。";
         _code.Visible = _code.Enabled = _invite.Checked;
         _open.Enabled = !_invite.Checked || !string.IsNullOrWhiteSpace(_code.Text);
-        _open.Text = _request.Checked ? "申請する" : "接続";
+        _open.Text = _request.Checked ? WebRtc ? "申請コードを作成" : "申請する" : _invite.Checked && WebRtc ? "応答を作成" : "接続";
     }
 
     private void Confirm()
     {
         if (_invite.Checked)
         {
-            try { Invitation = LanInvitation.Parse(_code.Text); }
+            try
+            {
+                if (WebRtc) RtcInvitation = LanRtcCode.Read(_code.Text, LanSignal.Invite);
+                else Invitation = LanInvitation.Parse(_code.Text);
+            }
             catch (FormatException ex)
             {
                 _feedback.ForeColor = Color.Firebrick;
@@ -125,6 +139,7 @@ internal sealed class LanConnectionDialog : Form
         if (disposing)
         {
             Invitation = null;
+            RtcInvitation = null;
             _help.Dispose();
         }
         base.Dispose(disposing);

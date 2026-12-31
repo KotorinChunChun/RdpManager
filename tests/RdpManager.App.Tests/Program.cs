@@ -21,6 +21,8 @@ internal static partial class Program
             return LanSandbox(role, folder);
         if (args is ["--management-version", var expectedVersion])
             return VerifyManagementVersion(expectedVersion);
+        if (args is ["--lan-webrtc"])
+            return LanRtcTrial();
         if (args is ["--webrtc"])
             return WebRtcTests.Run();
         if (args is ["--webrtc-catalog-preview"])

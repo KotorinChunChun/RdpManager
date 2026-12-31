@@ -62,6 +62,7 @@ internal static partial class Program
             new("tray", () => VerifyTray(directory), "Main window tray hide, restore and confirmed exit"),
             new("lan-modes", () => CheckLanModes(directory), "Connection choices and LAN windows"),
             new("lan-geometry", CheckLanGeometry, "LAN desktop picture and control geometry"),
+            new("lan-rtc-code", CheckLanCodes, "WebRTC LAN request, invitation and response"),
             new("lan-transport", CheckLanTransport, "LAN share authentication, consent, transfer and cancellation"),
             new("local-target", () => VerifyLocalTarget(directory), "Local names, IP, list, trees and preflight"),
             new("compression-layout", VerifyCompressionSettingsLayout),
