@@ -405,6 +405,16 @@ internal sealed partial class SessionWindow
             .Select(index => assigned.ElementAtOrDefault(index) ?? fallback).ToArray();
     }
 
+    internal void RestoreFullScreen(string deviceName, Rectangle normal)
+    {
+        _windowedBounds = normal;
+        if (!_fitWindow) _resizableBounds = normal;
+        if (!_assignedOutputs) _fullScreenAnchor = deviceName;
+        UpdateFullScreenOutputs();
+        LayoutDesktop();
+        LocateDetailRow();
+    }
+
     private void UpdateFullScreenOutputs()
     {
         DesktopMonitor[] monitors = DesktopMonitorMap.Read();

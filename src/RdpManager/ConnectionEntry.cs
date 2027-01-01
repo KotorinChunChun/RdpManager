@@ -13,6 +13,7 @@ internal sealed class SessionTile
     internal MonitorSelection Monitors { get; set; }
     internal WindowPlacement? PlacementBeforeActivation { get; set; }
     internal bool IsHosted { get; set; }
+    internal bool DetachedByUser { get; set; }
     internal nint CurrentHandle => Managed is { IsHandleCreated: true } window ? window.Handle : Handle;
     internal bool IsMinimized => Managed is { } window
         ? window.Visible && window.WindowState == FormWindowState.Minimized

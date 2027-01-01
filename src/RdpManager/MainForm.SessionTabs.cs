@@ -340,13 +340,16 @@ internal sealed partial class MainForm
             group.Bounds = placement;
         }
         _floatingGroups.Add(group);
+        _detachedWindows.Watch(group);
         WatchSessionTabs(group.Tabs);
         WatchSessionTabs(group.Panes.RightTabs);
         _tabDrag.WatchTarget(group, (item, point) => DropOnHost(group.Panes.ActiveTabs, item, point));
         _tabDrag.WatchTarget(group.Tabs, (item, point) => DropOnHost(group.Tabs, item, point));
         _tabDrag.WatchTarget(group.Panes.RightTabs, (item, point) => DropOnHost(group.Panes.RightTabs, item, point));
-        group.Activated += (_, _) => FocusSelectedTab(group.Panes.ActiveTabs);
-        WatchAutomaticTabMerge(group);
+        group.Activated += (_, _) =>
+        {
+            if (!_detachedWindows.Applying) FocusSelectedTab(group.Panes.ActiveTabs);
+        };
         return group;
     }
 
@@ -361,11 +364,15 @@ internal sealed partial class MainForm
         }
         Rectangle? bounds = target switch
         {
-            SessionWindow { IsDisposed: false } window => window.WindowState == FormWindowState.Normal ? window.Bounds : window.RestoreBounds,
+            SessionWindow { IsDisposed: false } window => window.WorkspaceBounds,
             SessionTile tile when DesktopWindows.GetPlacement(tile.Handle) is { } placement => ToRectangle(placement.Native.NormalPosition),
             _ => null
         };
         var group = CreateFloatingGroup(bounds);
+        if (target is SessionWindow { IsFullScreen: true } receiver)
+            group.EnterFullScreen(Screen.FromControl(receiver).Bounds);
+        else if (target is SessionWindow { WindowState: FormWindowState.Maximized })
+            group.WindowState = FormWindowState.Maximized;
         if (!MoveSessionToHost(target, group.Tabs))
         {
             CloseEmptyHost(group.Tabs);

@@ -212,12 +212,13 @@ internal static class DualMonitorTest
             var screenshots = new ScreenshotPreferences(Path.Combine(directory.FullName, "screenshot-settings.json"));
             screenshots.Save(Path.Combine(directory.FullName, "screenshots"));
             using var session = new SessionWindow(profile, profile.Options, false, _ => { }, (_, _) => true, () => { },
-                screenshots: screenshots, recordHistory: (operation, _) => history.Add(operation));
+                screenshots: screenshots, preferences: () => new GlobalPreferences(FullScreenOnMaximize: false),
+                recordHistory: (operation, _) => history.Add(operation));
             const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Instance;
             typeof(SessionWindow).GetField("_initialStarted", hidden)!.SetValue(session, true);
             session.ShowDetached();
             var credentials = Activator.CreateInstance(typeof(SessionWindow).GetNestedType("DualConnection", BindingFlags.NonPublic)!,
-                Convert.FromHexString(ready[1]), Encoding.UTF8.GetBytes("fixture-test"), restored, false, false);
+                Convert.FromHexString(ready[1]), Encoding.UTF8.GetBytes("fixture-test"), restored, false, false, null);
             var request = typeof(SessionWindow).GetField("_request", hidden)!.GetValue(session);
             var connection = (Task)typeof(SessionWindow).GetMethod("StartDualConnectionAsync", hidden)!.Invoke(session, [request, credentials])!;
             while (!session.HasConnection && !connection.IsCompleted)
@@ -227,6 +228,64 @@ internal static class DualMonitorTest
             var helper = (Process)typeof(DualMonitorView).GetField("_process", hidden)!.GetValue(active)!;
             int processId = helper.Id;
             await VerifyReceivedShortcutsAsync(active, fixture.StandardError, deadline.Token);
+            var outputs = WindowMonitor.Read();
+            var home = outputs.Single(m => m.Name == primary.DeviceName);
+            var away = outputs.FirstOrDefault(m => m != home && m.WorkArea.Width >= 850 && m.WorkArea.Height >= 500) ?? home;
+            var visible = outputs;
+            using var positions = new DetachedWindowRecovery(session, () => visible);
+            session.Bounds = SessionWindow.CenteredBounds(away.WorkArea, new Size(850, 500));
+            positions.Watch(session);
+            session.WindowState = FormWindowState.Maximized;
+            positions.Reconcile();
+            var previousBounds = session.WorkspaceBounds;
+            var handle = active.Handle;
+            var marker = Color.FromArgb(0xee, 0xb9, 0x38);
+            while (true)
+            {
+                using var before = active.CopyDisplayedFrame();
+                Ensure(before.Size == new Size(1440, 800) && !CloseColor(before.GetPixel(16, 16), marker),
+                    "Missing initial frame or unexpected marker before display recovery.");
+                if (CloseColor(before.GetPixel(320, 400), Color.FromArgb(0x92, 0x36, 0x7b)) &&
+                    CloseColor(before.GetPixel(1040, 300), Color.FromArgb(0x14, 0x68, 0x70))) break;
+                await Task.Delay(35, deadline.Token);
+            }
+            int dpi = session.DeviceDpi;
+            Ensure(Screen.FromControl(session).DeviceName == away.Name, "The initial window did not maximize on the selected display.");
+            visible = outputs.Where(m => m != away).ToArray();
+            positions.TopologyChanged();
+            session.WindowState = FormWindowState.Normal;
+            session.Bounds = SessionWindow.CenteredBounds(home.WorkArea, new Size(890, 520));
+            positions.Reconcile();
+            Ensure(session.WindowState == FormWindowState.Normal && Screen.FromControl(session).DeviceName == home.Name,
+                "The missing monitor was restored before returning.");
+            session.WindowState = FormWindowState.Maximized;
+            positions.Reconcile();
+            Ensure(Screen.FromControl(session).DeviceName == home.Name, "Temporary maximize was on the wrong screen.");
+            positions.TopologyChanged(true);
+            visible = outputs;
+            positions.TopologyChanged(false);
+            positions.Reconcile();
+            Ensure(session.WindowState == FormWindowState.Maximized && session.WorkspaceBounds == previousBounds &&
+                Screen.FromControl(session).DeviceName == away.Name && session.DeviceDpi == dpi &&
+                session.HasConnection && active.Handle == handle && !connection.IsCompleted,
+                $"Restoring the detached window changed the RDP transport or position: {session.WorkspaceBounds} vs {previousBounds}, {session.Bounds} vs {away.Bounds}.");
+            Console.WriteLine($"PASS Simulated unplug, displayed at {away.Bounds} -> {home.Bounds} -> {away.Bounds}, {dpi} DPI, normal {previousBounds}");
+            var projection = active.Projections().First();
+            Click(active, Center(projection.Destination));
+            CheckClick(await fixture.StandardOutput.ReadLineAsync(deadline.Token), Center(projection.Source));
+            while (true)
+            {
+                using var response = active.CopyDisplayedFrame();
+                if (CloseColor(response.GetPixel(16, 16), marker)) break;
+                Ensure(!connection.IsCompleted && !helper.HasExited, "Session closed before the repaint marker.");
+                await Task.Delay(35, deadline.Token);
+            }
+            Ensure(history.Count(action => action == "ログオン成功") == 1 && !helper.HasExited && helper.Id == processId &&
+                !connection.IsCompleted && session.HasConnection, "A new logon or process replaced the original session.");
+            Console.WriteLine($"PASS Recovered maximized window, 1 logon, same RDP process and view, click {Center(projection.Source)}, fresh frame marker on 1440x800");
+            session.WindowState = FormWindowState.Normal;
+            session.Bounds = SessionWindow.CenteredBounds(home.WorkArea, new Size(850, 500));
+            positions.Reconcile();
             var toggle = typeof(SessionWindow).GetMethod("ToggleFullScreen", hidden)!;
             toggle.Invoke(session, null);
             Ensure(active.MonitorLayout.Monitors.SequenceEqual(remote.Monitors) && session.IsFullScreen,
@@ -267,7 +326,7 @@ internal static class DualMonitorTest
             }
             session.DisconnectAndClose();
             await connection.WaitAsync(deadline.Token);
-            Console.WriteLine($"PASS on {monitors.Length} physical display(s): saved mixed remote layout, two screens on one output, and no reconnect on host-only apply.");
+            Console.WriteLine($"PASS on {monitors.Length} Windows display(s): saved mixed remote layout, two screens on one output, and no reconnect on host-only apply.");
         }
         finally
         {

@@ -124,6 +124,7 @@ internal static partial class Program
             new("external-exit", () => VerifyExternalExit(directory)),
             new("workspace", () => VerifyWorkspaceAndBatch(directory), "Workspace restores split, order and detached bounds, and bulk disconnect stays within its selection"),
             new("auto-tab", () => VerifyAutomaticTabIntegration(directory, requireForeground: args is ["--auto-tab-activation"])),
+            new("detached-windows", VerifyDetachedWindows, "Detached hosts retain independent placement across display and session transitions"),
             new("rdg-import", () => VerifyRdgImportDialog(directory), "RDCMan import previews duplicates and adds only the selected new entries"),
             new("catalog-search", () => VerifySearchAndBoard(Catalog()), "1000-profile catalog, search, filters and dashboard layout"),
             new("thumbnail-layout", () => VerifyLiveThumbnailLayout(Catalog()), "Nine independent windows fit the dashboard and survive removal"),

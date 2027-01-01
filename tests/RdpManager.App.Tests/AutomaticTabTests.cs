@@ -23,6 +23,8 @@ internal static partial class Program
         var show = typeof(MainForm).GetMethod("ShowManaged", flags)!;
         var separate = typeof(MainForm).GetMethod("SeparateSession", flags)!;
         var activate = typeof(MainForm).GetMethod("ActivateSession", flags)!;
+        var move = typeof(MainForm).GetMethod("MoveSessionToHost", flags)!;
+        var merge = typeof(MainForm).GetMethod("MergeWithSession", flags)!;
         var pages = (Dictionary<SessionWindow, TabPage>)typeof(MainForm).GetField("_pages", flags)!.GetValue(manager)!;
         var groups = (List<SessionGroupWindow>)typeof(MainForm).GetField("_floatingGroups", flags)!.GetValue(manager)!;
         var tabs = ControlOf<SessionPanes>(manager).LeftTabs;
@@ -74,9 +76,9 @@ internal static partial class Program
             {
                 incoming.Activate();
                 Application.DoEvents();
-                Require(!incoming.Visible && tabs.SelectedTab?.Tag == incoming && manager.WindowState == FormWindowState.Maximized,
-                    "Native activation did not select the independent window as a tab in the maximized manager.");
-                Console.WriteLine("PASS Native foreground activation selects the merged RDP tab in the maximized window");
+                Require(incoming.Visible && !pages.ContainsKey(incoming) && manager.WindowState == FormWindowState.Maximized,
+                    "Foreground activation merged a detached window.");
+                Console.WriteLine("PASS Foreground activation preserves the detached window");
             }
             else
             {
@@ -84,8 +86,17 @@ internal static partial class Program
                 Console.WriteLine("SKIP Native foreground activation (Windows foreground access unavailable)");
             }
 
-            connected.SetValue(incoming, true);
             activate.Invoke(manager, [incoming]);
+            Application.DoEvents();
+            Require(incoming.Visible && !pages.ContainsKey(incoming) && incoming.HasConnection &&
+                store.Load().Single(p => p.Id == incoming.ProfileId).LastWindowDetached == true,
+                "Selecting an existing connection silently moved it to the maximized manager.");
+            incoming.WindowState = FormWindowState.Minimized;
+            activate.Invoke(manager, [incoming]);
+            Application.DoEvents();
+            Require(incoming.Visible && !incoming.PrefersTab && !pages.ContainsKey(incoming),
+                "Restoring a minimized session silently merged it.");
+            Require((bool)move.Invoke(manager, [incoming, tabs, null])!, "Explicit return to main was refused.");
             connected.SetValue(incoming, false);
             var main = store.Load().Single(p => p.Id == incoming.ProfileId);
             Require(main.LastWindowDetached == false, "Rejoining did not save the main window.");
@@ -94,15 +105,47 @@ internal static partial class Program
             Require(incoming.IsInMainWindow, "Saved main tab not restored.");
             Console.WriteLine("PASS Rejoined and reopened in main window");
             Require(tabs.SelectedTab?.Tag == incoming && tabs.Visible && manager.WindowState == FormWindowState.Maximized,
-                "App activation did not show the detached session in the maximized manager.");
+                "Explicitly returned session was not selected in the maximized manager.");
             separate.Invoke(manager, [incoming, null]);
             Application.DoEvents();
             Require(incoming.Visible && !pages.ContainsKey(incoming), "Explicit separation was undone in a maximized manager.");
 
             manager.WindowState = FormWindowState.Normal;
             separate.Invoke(manager, [receiver, null]);
+            var recovery = (DetachedWindowRecovery)typeof(MainForm).GetField("_detachedWindows", flags)!.GetValue(manager)!;
+            var sessionSwitch = typeof(DetachedWindowRecovery).GetMethod("SessionChanged", flags)!;
+            var displayChange = typeof(DetachedWindowRecovery).GetMethod("DisplayChanged", flags)!;
+            var view = (UserControl)typeof(SessionWindow).GetField("_presentation", flags)!.GetValue(receiver)!;
+            receiver.Bounds = new Rectangle(area.X + 12, area.Y + 12, 860, 480);
+            var restore = receiver.Bounds;
+            var handle = view.Handle;
             receiver.WindowState = FormWindowState.Maximized;
+            Application.DoEvents();
+            recovery.Reconcile();
+            sessionSwitch.Invoke(recovery, [manager, new Microsoft.Win32.SessionSwitchEventArgs(Microsoft.Win32.SessionSwitchReason.SessionLock)]);
+            receiver.WindowState = FormWindowState.Normal;
+            receiver.Left += 42;
+            var shifted = receiver.Bounds;
+            displayChange.Invoke(recovery, [manager, EventArgs.Empty]);
+            recovery.Reconcile();
+            Require(receiver.Bounds == shifted, "Display events restored a locked desktop too early.");
+            sessionSwitch.Invoke(recovery, [manager, new Microsoft.Win32.SessionSwitchEventArgs(Microsoft.Win32.SessionSwitchReason.SessionUnlock)]);
+            var limit = Environment.TickCount64 + 2500;
+            while (receiver.WindowState != FormWindowState.Maximized && Environment.TickCount64 < limit)
+            {
+                Application.DoEvents();
+                Thread.Sleep(10);
+            }
+            receiver.PerformLayout();
+            Require(receiver.WindowState == FormWindowState.Maximized && receiver.WorkspaceBounds == restore &&
+                view.Handle == handle && view.FindForm() == receiver && view.Width >= receiver.ClientSize.Width - 4 &&
+                view.Height >= receiver.ClientSize.Height - 4 && incoming.Visible && !pages.ContainsKey(incoming),
+                $"Session restore lost its original placement or presentation: {receiver.WindowState}, {receiver.WorkspaceBounds} / {restore}, view {view.Size}.");
+            Console.WriteLine($"PASS Session notification and settle timer restored independent maximized window, bounds {restore}, live view {view.Size} preserved");
             activate.Invoke(manager, [incoming]);
+            Require(receiver.WindowState == FormWindowState.Maximized && incoming.Visible && groups.Count == 0,
+                "Selecting a detached session over a maximized peer silently merged them.");
+            merge.Invoke(manager, [incoming, receiver]);
             var maximized = groups.Single();
             Require(maximized.WindowState == FormWindowState.Maximized && maximized.Tabs.SelectedTab?.Tag == incoming &&
                 ReferenceEquals(pages[receiver].Parent, maximized.Tabs), "A maximized detached window did not become a maximized tab host.");
@@ -114,15 +157,39 @@ internal static partial class Program
             typeof(SessionWindow).GetMethod("ToggleFullScreen", flags)!.Invoke(receiver, null);
             Application.DoEvents();
             activate.Invoke(manager, [incoming]);
+            Require(receiver.IsFullScreen && incoming.Visible && groups.Count == 0, "Activation over full screen merged windows.");
+            recovery.Reconcile();
+            var fullBounds = receiver.Bounds;
+            recovery.TopologyChanged();
+            receiver.Left += 32;
+            recovery.Reconcile();
+            Require(receiver.IsFullScreen && receiver.Bounds == fullBounds && view.FindForm() == receiver,
+                "Display recovery lost an independent full-screen session.");
+            merge.Invoke(manager, [incoming, receiver]);
             var group = groups.Single();
             Require(group.IsFullScreen && group.Tabs.TabPages.Cast<TabPage>().Select(page => page.Tag).SequenceEqual([receiver, incoming]) &&
                 group.Tabs.SelectedTab?.Tag == incoming && !receiver.Visible && !incoming.Visible,
                 "Merging into a full-screen independent session failed to keep both presentations and select the incoming one.");
 
+            recovery.Reconcile();
+            recovery.TopologyChanged();
+            group.Left += 32;
+            recovery.Reconcile();
+            Require(group.Bounds == fullBounds && pages[receiver].FindForm() == group && pages[incoming].FindForm() == group,
+                "Floating tab group did not keep both sessions during a display change.");
             var opened = ShowSession(profiles[2]);
-            Require(group.IsFullScreen && group.Tabs.SelectedTab?.Tag == opened && ReferenceEquals(pages[opened].Parent, group.Tabs),
-                "Opening a new connection did not reuse the existing full-screen tab host.");
-            Console.WriteLine("PASS App activation retains explicit separation and reuses maximized and full-screen tab hosts");
+            Require(group.IsFullScreen && opened.IsInMainWindow && group.Tabs.TabCount == 2,
+                "Opening a new connection unexpectedly reused the detached full-screen host.");
+            manager.WindowState = FormWindowState.Maximized;
+            manager.Activate();
+            group.Activate();
+            Application.DoEvents();
+            Require(!group.IsDisposed && group.Tabs.TabCount == 2 && group.IsFullScreen && opened.IsInMainWindow,
+                "Activating a floating group merged its tabs into the main window.");
+            Require((bool)move.Invoke(manager, [opened, group.Tabs, null])! && group.Tabs.SelectedTab?.Tag == opened &&
+                group.Tabs.TabCount == 3 && ReferenceEquals(pages[opened].Parent, group.Tabs),
+                "Explicit move to a floating group failed.");
+            Console.WriteLine("PASS Only explicit moves join independent, maximized and full-screen hosts");
         }
         finally
         {

@@ -170,9 +170,8 @@ internal sealed partial class MainForm
     }
 
     private bool ShowExternalTab(SessionTile tile) =>
-        !tile.Monitors.UsesStandardFullScreen &&
-        (FindExternalTab(tile)?.Parent is TabControl currentHost ? MoveExternalToHost(tile, currentHost) :
-            TryAutomaticallyTab(tile) || MoveExternalToHost(tile, _sessionTabs));
+        !tile.DetachedByUser && !tile.Monitors.UsesStandardFullScreen &&
+        MoveExternalToHost(tile, FindExternalTab(tile)?.Parent as TabControl ?? _sessionTabs);
 
     private bool MoveExternalToHost(SessionTile tile, TabControl host, TabPage? placement = null)
     {
@@ -201,6 +200,7 @@ internal sealed partial class MainForm
             return false;
         }
         tile.IsHosted = true;
+        tile.DetachedByUser = false;
         page.FocusLocally();
         RefreshTiles();
         return true;
@@ -221,6 +221,7 @@ internal sealed partial class MainForm
         }
         bool bringToFront = activate && !page.RestoresMinimized && tile.PlacementBeforeActivation is null;
         tile.IsHosted = false;
+        tile.DetachedByUser = true;
         RemoveSessionTab(page);
         RefreshTiles();
         if (bringToFront && tile.IsAlive)

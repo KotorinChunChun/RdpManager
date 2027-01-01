@@ -9,10 +9,12 @@ internal sealed partial class SessionWindow
     private readonly ToolbarButton _screenModesButton;
     private JointDisplay? _joint;
     private bool _maximizePending;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool RestoringPlacement { get; set; }
 
     private void CheckMaximize(object? sender, EventArgs args)
     {
-        if (_maximizePending || !Visible || _fullScreen || _joint != null || _tabHost != null ||
+        if (RestoringPlacement || _maximizePending || !Visible || _fullScreen || _joint != null || _tabHost != null ||
             WindowState != FormWindowState.Maximized || !_preferences().FullScreenOnMaximize) return;
         _maximizePending = true;
         BeginInvoke(() =>

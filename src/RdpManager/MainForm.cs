@@ -10,6 +10,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     private static readonly Color RootGroupBackground = Color.FromArgb(48, 68, 100);
     private static readonly Color GroupGuideColor = Color.FromArgb(106, 133, 169);
     private readonly ProfileStore _store;
+    private readonly DetachedWindowRecovery _detachedWindows;
     private readonly RdpPasswordStore _passwords;
     private readonly ResolutionPresetStore _resolutions;
     private readonly SettingsTemplateStore _templates;
@@ -120,6 +121,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
         (Func<string> Read, Action<string> Write)? profileClipboard = null, AppUpdateService? updates = null)
     {
         _store = store;
+        _detachedWindows = new(this);
         _profileClipboard = profileClipboard ?? (() => Clipboard.GetText(TextDataFormat.UnicodeText),
             text => Clipboard.SetText(text, TextDataFormat.UnicodeText));
         _focusRelease = new FocusReleaseShortcut(FocusedManagedSession, this, ForegroundFullScreenWindow, LeaveFullScreen)
@@ -884,6 +886,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
     {
         if (disposing)
         {
+            _detachedWindows.Dispose();
             DisposeTray();
             CloseLanWindows();
             Application.RemoveMessageFilter(this);

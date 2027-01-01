@@ -1569,6 +1569,13 @@ internal static partial class Program
                 tile.IsAlive, "Changing hosts replaced or detached the embedded native window.");
             Require(Equals(restore.Invoke(manager, [tile, false]), true) && tile.IsAlive && !tile.IsHosted &&
                 native.Parent == 0 && group.IsDisposed, "Separating it did not restore the original native window.");
+            typeof(MainForm).GetMethod("ActivateTile", privateInstance)!.Invoke(manager, [tile]);
+            Require(!tile.IsHosted && native.Parent == 0 && mainTabs.TabCount == 0,
+                "Reactivating an explicitly detached native window silently attached it again.");
+            var move = typeof(MainForm).GetMethod("MoveSessionToHost", privateInstance)!;
+            Require((bool)move.Invoke(manager, [tile, mainTabs, null])! && tile.IsHosted && native.Parent != 0 &&
+                !tile.DetachedByUser, "An explicit move did not reattach the detached native window.");
+            Require(Equals(restore.Invoke(manager, [tile, false]), true), "Releasing the imported window failed.");
             UseModal<ListPicker<Profile>>(() => RowMenu("接続先を関連付け").PerformClick(), dialog =>
             {
                 var list = ControlOf<ListBox>(dialog);

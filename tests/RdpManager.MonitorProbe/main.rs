@@ -201,9 +201,9 @@ impl RdpServerInputHandler for Fixture {
     }
 }
 
-struct FixtureDisplay(Vec<Monitor>);
+struct FixtureDisplay(Vec<Monitor>, Arc<tokio::sync::Notify>);
 
-struct FixtureUpdates(std::vec::IntoIter<DisplayUpdate>);
+struct FixtureUpdates(std::vec::IntoIter<DisplayUpdate>, Arc<tokio::sync::Notify>);
 
 #[async_trait::async_trait]
 impl RdpServerDisplay for FixtureDisplay {
@@ -244,17 +244,28 @@ impl RdpServerDisplay for FixtureDisplay {
                 })
             })
             .collect::<Vec<_>>();
-        Ok(Box::new(FixtureUpdates(updates.into_iter())))
+        Ok(Box::new(FixtureUpdates(updates.into_iter(), self.1.clone())))
     }
 }
 
 #[async_trait::async_trait]
 impl RdpServerDisplayUpdates for FixtureUpdates {
     async fn next_update(&mut self) -> ServerResult<Option<DisplayUpdate>> {
-        match self.0.next() {
-            Some(update) => Ok(Some(update)),
-            None => std::future::pending().await,
+        if let Some(update) = self.0.next() {
+            return Ok(Some(update));
         }
+        // Only the tools fixture signals this. A fresh reply distinguishes
+        // a working transport after window recovery from a cached frame.
+        self.1.notified().await;
+        Ok(Some(DisplayUpdate::Bitmap(BitmapUpdate {
+            x: 0,
+            y: 0,
+            width: NonZeroU16::new(32).unwrap(),
+            height: NonZeroU16::new(32).unwrap(),
+            format: PixelFormat::BgrX32,
+            data: [0x38, 0xb9, 0xee, 0].repeat(32 * 32).into(),
+            stride: NonZeroUsize::new(32 * 4).unwrap(),
+        })))
     }
 }
 
@@ -383,9 +394,10 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
     } else {
         None
     };
+    let repaint = Arc::new(tokio::sync::Notify::new());
     let mut server = builder
         .with_input_handler(fixture())
-        .with_display_handler(FixtureDisplay(layout.clone()))
+        .with_display_handler(FixtureDisplay(layout.clone(), repaint.clone()))
         .with_connection_handler(Some(Box::new(fixture())))
         .with_cliprdr_factory(clipboard)
         .with_sound_factory(if mode == Some("--serve-mixed-audio") {
@@ -458,6 +470,9 @@ async fn run_probe(mode: Option<&str>) -> anyhow::Result<()> {
                 }
                 coords = click_events.recv() => {
                     let Some((x, y)) = coords else { break; };
+                    if mode == Some("--serve-tools") {
+                        repaint.notify_one();
+                    }
                     writeln!(pipe, "{x} {y}")?;
                     pipe.flush()?;
                 }

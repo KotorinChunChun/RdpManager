@@ -350,6 +350,7 @@ internal sealed partial class MainForm
             _lastRecordings, this, SwitchToStandardFullScreenAsync, _captureHistory, SaveRemoteKeyFavorites,
             (previous, applied, monitors, automatic) => RememberAppliedConnection(registration, previous, applied, monitors, automatic))
             { PrefersTab = true, Registration = registration };
+        _detachedWindows.Watch(window);
         AttachRecoveryActions(window);
         if (options is null && effective.AutomaticResolution)
             window.SetAutomaticResolution(true);
@@ -362,7 +363,6 @@ internal sealed partial class MainForm
         foreach (Control target in new[] { window, window.DockArea, window.DockGrip, window.DesktopDropArea })
             _tabDrag.WatchTarget(target, (item, _) => MergeWithSession(item, window));
         _active.Add(profile.Id, window);
-        WatchAutomaticTabMerge(window);
         window.FormClosed += (_, _) =>
         {
             _active.Remove(profile.Id);
@@ -417,8 +417,6 @@ internal sealed partial class MainForm
         if (window.IsDisposed)
             return;
         TabControl? currentHost = FindSessionPage(window)?.Parent as TabControl;
-        if (currentHost is null && TryAutomaticallyTab(window))
-            return;
         if (!window.PrefersTab || window.IsFullScreen)
         {
             KeepTabPlacement(window.ShowDetached);
@@ -429,7 +427,7 @@ internal sealed partial class MainForm
 
     private async void SetClipboardTarget(SessionWindow current, bool remoteInput)
     {
-        if (_keepTabPlacement || _closing || !current.HasConnection)
+        if (_keepTabPlacement || _detachedWindows.Applying || _closing || !current.HasConnection)
             return;
         if (_clipboardTarget == current)
         {

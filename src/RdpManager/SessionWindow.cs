@@ -434,7 +434,7 @@ internal sealed partial class SessionWindow : Form
     {
         base.OnActivated(e);
         RefreshScreenModes();
-        if (_presentation.Parent == this)
+        if (!RestoringPlacement && _presentation.Parent == this)
             FocusLocally();
     }
 

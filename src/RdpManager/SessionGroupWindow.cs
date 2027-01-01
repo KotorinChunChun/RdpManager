@@ -62,6 +62,12 @@ internal sealed class SessionGroupWindow : Form
         Panes.RefreshPanes();
     }
 
+    internal void RestoreFullScreen(Rectangle screen, Rectangle normal)
+    {
+        _normalBounds = normal;
+        Bounds = screen;
+    }
+
     internal void LeaveFullScreen()
     {
         if (!_fullScreen)
