@@ -197,7 +197,7 @@ internal sealed partial class MainForm
     }
 
     private ConnectionEntry GetTreeEntry(Profile profile) =>
-        new(profile, _tiles.FirstOrDefault(tile => tile.ProfileId == profile.Id && tile.IsAlive)) { LanConnected = SharedView(profile.Id)?.Sharing };
+        WithSharingStatus(profile, _tiles.FirstOrDefault(tile => tile.ProfileId == profile.Id && tile.IsAlive));
 
     private void DragGroupProfile(object? sender, ItemDragEventArgs e)
     {
@@ -295,6 +295,7 @@ internal sealed partial class MainForm
             foreground = selected || !light ? GroupStatusColor(node.ImageKey) : node.ImageKey switch
             {
                 "接続中" => Color.DarkGreen,
+                "再接続待ち" => Ui.Accent,
                 "到達不可" => Color.DarkRed,
                 _ => Ui.Ink
             };
@@ -466,7 +467,7 @@ internal sealed partial class MainForm
         var profiles = ProfileSearch.Filter(_profiles.Where(profile => MatchesCatalogGroup(profile.Group, group)), _query.Text, null, _filters.SelectedIndex == 1,
             _filters.SelectedIndex == 2, connected);
         var entries = profiles.SelectMany(profile => sessions[profile.Id].DefaultIfEmpty(),
-            (profile, session) => new ConnectionEntry(profile, session) { LanConnected = SharedView(profile.Id)?.Sharing }).ToList();
+            WithSharingStatus).ToList();
         bool allowUnregistered = MatchesCatalogGroup("", group) && _filters.SelectedIndex is 0 or 3;
         if (allowUnregistered && _tiles.Count != 0)
         {
@@ -527,7 +528,8 @@ internal sealed partial class MainForm
         var connected = _tiles.Where(tile => tile.IsAlive && tile.IsConnected).Select(tile => tile.ProfileId).ToHashSet();
         foreach (var (id, node) in _profileNodes.Concat(_allProfileNodes))
         {
-            string status = connected.Contains(id) || SharedView(id)?.Sharing == true ? "接続中"
+            string status = SharedView(id)?.WaitingForReconnect == true ? "再接続待ち" :
+                connected.Contains(id) || SharedView(id)?.Sharing == true ? "接続中"
                 : GetConnectionBorder(false, (Profile)node.Tag!) == Color.Firebrick ? "到達不可" : "未接続";
             var profile = (Profile)node.Tag!;
             string label = IsLocalTarget(profile) ? $"【自端末】{profile.Name}" : profile.Name;
@@ -544,6 +546,7 @@ internal sealed partial class MainForm
     private static Color GroupStatusColor(string status) => status switch
     {
         "接続中" => Color.LightGreen,
+        "再接続待ち" => Color.LightSkyBlue,
         "到達不可" => Color.FromArgb(255, 155, 155),
         _ => Color.LightGray
     };
@@ -670,17 +673,21 @@ internal sealed partial class MainForm
         ConnectionEntry? entry = SelectedEntry();
         Profile? profile = entry?.Profile;
         var (managed, external) = GetSelectedConnection(entry);
-        bool hasSession = managed is not null || external is not null || (profile is not null && SharedView(profile.Id) is not null);
+        var shared = profile is null ? null : SharedView(profile.Id);
+        bool hasSession = managed is not null || external is not null || shared is not null;
         bool stopRetry = managed?.IsAutomaticReconnectPending == true;
         _editButton.Enabled = profile is not null;
         var (name, icon) = managed?.IsAwaitingCredentials == true ? ("中止", ToolbarIcon.StopReconnect) :
             stopRetry ? (SessionWindow.StopReconnectCommand, ToolbarIcon.StopReconnect) :
+            shared?.WaitingForReconnect == true ? ("待機を終了", ToolbarIcon.Disconnect) :
             hasSession ? ("切断", ToolbarIcon.Disconnect) : ("接続", ToolbarIcon.Connect);
         _connectButton.SetCommand(name, icon, _toolbarHint);
-        _connectButton.Enabled = hasSession || (profile is not null && !_launchingOfficial.ContainsKey(Endpoint(profile)));
+        _connectButton.Enabled = shared?.Leaving != true &&
+            (hasSession || (profile is not null && !_launchingOfficial.ContainsKey(Endpoint(profile))));
         _reconnectButton.SetCommand(managed?.IsAwaitingCredentials == true ? SessionWindow.CredentialRetryCommand : "再接続",
             ToolbarIcon.Reconnect, _toolbarHint);
-        _reconnectButton.Enabled = !stopRetry && (managed is not null || (external is not null && profile is not null));
+        _reconnectButton.Enabled = shared?.WaitingForReconnect == true ||
+            !stopRetry && (managed is not null || (external is not null && profile is not null));
     }
 
     private void WithProfile(Action<Profile> action)
@@ -797,7 +804,7 @@ internal sealed partial class MainForm
             dialog.AcceptButton = dialog.CancelButton;
             dialog.ActiveControl = (Control?)dialog.CancelButton;
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            SharedView(profile.Id)?.Close();
+            SharedView(profile.Id)?.EndReturn();
             foreach (var tile in _tiles.Where(t => t.ProfileId == profile.Id && t.Managed is null).ToArray())
                 if (!await CloseExternalAsync(tile)) return;
             if (_active.TryGetValue(profile.Id, out var managed))

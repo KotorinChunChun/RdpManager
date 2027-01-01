@@ -44,15 +44,18 @@ internal sealed partial class LanHostWindow
     {
         if (!Sharing || _session is not { } session || IsDisposed) return;
         bool allowed = session.ControlAllowed;
-        var state = session.Paused ? "保護画面・一時停止" : session.Blocked ? "入力制限・閲覧のみ" :
+        UpdateReturnButton(session);
+        var state = session.Paused ? "画面待機・一時停止" : session.Blocked ? "入力制限・閲覧のみ" :
             !allowed ? "閲覧のみ" : LanAdminHost.IsElevated ? "管理者操作可" : "操作可";
-        Text = $"共有中　{_peer}　{state}";
-        _status.Text = $"共有中　{_monitor.SelectedItem}\n{_peer}　{state}";
+        Text = $"共有中　{PeerLabel}　{state}";
+        _status.Text = $"共有中　{_monitor.SelectedItem}\n{PeerLabel}　{state}";
         _control.Text = allowed ? "操作を取り消す" : "操作を許可";
         _control.Enabled = allowed || !session.Paused;
-        _stop.Text = _hotkey ? "停止 (Ctrl+Alt+F12)" : "共有を停止";
-        _stop.AccessibleName = _requests ? "共有と受付を停止" : "共有を停止";
-        _help.SetToolTip(_stop, _status.Text);
+        var stop = _peers.Count > 1 ? "全停止" : "停止";
+        _stop.Text = _hotkey ? $"{stop} (Ctrl+Alt+F12)" : _peers.Count > 1 ? "すべて停止" : "共有を停止";
+        _stop.AccessibleName = _peers.Count > 1 ? "共有とすべての受付を停止" :
+            _requests ? "共有と受付を停止" : "共有を停止";
+        _help.SetToolTip(_stop, $"{_status.Text}\n{_stop.AccessibleName}");
         PlaceBar();
     }
 

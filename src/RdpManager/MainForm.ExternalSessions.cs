@@ -14,7 +14,7 @@ internal sealed partial class MainForm
             profile = profile with { Host = saved.Host, Port = saved.Port, UserName = saved.UserName, GatewayHost = saved.GatewayHost };
         if (SharedView(profile.Id) is not null)
         {
-            ShowFailure("LAN 画面共有を閉じてから RDP に接続してください。");
+            ShowFailure("LAN 画面共有の通信を終了してから RDP に接続してください。再接続待ちの場合は「待機を終了」を選びます。");
             return;
         }
         if (RejectLocalTarget(profile)) return;

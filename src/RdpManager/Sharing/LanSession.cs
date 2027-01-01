@@ -20,7 +20,7 @@ internal readonly record struct LanInput(LanEvent Kind, int Value = 0, ushort X 
 
 // The authenticated stream is duplex. Only the sharing PC may send pictures or change access.
 // Input is bound to the grant observed in the viewer; revoking and regranting invalidates queued input.
-internal sealed class LanSession(Stream stream) : IDisposable
+internal sealed partial class LanSession(Stream stream) : IDisposable
 {
     internal const int MaxJpeg = 8 * 1024 * 1024;
     private const int CommandLength = 13;
@@ -37,13 +37,15 @@ internal sealed class LanSession(Stream stream) : IDisposable
     internal bool Paused { get; private set; }
     internal bool Blocked { get; private set; }
     internal bool ControlAllowed { get; private set; }
-    internal bool CanControl => !_stopped && !Paused && _revision > 0;
+    internal bool CanControl => IsLive && !Paused && _revision > 0;
     internal event Action? ReleaseInput;
     internal event Action? BarMoveRequested;
 
     internal void Grant(bool control, bool blocked = false)
     {
-        if (_stopped) return;
+        if (!IsLive) return;
+        if (control) MayAutoControl = true;
+        else ClearReturnMode();
         ControlAllowed = control;
         Blocked = blocked && !control;
         RenewGrant();
@@ -51,7 +53,7 @@ internal sealed class LanSession(Stream stream) : IDisposable
 
     internal void SetPaused(bool paused)
     {
-        if (_stopped || Paused == paused) return;
+        if (!IsLive || Paused == paused) return;
         Paused = paused;
         RenewGrant();
     }
@@ -69,6 +71,7 @@ internal sealed class LanSession(Stream stream) : IDisposable
         Action<LanInput> apply, CancellationToken cancel)
     {
         // No capture or input before the sharing user approves. Lack of an answer is a refusal.
+        _publisher = true;
         LanPermission permission = await WaitForPermissionAsync(approval, cancel);
         cancel.ThrowIfCancellationRequested();
         await stream.WriteAsync(new byte[] { (byte)permission }, cancel);
@@ -81,21 +84,28 @@ internal sealed class LanSession(Stream stream) : IDisposable
             byte[] header = new byte[8];
             byte[]? lastFrame = null;
             int lastGrant = 0;
+            int lastFlags = 0;
             long lastSend = 0;
             while (true)
             {
                 active.ThrowIfCancellationRequested();
-                byte[] image = await capture(active);
+                CheckReturnDeadline(Environment.TickCount64);
+                int before = _revision;
+                byte[] image = IsLive ? await capture(active) : [];
                 active.ThrowIfCancellationRequested();
+                // Capturing may have overlapped a leave, revocation, or desktop change.
+                if (before != _revision) { lastFrame = null; continue; }
                 // Never send a stale picture after the input desktop switches, even if
                 // capture was in flight. Keep older peers alive with a neutral image.
                 if (Paused) image = EnhancedViewer ? [] : LanDesktop.PausePicture;
-                if (image.Length > MaxJpeg || image.Length == 0 && !Paused)
+                if (image.Length > MaxJpeg || image.Length == 0 && !Paused && IsLive)
                     throw new InvalidDataException("共有映像のサイズが上限を超えました。");
                 // Suppress identical desktop frames, but send permission changes immediately and
                 // keep the viewer's timeout independent of whether the desktop is changing.
                 long now = Environment.TickCount64;
-                if (lastGrant == _revision && now - lastSend < 2500 &&
+                int flags = EnhancedViewer ? ExtendedPicture | (Blocked ? InputRejected : 0) | ReturnFlags : 0;
+                if (lastGrant == _revision && (lastFlags & CanReturnFlag) == (flags & CanReturnFlag) &&
+                    now - lastSend < 2500 &&
                     lastFrame is not null && lastFrame.AsSpan().SequenceEqual(image))
                 {
                     await Task.Delay(100, active);
@@ -105,11 +115,12 @@ internal sealed class LanSession(Stream stream) : IDisposable
                 lastGrant = _revision;
                 lastSend = now;
                 BinaryPrimitives.WriteInt32BigEndian(header, lastGrant);
-                int flags = EnhancedViewer ? ExtendedPicture | (Blocked ? InputRejected : 0) : 0;
+                lastFlags = flags;
                 BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), image.Length | flags);
                 using var deadline = Timeout(active);
                 await stream.WriteAsync(header, deadline.Token);
                 if (image.Length != 0) await stream.WriteAsync(image, deadline.Token);
+                if ((flags & ReturnStateMask) == ReturnStateMask) return;
                 await Task.Delay(80, active);
             }
         }
@@ -131,7 +142,10 @@ internal sealed class LanSession(Stream stream) : IDisposable
                     BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(9)), BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(11)));
                 if (!command.Valid) throw new InvalidDataException("受け付けられない操作です。");
                 if (command is { Kind: LanEvent.Ping, X: Extension, Y: SupportsV2 }) EnhancedViewer = true;
-                if (CanControl && BinaryPrimitives.ReadInt32BigEndian(buffer) == _revision)
+                int revision = BinaryPrimitives.ReadInt32BigEndian(buffer);
+                if (command is { Kind: LanEvent.Ping, X: Extension })
+                    ReceiveReturnCommand(command.Y, revision);
+                if (CanControl && revision == _revision)
                 {
                     if (command.Kind == LanEvent.Release) ReleaseInput?.Invoke();
                     else if (command.Kind != LanEvent.Ping) apply(command);
@@ -195,6 +209,7 @@ internal sealed class LanSession(Stream stream) : IDisposable
         if ((LanPermission)reply[0] is not (LanPermission.View or LanPermission.Control))
             throw new InvalidOperationException("共有が承認されなかったか、承認の時間が切れました。");
         Enqueue(new(LanEvent.Ping, 0, Extension, SupportsV2));
+        if (EnableReturn) Enqueue(new(LanEvent.Ping, 0, Extension, SupportsReturn));
         await DuplexAsync(ReceivePictures, SendInput, cancel);
 
         async Task ReceivePictures(CancellationToken active)
@@ -208,13 +223,14 @@ internal sealed class LanSession(Stream stream) : IDisposable
                 int encoded = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4));
                 bool enhanced = (encoded & ExtendedPicture) != 0;
                 bool blocked = (encoded & InputRejected) != 0;
-                int length = encoded & ~(ExtendedPicture | InputRejected);
+                int length = encoded & ~(ExtendedPicture | InputRejected | CanReturnFlag | ReturnStateMask);
                 if (revision is 0 or int.MinValue || length is < 0 or > MaxJpeg ||
                     (length == 0 || blocked) && (!enhanced || revision > 0))
                     throw new InvalidDataException("共有映像の情報が無効です。");
                 var frame = new byte[length];
                 if (length > 0) await stream.ReadExactlyAsync(frame, deadline.Token);
                 active.ThrowIfCancellationRequested();
+                if (!ReceiveReturnHeader(encoded, length, revision)) continue;
                 if (_revision != revision && CanControl) ReleaseInput?.Invoke();
                 EnhancedHost = enhanced;
                 Paused = length == 0;
@@ -269,6 +285,9 @@ internal sealed class LanSession(Stream stream) : IDisposable
     {
         if (_stopped) return;
         _stopped = true;
+        ControlAllowed = false;
+        SupportsReconnect = false;
+        ClearReturnMode();
         _outgoing.Writer.TryComplete();
         ReleaseInput?.Invoke();
         stream.Dispose();

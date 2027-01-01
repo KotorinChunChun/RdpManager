@@ -27,8 +27,8 @@ internal static class LanMessages
     };
 }
 
-// Local window only. No RDP credentials, profile clipboard, file transfer or automatic reconnect.
-internal sealed class LanViewerWindow : Form
+// Reconnection starts only on a new user request over the confirmed link.
+internal sealed partial class LanViewerWindow : Form
 {
     private readonly Profile _profile;
     private LanInvitation? _ticket;
@@ -53,8 +53,10 @@ internal sealed class LanViewerWindow : Form
     internal bool Finished { get; private set; }
     internal event Action? Changed;
 
-    internal LanViewerWindow(Profile profile, LanInvitation? ticket, bool webRtc = false, LanRtcCode? invite = null)
+    internal LanViewerWindow(Profile profile, LanInvitation? ticket, bool webRtc = false, LanRtcCode? invite = null,
+        Func<bool>? matchesTarget = null)
     {
+        _matchesTarget = matchesTarget;
         _profile = profile;
         _ticket = ticket;
         _invite = invite;
@@ -87,7 +89,7 @@ internal sealed class LanViewerWindow : Form
         _view.ClientSizeChanged += (_, _) => UpdateScale();
         ClientSizeChanged += (_, _) => UpdateScale();
         ResizeBegin += (_, _) => _sized = true;
-        _endButton = Ui.Button("切断", (_, _) => Close());
+        _endButton = Ui.Button("切断", (_, _) => DisconnectSharing());
         _endButton.Anchor = AnchorStyles.Right;
         _prompt.AutoSize = true;
         _prompt.Font = Ui.Bold;
@@ -109,7 +111,7 @@ internal sealed class LanViewerWindow : Form
         root.Controls.Add(bar, 0, 0);
         var surface = Ui.Vertical(SizeType.Percent);
         surface.BackColor = Ui.Sidebar;
-        surface.Controls.Add(_prompt);
+        surface.Controls.Add(MakeMessagePanel());
         _view.Visible = false;
         var stack = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
         stack.Controls.AddRange([_view, surface]);
@@ -125,7 +127,12 @@ internal sealed class LanViewerWindow : Form
         root.Controls.Add(stack, 0, 1);
         Controls.Add(root);
         Deactivate += (_, _) => _view.Release();
-        Shown += async (_, _) => await RunAsync();
+        Shown += StartOnce;
+        async void StartOnce(object? sender, EventArgs args)
+        {
+            Shown -= StartOnce;
+            await RunAsync();
+        }
     }
 
     private async Task RunAsync()
@@ -142,8 +149,9 @@ internal sealed class LanViewerWindow : Form
                 _prompt.Text = "招待コードを確認しました。共有元の承認をお待ちください。";
             ticket = null;
             _state.Text = "共有元の承認待ち（60秒）";
-            using var session = new LanSession(channel);
+            using var session = new LanSession(channel) { EnableReturn = true };
             _session = session;
+            session.ReturnChanged += OnViewerReturnChanged;
             session.ReleaseInput += _view.Release;
             await session.ViewAsync((frame, control) =>
             {
@@ -173,7 +181,11 @@ internal sealed class LanViewerWindow : Form
                 _zoom.Visible = _moveBar.Visible = _pixels.Visible = false;
                 _state.Text = "共有終了";
                 _endButton.Text = "閉じる";
+                _endButton.Enabled = true;
+                _reconnect.Visible = false;
+                ResetRestore();
                 Changed?.Invoke();
+                if (!Visible && !IsDisposed) EndReturn();
             }
         }
     }
@@ -188,11 +200,14 @@ internal sealed class LanViewerWindow : Form
             _view.Visible = false;
             _zoom.Enabled = _moveBar.Enabled = false;
             _pixels.Visible = false;
-            _state.Text = "共有元の確認待ち　接続は維持されています";
-            _prompt.Text = "共有元で UAC などの確認が必要です。\n保護画面では映像と入力を一時停止します。\n通常画面に戻ると自動で再開します。";
+            _state.Text = "映像と入力を一時停止中　接続は維持されています";
+            _prompt.Text = "共有元の画面を待っています。\n最小化した RDP ウィンドウは元に戻してください。\nUAC の確認は共有元で行ってください。\n通常画面に戻ると自動で再開します。";
+            OfferRestore();
         }
         else
         {
+            _behind.Visible = _continueBehind.Visible = false;
+            _minimized = null;
             _view.Display(frame, control);
             _prompt.Text = "";
             _zoom.Visible = _zoom.Enabled = true;

@@ -7,7 +7,7 @@ RdpManager は、複数の Windows PC へのリモートデスクトップ接続
 - **操作する PC** は Windows 11 x64 が対象です。標準セットアップには .NET 10 デスクトップ ランタイム（Windows x64）が必要です。[Microsoft の .NET 10 ダウンロード](https://dotnet.microsoft.com/ja-jp/download/dotnet/10.0)
 - **RDP で接続される PC** は Windows Pro、Enterprise、Education、Windows Server などの RDP ホスト対応エディションが必要です。「設定」→「システム」→「リモート デスクトップ」で接続を許可します。[Windows の接続許可の設定](https://learn.microsoft.com/ja-jp/windows-server/remote/remote-desktop-services/remotepc/remote-desktop-allow-access)
 
-- **サインイン中の画面を LAN で共有する場合** は、操作側・共有側ともに LAN 画面共有に対応した RdpManager を使います。共有側で「このPCを共有」を開き、申請または招待ごとに相手を確認して許可します。[LAN 画面共有の手順](docs/user-guide.md#サインイン中の-pc-を-lan-で共有する)
+- **サインイン中の画面を LAN で共有する場合** は、操作側・共有側ともに LAN 画面共有に対応した RdpManager を使います。共有側で「このPCを共有」を開き、初回に相手を確認して許可します。両方のアプリで確認済みの通信を維持している間はコードなしで再接続できます。無人承認は端末別で、既定はオフです。[LAN 画面共有の手順](docs/user-guide.md#サインイン中の-pc-を-lan-で共有する)
 
 ## インストール
 

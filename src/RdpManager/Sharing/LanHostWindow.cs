@@ -4,7 +4,7 @@ using Microsoft.Win32;
 
 namespace RdpManager.Sharing;
 
-// One attended share. Neither the listener nor its permissions survive closing this window.
+// One active viewer, with independent standby peers until the publisher stops reception.
 internal sealed partial class LanHostWindow : Form
 {
     private readonly ComboBox _transport = LanRtcExchange.ProtocolPicker();
@@ -65,7 +65,7 @@ internal sealed partial class LanHostWindow : Form
         var receive = Ui.Button("接続申請を受け付ける", async (_, _) => await StartAsync(true), true);
         var issue = Ui.Button("招待コードを発行", async (_, _) => await StartAsync(false));
         var refresh = Ui.Button("再取得", (_, _) => RefreshDevices());
-        _help.SetToolTip(receive, "相手の申請を受け付けます。接続ごとに両者の確認番号を照合します。");
+        _help.SetToolTip(receive, "新しい相手の申請では、双方の確認番号を照合します。");
         _help.SetToolTip(issue, "信頼する相手にだけ伝える5分間有効の使い切りコードを発行します。");
         _help.SetToolTip(_monitor, "選んだモニターに表示されるウィンドウや通知も共有されます。");
         _help.SetToolTip(_address, "相手の RdpManager に登録された PC 名または IP アドレスと対応するものを選択します。");
@@ -106,7 +106,11 @@ internal sealed partial class LanHostWindow : Form
         _stop.BackColor = _stop.FlatAppearance.BorderColor = Color.FromArgb(172, 43, 53);
         _move = Ui.Button("移動", (_, _) => MoveSharedBar());
         _help.SetToolTip(_move, "このモニターの別の隅へ共有バーを移動します。");
-        _outer = Stack(_status, _rights, _settings, _invitation, _exchange, _approval, Ui.Row(_stop, _control, _move));
+        _returnSettings.Visible = false;
+        _returnSettings.Click += (_, _) => EditReturnPolicy();
+        _peerList = CreatePeerList();
+        _outer = Stack(_status, _rights, _settings, _invitation, _exchange, _approval, _peerList,
+            Ui.Row(_stop, _control, _returnSettings, _move, _cancelAdd));
         _outer.Dock = DockStyle.None;
         _outer.Location = new Point(Padding.Left, Padding.Top);
         _outer.MinimumSize = new Size(482, 0);
@@ -193,7 +197,7 @@ internal sealed partial class LanHostWindow : Form
             _status.Text = "現在のデスクトップは共有できません。サインイン状態をご確認ください。";
             return;
         }
-        // Only one attended publisher per Windows session, including the optional elevated host.
+        // Only one publisher per Windows session, including the optional elevated host.
         using var publisher = ReservePublisher();
         if (publisher is null)
         {
@@ -217,47 +221,7 @@ internal sealed partial class LanHostWindow : Form
         {
             SystemEvents.SessionSwitch += SessionChanged;
             SystemEvents.DisplaySettingsChanged += DisplayChanged;
-            do
-            {
-                lifetime.Token.ThrowIfCancellationRequested();
-                using var listener = _transport.SelectedIndex == 1 ? new LanListener(address, requests) : null;
-                using Stream channel = listener is null
-                    ? await OpenRtcAsync(address, requests, lifetime.Token)
-                    : await AcceptDirectAsync(listener, output.Number, lifetime.Token);
-                using var session = new LanSession(channel);
-                lifetime.Token.ThrowIfCancellationRequested();
-                _session = session;
-                session.BarMoveRequested += MoveSharedBar;
-                session.ReleaseInput += desktop.Release;
-                var answer = new TaskCompletionSource<LanPermission>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _answer = answer;
-                ShowRequest(listener is null ? _exchange.Comparison : requests ? listener.Invitation.Verification : null,
-                    output.Number);
-                try
-                {
-                    await session.PublishAsync(answer.Task, async token =>
-                    {
-                        if (!Sharing)
-                        {
-                            Sharing = true;
-                            _approval.Visible = false;
-                            _control.Visible = true;
-                            _hotkey = RegisterHotKey(Handle, StopHotkey, 0x4003, (uint)Keys.F12);
-                            ShowSharedBar();
-                            Changed?.Invoke();
-                        }
-                        return await CaptureAsync(session, desktop, token);
-                    }, input => ApplyInput(session, desktop, input), lifetime.Token);
-                    result = "共有は許可されませんでした。";
-                }
-                catch (IOException) when (requests && !lifetime.IsCancellationRequested)
-                {
-                    // Keep accepting only while the local user has enabled reception.
-                    // Each new request gets a fresh certificate, comparison and decision.
-                }
-                finally { EndViewer(); }
-            }
-            while (requests);
+            result = await RunReceptionAsync(address, output, desktop, lifetime.Token);
         }
         catch (Exception ex) when (!lifetime.IsCancellationRequested)
         {
@@ -288,7 +252,7 @@ internal sealed partial class LanHostWindow : Form
     private async Task<Stream> OpenRtcAsync(IPAddress address, bool requests, CancellationToken cancel)
     {
         _status.ForeColor = Ui.Accent;
-        _stop.Text = requests ? "受付を停止" : "招待を取り消す";
+        _stop.Text = _stop.AccessibleName = StopReceptionCaption;
         var stream = await _exchange.ConnectAsync(this, address, true, !requests, null, text =>
         {
             _status.Text = text;
@@ -309,7 +273,7 @@ internal sealed partial class LanHostWindow : Form
     private void ShowWaiting(LanListener listener, int number)
     {
         _status.ForeColor = Ui.Accent;
-        _stop.Text = _requests ? "受付を停止" : "招待を取り消す";
+        _stop.Text = _stop.AccessibleName = StopReceptionCaption;
         _status.Text = _requests
             ? $"モニター {number}　接続申請を受付中\n{listener.Invitation.Endpoint}　画面は共有していません。"
             : $"モニター {number}　招待中　{listener.Expires:HH:mm:ss} まで有効";
@@ -324,13 +288,13 @@ internal sealed partial class LanHostWindow : Form
         _code.Clear();
         _status.Text = $"モニター {number} の共有申請　60秒以内に確認してください。";
         _compare = verification is not null;
-        _request.Text = _compare ? $"相手　{_peer}\n確認番号　{verification}"
-            : $"招待コードでの接続　{_peer}\nこの相手に画面を共有しますか？";
+        _request.Text = _compare ? $"{PeerLabel}\n確認番号　{verification}"
+            : $"招待コードでの接続　{PeerLabel}\nこの相手に画面を共有しますか？";
         _checked.Checked = false;
         _checked.Visible = _compare;
         _approval.Visible = true;
         UpdatePermissionButtons();
-        _stop.Text = "受付を停止";
+        _stop.Text = _stop.AccessibleName = _peers.Count > 0 ? "すべての受付を停止" : "受付を停止";
         SetSharingTopMost(true);
         RefreshPosition();
     }
@@ -344,10 +308,16 @@ internal sealed partial class LanHostWindow : Form
     }
 
     private void UpdatePermissionButtons() =>
-        _view.Enabled = _allow.Enabled = _answer is not null && (!_compare || _checked.Checked);
+        _view.Enabled = _allow.Enabled = _session?.ReturnState == LanReturnState.Requesting ||
+            _answer is not null && (!_compare || _checked.Checked);
 
     private void Decide(LanPermission permission)
     {
+        if (_session is { ReturnState: LanReturnState.Requesting } session)
+        {
+            session.AnswerReconnect(_desktop?.State == LanSurfaceState.Ready ? permission : LanPermission.Denied);
+            return;
+        }
         if (permission != LanPermission.Denied && _compare && !_checked.Checked) return;
         if (_answer?.TrySetResult(permission) == true)
         {
@@ -364,7 +334,8 @@ internal sealed partial class LanHostWindow : Form
         Sharing = false;
         UnregisterStop();
         if (IsDisposed) return;
-        _control.Visible = _approval.Visible = false;
+        _policyDialog?.Close();
+        _peerList.Visible = _returnSettings.Visible = _control.Visible = _approval.Visible = false;
         RestoreHostWindow();
         _request.Text = "";
         SetSharingTopMost(false);
@@ -431,19 +402,24 @@ internal sealed partial class LanHostWindow : Form
     {
         try
         {
+            if (_policyDialog is not null) throw new LanSurfacePausedException();
             var frame = await desktop.CaptureAsync(token, session.EnhancedViewer);
             token.ThrowIfCancellationRequested();
             // Recheck on the UI thread: secure desktop may have won a race with the encoder.
             var state = desktop.State;
             if (state == LanSurfaceState.Ended)
                 throw new InvalidOperationException("サインイン状態またはモニターが変わったため、共有を終了しました。");
-            if (state == LanSurfaceState.Protected) throw new LanSurfacePausedException();
+            if (state == LanSurfaceState.Protected || _policyDialog is not null) throw new LanSurfacePausedException();
+            if (!session.IsLive) return [];
             Pause(session, false);
             return frame;
         }
         catch (LanSurfacePausedException)
         {
             Pause(session, true);
+            // Keep the existing consent and heartbeat. Back off until a fresh
+            // image can be captured and rechecked on the same interactive desktop.
+            await Task.Delay(300, token);
             return [];
         }
     }

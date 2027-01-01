@@ -5,7 +5,7 @@ using RdpManager.Sharing;
 
 internal static partial class Program
 {
-    private static void CheckLanSupport()
+    private static void CheckLanSupport(string directory)
     {
         using var sample = new Bitmap(1250, 775);
         using (Graphics g = Graphics.FromImage(sample))
@@ -68,14 +68,50 @@ internal static partial class Program
         var status = ControlOf<Label>(viewer, c => c.Text.StartsWith("操作できます"));
         Require(status.Width > 100, $"Minimum viewer lacks input status: {status.Size}");
         viewer.ShowPicture([], false, true);
-        Require(!view.Visible && view.FrameSize.IsEmpty && Children(viewer).Any(item => item.Visible && item.Text.Contains("通常画面")),
-            "Old image remained on secure pause.");
+        Require(!view.Visible && view.FrameSize.IsEmpty && Children(viewer).Any(item => item.Visible &&
+            item.Text.Contains("通常画面") && item.Text.Contains("RDP") && item.Text.Contains("UAC")),
+            "Image remained or instructions missing during pause.");
+        Require(LanDesktop.IsDisplaySuspended(6, true) && !LanDesktop.IsDisplaySuspended(6, false) &&
+            !LanDesktop.IsDisplaySuspended(87, true) && !LanDesktop.IsDisplaySuspended(5, true),
+            "Only a lost RDP display handle is a minimized capture.");
+        viewer.ShowPicture(png, true, false);
+        Require(view.Visible && view.FrameSize == sample.Size && !view.RouteWindowsKey(Keys.LWin, false),
+            "Restored display did not require a fresh click.");
+        Console.WriteLine("PASS RDP capture error 6, blank image during pause and restore with fresh input focus");
         viewer.ShowPicture(png, false, false);
         Require(view.Visible && !view.RouteWindowsKey(Keys.LWin, false), "Unexpected input after read-only resume.");
         Console.WriteLine($"PASS 1:1 scroll + back, minimum toolbar and protected pause/resume, dpi={viewer.DeviceDpi}");
 
         CheckLanBar();
         CheckLanAdvice();
+        CheckCatalogInput(directory);
+    }
+
+    private static void CheckCatalogInput(string directory)
+    {
+        var store = new ProfileStore(Path.Combine(directory, "lan-catalog.json"));
+        using var catalog = new MainForm(store, isTest: true);
+        catalog.Show();
+        Application.DoEvents();
+        var query = ControlOf<TextBox>(catalog, c => c.AccessibleName == "接続先を検索");
+        var button = ButtonNamed(catalog, "このPCを共有");
+        Require(LanInputTargets.Allows(query.Handle) && LanInputTargets.Allows(catalog.Handle) &&
+            LanInputTargets.Allows(catalog.Handle, query.Handle), "Catalog refused pointer or keyboard input.");
+        Require(!LanInputTargets.Allows(button.Handle) && !LanInputTargets.Allows(catalog.Handle, button.Handle) &&
+            !LanInputTargets.Allows(0), "Share launcher or invalid window is operable.");
+        using var publisher = new LanHostWindow(isTest: true);
+        publisher.Show(catalog);
+        Application.DoEvents();
+        Require(!LanInputTargets.Allows(publisher.Handle) &&
+            !LanInputTargets.Allows(ButtonNamed(publisher, "接続申請を受け付ける").Handle) &&
+            !LanInputTargets.Allows(catalog.Handle, publisher.Handle), "Approval UI received remote input.");
+        publisher.Close();
+        catalog.Enabled = false;
+        Require(!LanInputTargets.Allows(query.Handle), "Disabled catalog received remote input.");
+        catalog.Enabled = true;
+        Require(LanInputTargets.Allows(query.Handle), "Catalog input not restored.");
+        catalog.Close();
+        Console.WriteLine("PASS catalog pointer and focused keys, share button, owned publisher and disabled catalog protected");
     }
 
     private static void CheckLanKeys(LanScreenView view)
@@ -157,6 +193,9 @@ internal static partial class Program
             Require(ButtonNamed(window, "操作を取り消す").Visible && ButtonNamed(window, "共有を停止").Visible, "Controls missing.");
             ButtonNamed(window, "移動").PerformClick();
         }
+        Require(!LanInputTargets.Allows(window.Handle) &&
+            !LanInputTargets.Allows(ButtonNamed(window, "操作を取り消す").Handle) &&
+            !LanInputTargets.Allows(ButtonNamed(window, "共有を停止").Handle), "Remote access to publisher controls.");
         var size = window.Size;
         var reserve = type.GetMethod("ReservePublisher", BindingFlags.Static | BindingFlags.NonPublic)!;
         using (var single = (Mutex?)reserve.Invoke(null, null))

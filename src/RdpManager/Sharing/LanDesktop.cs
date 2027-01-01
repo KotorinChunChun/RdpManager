@@ -47,6 +47,11 @@ internal sealed class LanDesktop(Screen screen)
     internal LanSurfaceState State => Classify(SessionIsActive(),
         Screen.AllScreens.Any(s => s.DeviceName == _device && s.Bounds == _area), AccessibleDesktop());
 
+    // mstsc can suspend display updates while minimized. CopyFromScreen then
+    // returns ERROR_INVALID_HANDLE even though WTS and the monitor are unchanged.
+    internal static bool IsDisplaySuspended(int error, bool remoteSession) =>
+        remoteSession && error == 6;
+
     private void EnsureAvailable()
     {
         switch (State)
@@ -66,9 +71,13 @@ internal sealed class LanDesktop(Screen screen)
         using (var graphics = Graphics.FromImage(source))
         {
             try { graphics.CopyFromScreen(_area.Location, Point.Empty, _area.Size, CopyPixelOperation.SourceCopy); }
-            catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 5 || State == LanSurfaceState.Protected)
+            catch (System.ComponentModel.Win32Exception ex)
             {
-                throw new LanSurfacePausedException();
+                // A disconnected or changed desktop must still end the share.
+                EnsureAvailable();
+                if (ex.NativeErrorCode == 5 || IsDisplaySuspended(ex.NativeErrorCode, SystemInformation.TerminalServerSession))
+                    throw new LanSurfacePausedException();
+                throw;
             }
             var pointer = Cursor.Position;
             if (_area.Contains(pointer))
@@ -156,7 +165,8 @@ internal sealed class LanDesktop(Screen screen)
         if (input.Kind == LanEvent.KeyDown)
         {
             nint foreground = NativeInput.GetForegroundWindow();
-            if (!OutsideManager(foreground) || Screen.FromHandle(foreground).DeviceName != _device)
+            if (!LanInputTargets.Allows(foreground, NativeInput.FocusedWindow) ||
+                Screen.FromHandle(foreground).DeviceName != _device)
             {
                 Release();
                 return;
@@ -169,7 +179,7 @@ internal sealed class LanDesktop(Screen screen)
         }
         if (input.Kind == LanEvent.Ping) return;
         Point point = ScreenPoint(_area, input.X, input.Y);
-        if (!OutsideManager(NativeInput.WindowFromPoint(point)))
+        if (!LanInputTargets.Allows(NativeInput.WindowFromPoint(point)))
         {
             Release();
             return;
@@ -217,25 +227,6 @@ internal sealed class LanDesktop(Screen screen)
     }
 
     private static void TryRelease(Input input) => SendInput(1, [input], Marshal.SizeOf<Input>());
-
-    // Never let remote input approve a request, change permissions or dismiss the stop control.
-    private static bool OutsideManager(nint window)
-    {
-        uint process = DesktopWindows.GetProcessId(window);
-        if (window == 0 || process == 0 || process == Environment.ProcessId) return false;
-        // The elevated publisher and the normal catalog are separate processes.
-        // A viewer must not be able to operate either copy's sharing controls.
-        try
-        {
-            using var target = System.Diagnostics.Process.GetProcessById((int)process);
-            return !target.ProcessName.Equals("RdpManager", StringComparison.OrdinalIgnoreCase);
-        }
-        catch (Exception error) when (error is ArgumentException or InvalidOperationException or
-            System.ComponentModel.Win32Exception or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
 
     private static void Send(params Input[] inputs)
     {

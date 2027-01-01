@@ -27,7 +27,8 @@ internal sealed partial class MainForm
             return;
         if (entry.Profile is { } shared && SharedView(shared.Id) is { } view)
         {
-            if (!reconnect) view.Close();
+            if (reconnect) view.RequestReconnect();
+            else view.DisconnectSharing();
             return;
         }
         var (managed, external) = GetSelectedConnection(entry);
@@ -143,7 +144,7 @@ internal sealed partial class MainForm
             return;
         if (SharedView(profile.Id) is not null)
         {
-            ShowFailure("LAN 画面共有を閉じてから RDP に接続してください。");
+            ShowFailure("LAN 画面共有の通信を終了してから RDP に接続してください。再接続待ちの場合は「待機を終了」を選びます。");
             return;
         }
         owner ??= ActiveForm ?? this;

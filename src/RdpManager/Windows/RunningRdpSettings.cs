@@ -102,7 +102,7 @@ internal sealed record RunningRdpSettings(Profile Profile, string Source)
         }
     }
 
-    private static (string Host, int Port)? TitleAddress(string title)
+    internal static (string Host, int Port)? TitleAddress(string title)
     {
         foreach (string suffix in new[] { " - リモート デスクトップ接続", " - Remote Desktop Connection" })
         {

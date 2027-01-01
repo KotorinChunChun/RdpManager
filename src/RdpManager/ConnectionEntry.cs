@@ -29,10 +29,12 @@ internal sealed record ConnectionEntry(Profile? Profile, SessionTile? Session)
     internal Profile? Target => Profile ?? Session?.Managed?.Target;
     internal string? Host => Target?.Host;
     internal bool? LanConnected { get; init; }
+    internal bool LanReturnWaiting { get; init; }
     internal bool IsConnected => LanConnected == true || Session?.IsConnected == true;
     internal string Status => LanConnected switch
     {
         true => "画面共有中",
+        false when LanReturnWaiting => "再接続待ち",
         false => "共有の承認待ち",
         _ => Session is { IsAlive: true } session ? session.Status : "未接続"
     };

@@ -351,8 +351,16 @@ internal sealed partial class MainForm
         var external = selectedSession is { IsAlive: true, Managed: null } ? selectedSession : FindExternal(profile);
         if (SharedView(profile.Id) is { } shared)
         {
-            menu.Items.Add("共有画面を表示", null, (_, _) => { if (!shared.IsDisposed) Present(shared); });
-            menu.Items.Add("共有を切断", null, (_, _) => shared.Close());
+            if (shared.WaitingForReconnect)
+            {
+                menu.Items.Add("再接続", null, (_, _) => shared.RequestReconnect());
+                menu.Items.Add("待機を終了", null, (_, _) => shared.EndReturn());
+            }
+            else
+            {
+                menu.Items.Add("共有画面を表示", null, (_, _) => { if (!shared.IsDisposed) Present(shared); });
+                menu.Items.Add("共有を切断", null, (_, _) => shared.DisconnectSharing()).Enabled = !shared.Leaving;
+            }
             menu.Items.Add("接続履歴", null, (_, _) => ShowHistory(profile));
         }
         else if (managed is SessionWindow window)

@@ -44,7 +44,7 @@ internal sealed partial class LanHostWindow
                 {
                     bool enable = !LanAdminHost.IsRegistered();
                     using var ask = new NoticeDialog(enable
-                        ? "サインインのたびに管理者共有を起動しますか？\nWindows の確認後、通知領域に常駐します。\n受付や画面の送信は始まりません。共有のたびに許可が必要です。"
+                        ? "サインインのたびに管理者共有を起動しますか？\nWindows の確認後、通知領域に常駐します。\n受付や画面の送信は始まりません。初回の接続は必ずこの PC で許可します。"
                         : "次のサインインから管理者共有の自動起動をやめますか？\n現在の常駐は通知領域から終了できます。",
                         true, enable ? "登録する" : "解除する", defaultToCancel: true);
                     if (ask.ShowDialog(this) != DialogResult.OK) return;

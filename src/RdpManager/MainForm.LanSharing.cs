@@ -37,16 +37,28 @@ internal sealed partial class MainForm
             host.Show();
         };
         _actionRow.Controls.Add(_shareDesktop);
+        LanInputTargets.Register(this, _shareDesktop);
     }
 
     private static void Present(Form window)
     {
+        if (!window.Visible) window.Show();
         if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;
         window.Activate();
     }
 
     private LanViewerWindow? SharedView(Guid id) =>
         _lanViewers.TryGetValue(id, out var view) && !view.Finished && !view.IsDisposed ? view : null;
+
+    private ConnectionEntry WithSharingStatus(Profile profile, SessionTile? session)
+    {
+        var viewer = SharedView(profile.Id);
+        return new ConnectionEntry(profile, session)
+        {
+            LanConnected = viewer?.Sharing,
+            LanReturnWaiting = viewer?.WaitingForReconnect == true || viewer?.Leaving == true
+        };
+    }
 
     private bool HasLanActivity => _lanHost?.Listening == true ||
         _lanViewers.Values.Any(v => !v.Finished && !v.IsDisposed);
@@ -56,7 +68,8 @@ internal sealed partial class MainForm
         if (_lanHost?.Listening == true)
             yield return _lanHost.Sharing ? "・このPCの画面共有" : "・このPCの共有受付";
         foreach (var view in _lanViewers.Values.Where(v => !v.Finished && !v.IsDisposed))
-            yield return $"・{view.Target.Name}（{(view.Sharing ? "LAN 画面共有中" : "LAN 画面共有の接続待ち")}）";
+            yield return $"・{view.Target.Name}（{(view.Sharing ? "LAN 画面共有中" :
+                view.WaitingForReconnect ? "LAN 画面共有の再接続待ち" : "LAN 画面共有の接続待ち")}）";
     }
 
     private void CloseLanWindows()
@@ -73,7 +86,8 @@ internal sealed partial class MainForm
         profile = _profiles.Find(p => p.Id == profile.Id) ?? profile;
         if (SharedView(profile.Id) is { } existing)
         {
-            Present(existing);
+            if (existing.WaitingForReconnect) existing.RequestReconnect();
+            else Present(existing);
             return;
         }
         if (RejectLocalTarget(profile) || _opening.Contains(Endpoint(profile)) ||
@@ -120,7 +134,9 @@ internal sealed partial class MainForm
         if (SharedView(target.Id) is { } old) { Present(old); return; }
         if (_lanViewers.Remove(target.Id, out var finished)) finished.Close();
         var method = invitation is null && rtcInvitation is null ? ConnectionMethod.LanRequest : ConnectionMethod.LanInvite;
-        var viewer = new LanViewerWindow(target, invitation, webRtc, rtcInvitation);
+        var viewer = new LanViewerWindow(target, invitation, webRtc, rtcInvitation,
+            () => !_closing && !_exitInProgress &&
+                _profiles.Find(item => item.Id == target.Id) is { } registration && SameRegistration(registration, target));
         _lanViewers.Add(target.Id, viewer);
         viewer.PictureEngaged += _focusRelease.Refresh;
         bool started = false;
@@ -135,18 +151,19 @@ internal sealed partial class MainForm
                     SaveProfile(RememberMethod(current, method) with { LastConnectedAt = DateTimeOffset.UtcNow },
                         reportSuccess: false);
             }
-            else if (started && (viewer.Finished || viewer.IsDisposed))
+            else if (started && (!viewer.Sharing || viewer.Finished || viewer.IsDisposed))
             {
                 started = false;
                 RecordHistory(target.Id, "LAN 画面共有を終了", "");
             }
             RefreshCatalog();
+            UpdateProfileActions();
             UpdateGroupIndicators();
         }
         viewer.Changed += Refresh;
         viewer.FormClosed += (_, _) =>
         {
-            _lanViewers.Remove(target.Id);
+            if (_lanViewers.GetValueOrDefault(target.Id) == viewer) _lanViewers.Remove(target.Id);
             viewer.PictureEngaged -= _focusRelease.Refresh;
             if (_active.Count == 0 && _lanViewers.Count == 0) _focusRelease.Dispose();
             if (started && !_closing && !IsDisposed)
