@@ -405,23 +405,53 @@ internal sealed partial class SessionWindow
             .Select(index => assigned.ElementAtOrDefault(index) ?? fallback).ToArray();
     }
 
-    internal void RestoreFullScreen(string deviceName, Rectangle normal)
+    internal bool RestoreFullScreen(FullScreenDisplayChange change, Rectangle normal, bool remember)
     {
         _windowedBounds = normal;
         if (!_fitWindow) _resizableBounds = normal;
-        if (!_assignedOutputs) _fullScreenAnchor = deviceName;
-        UpdateFullScreenOutputs();
-        LayoutDesktop();
+
+        // Resolve the previous choices before looking at the current DISPLAY numbers.
+        // A device may have changed both name and bounds, or temporarily be missing.
+        static DesktopMonitor Describe(WindowMonitor monitor, int index) =>
+            new(monitor.Name, monitor.Bounds, monitor.Bounds.Contains(Point.Empty), index + 1);
+        var monitors = change.Current.Select(Describe).ToArray();
+        var oldAssignments = ResolveFullScreenDestinations(change.Previous.Select(Describe).ToArray());
+        DesktopMonitor? Follow(string? name) => change.Follow(name) is { } found
+            ? monitors.First(m => m.DeviceName == found.Name) : null;
+        var anchor = Follow(_fullScreenAnchor);
+        var single = Follow(_singleOutputMonitor);
+        var mapped = oldAssignments.Select(m => Follow(m.DeviceName)).ToArray();
+        var fallback = mapped.FirstOrDefault(m => m != null) ?? anchor ?? monitors.FirstOrDefault(m => m.Primary) ?? monitors[0];
+        var assignments = mapped.Select(m => m ?? fallback).ToArray();
+        bool complete = remember && anchor != null && (_singleOutputMonitor == null || single != null) && mapped.All(m => m != null);
+        if (complete)
+        {
+            _fullScreenAnchor = anchor!.DeviceName;
+            _singleOutputMonitor = single?.DeviceName;
+            if (_fullScreenDestinations != null || _profile.Monitors.Layout != null || _profile.Monitors.Displays != null)
+            {
+                // These are session-only bindings. Never persist a temporary fallback.
+                _fullScreenDestinations = assignments.Select(m => m.DeviceName).ToArray();
+                _fullScreenDestinationPositions = assignments.Select(m => m.Position).ToArray();
+            }
+        }
+        ApplyFullScreenOutputs(monitors, assignments, anchor?.DeviceName, single?.DeviceName);
         LocateDetailRow();
+        return complete;
     }
 
     private void UpdateFullScreenOutputs()
     {
         DesktopMonitor[] monitors = DesktopMonitorMap.Read();
-        DesktopMonitor[] assignments = ResolveFullScreenDestinations(monitors);
+        if (monitors.Length == 0) return;
+        ApplyFullScreenOutputs(monitors, ResolveFullScreenDestinations(monitors), _fullScreenAnchor, _singleOutputMonitor);
+    }
+
+    private void ApplyFullScreenOutputs(DesktopMonitor[] monitors, DesktopMonitor[] assignments, string? anchor, string? single)
+    {
         int[]? selected = UsesDualMonitor && _selectedRemoteScreens?.All(index => index < assignments.Length) == true
             ? _selectedRemoteScreens : null;
-        string? target = !_assignedOutputs ? _fullScreenAnchor : selected is [int] ? _singleOutputMonitor : null;
+        string? target = !_assignedOutputs ? anchor : selected is [int] ? single : null;
         var requested = monitors.FirstOrDefault(monitor => monitor.DeviceName == target);
         if (!_assignedOutputs) requested ??= monitors.FirstOrDefault(m => m.Primary) ?? monitors[0];
         var outputs = ArrangeOutputs(assignments, selected, requested);

@@ -148,6 +148,7 @@ internal static partial class Program
             new("group-move", () => VerifyGroupMove(directory)),
             new("isolated-settings", () => VerifyIsolatedSettings(directory)),
             new("fullscreen-0156", CheckScreenModes, "Single, joint, split and maximize"),
+            new("fullscreen-recovery", VerifyFullScreenRecovery, "Full-screen hosts follow local display changes"),
             new("fullscreen-bar", () => { VerifyFullScreenBar(); VerifySessionFullScreenToolbar(); },
                 "Full-screen bar fits on either side of the pin and keeps its hover and pinned modes"),
             new("tab-integration", () => VerifyTabIntegration(Catalog()), "Session drop handlers integrate, reorder and detach the same presentation"),

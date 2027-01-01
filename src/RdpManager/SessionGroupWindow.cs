@@ -8,6 +8,7 @@ internal sealed class SessionGroupWindow : Form
     private readonly Panel _fullScreenTools = new();
     private readonly FullScreenBar _fullScreenBar;
     private Rectangle _normalBounds;
+    private Size _normalMinimum;
     private bool _fullScreen;
     private bool _wasMaximized;
     internal TabControl Tabs { get; } = new SessionTabs { Dock = DockStyle.Fill, AccessibleName = "結合した接続" };
@@ -54,6 +55,8 @@ internal sealed class SessionGroupWindow : Form
         _wasMaximized = WindowState == FormWindowState.Maximized;
         _normalBounds = WorkspaceBounds;
         _fullScreen = true;
+        _normalMinimum = MinimumSize;
+        MinimumSize = Size.Empty;
         WindowState = FormWindowState.Normal;
         FormBorderStyle = FormBorderStyle.None;
         Bounds = screen;
@@ -75,6 +78,7 @@ internal sealed class SessionGroupWindow : Form
         _fullScreenBar.Exit();
         _fullScreen = false;
         FormBorderStyle = FormBorderStyle.Sizable;
+        MinimumSize = _normalMinimum;
         Bounds = _normalBounds;
         if (_wasMaximized) WindowState = FormWindowState.Maximized;
         Panes.HideSingleTabHeader = false;

@@ -2,10 +2,11 @@ using Microsoft.Win32;
 
 namespace RdpManager.Windows;
 
-// One in-memory placement per detached host, never per tab or remote display.
+// Track visible detached and full-screen hosts. A tab by itself has no window placement.
 internal sealed class DetachedWindowRecovery(Control owner, Func<WindowMonitor[]>? readMonitors = null) : IDisposable
 {
-    private sealed record Placement(WindowMonitor Display, int Count, Rectangle Normal, bool Maximized, bool FullScreen);
+    private sealed record Placement(WindowMonitor Display, WindowMonitor[] Monitors, WindowMonitor NormalDisplay,
+        Rectangle Normal, bool Maximized, bool FullScreen);
     private sealed class Entry
     {
         internal Placement? Saved;
@@ -17,6 +18,7 @@ internal sealed class DetachedWindowRecovery(Control owner, Func<WindowMonitor[]
     private readonly System.Windows.Forms.Timer _settle = new() { Interval = 500 };
     private readonly Func<WindowMonitor[]> _read = readMonitors ?? WindowMonitor.Read;
     private bool _paused, _disposed;
+    private int _monitorReadRetries;
     internal bool Applying { get; private set; }
 
     internal void Watch(Form form)
@@ -30,6 +32,7 @@ internal sealed class DetachedWindowRecovery(Control owner, Func<WindowMonitor[]
             SystemEvents.SessionSwitch += SessionChanged;
             SystemEvents.PowerModeChanged += PowerChanged;
         }
+        if (form is SessionWindow session) session.JointDisplayOpened += Watch;
         form.VisibleChanged += VisibilityChanged;
         form.Move += Changed;
         form.Resize += Changed;
@@ -42,6 +45,7 @@ internal sealed class DetachedWindowRecovery(Control owner, Func<WindowMonitor[]
     private void Forget(object? sender, EventArgs e)
     {
         if (sender is not Form form || !_windows.Remove(form)) return;
+        if (form is SessionWindow session) session.JointDisplayOpened -= Watch;
         form.VisibleChanged -= VisibilityChanged;
         form.Move -= Changed;
         form.Resize -= Changed;
@@ -58,11 +62,11 @@ internal sealed class DetachedWindowRecovery(Control owner, Func<WindowMonitor[]
         SystemEvents.PowerModeChanged -= PowerChanged;
     }
 
-    private static bool Detached(Form form) => form.Visible && !form.IsDisposed &&
-        form is not SessionWindow { PrefersTab: true };
+    private static bool VisibleHost(Form form) => form.Visible && !form.IsDisposed &&
+        form is not SessionWindow { PrefersTab: true, IsFullScreen: false };
 
     private static bool FullScreen(Form form) => form is SessionWindow { IsFullScreen: true }
-        or SessionGroupWindow { IsFullScreen: true };
+        or SessionGroupWindow { IsFullScreen: true } or SessionWindow.JointDisplay;
 
     private static Rectangle NormalBounds(Form form) => form switch
     {
@@ -73,11 +77,22 @@ internal sealed class DetachedWindowRecovery(Control owner, Func<WindowMonitor[]
 
     private static void Remember(Form form, Entry entry, WindowMonitor[] monitors)
     {
-        if (!Detached(form) || form.WindowState == FormWindowState.Minimized ||
+        if (!VisibleHost(form) || form.WindowState == FormWindowState.Minimized ||
             WindowMonitor.Containing(monitors, form.Bounds) is not { } display) return;
         Rectangle normal = NormalBounds(form);
         if (normal.Width < 1 || normal.Height < 1) return;
-        entry.Saved = new(display, monitors.Length, normal, form.WindowState == FormWindowState.Maximized, FullScreen(form));
+        bool fullScreen = FullScreen(form);
+        // The return window can be on a different display from the full-screen outputs.
+        // Keep its original size while the desktop is temporarily smaller.
+        var normalDisplay = WindowMonitor.Containing(monitors, normal) ?? display;
+        if (fullScreen && entry.Saved is { FullScreen: true } saved)
+        {
+            normal = saved.Normal;
+            normal.Offset(normalDisplay.WorkArea.Left - saved.NormalDisplay.WorkArea.Left,
+                normalDisplay.WorkArea.Top - saved.NormalDisplay.WorkArea.Top);
+        }
+        entry.Saved = new(display, monitors, normalDisplay, normal,
+            form.WindowState == FormWindowState.Maximized, fullScreen);
         entry.Pending = false;
     }
 
@@ -86,7 +101,7 @@ internal sealed class DetachedWindowRecovery(Control owner, Func<WindowMonitor[]
         var form = (Form)sender!;
         var entry = _windows[form];
         // A return to a tab ends this placement. A later tear-off is a new choice.
-        if (!Detached(form))
+        if (!VisibleHost(form))
         {
             entry.Saved = null;
             entry.Pending = false;
@@ -101,8 +116,10 @@ internal sealed class DetachedWindowRecovery(Control owner, Func<WindowMonitor[]
 
     private void Changed(object? sender, EventArgs e)
     {
-        if (Applying || _paused || sender is not Form form || !Detached(form)) return;
+        if (Applying || _paused || sender is not Form form || !VisibleHost(form)) return;
         var entry = _windows[form];
+        // A late DPI adjustment may move the borderless host after the display event.
+        if (entry.Saved is { FullScreen: true } && FullScreen(form)) entry.Pending = true;
         // Do not lose an explicit maximize/restore followed immediately by lock.
         // Only commit it now if the display itself has not changed.
         if (!entry.Pending && entry.DragStart is null && entry.Saved is { } saved &&
@@ -110,7 +127,7 @@ internal sealed class DetachedWindowRecovery(Control owner, Func<WindowMonitor[]
             (saved.Maximized != (form.WindowState == FormWindowState.Maximized) || saved.FullScreen != FullScreen(form)))
         {
             var displays = _read();
-            if (displays.Length == saved.Count && WindowMonitor.Containing(displays, form.Bounds) == saved.Display)
+            if (displays.Length == saved.Monitors.Length && WindowMonitor.Containing(displays, form.Bounds) == saved.Display)
                 Remember(form, entry, displays);
         }
         Schedule();
@@ -168,6 +185,7 @@ internal sealed class DetachedWindowRecovery(Control owner, Func<WindowMonitor[]
     {
         if (_disposed) return;
         _paused = paused ?? _paused;
+        _monitorReadRetries = 4;
         foreach (var entry in _windows.Values)
             entry.Pending = entry.Saved is not null;
         Schedule();
@@ -186,33 +204,61 @@ internal sealed class DetachedWindowRecovery(Control owner, Func<WindowMonitor[]
         _settle.Stop();
         if (_paused || _disposed || Applying) return;
         var monitors = _read();
-        if (monitors.Length == 0) return;
+        if (monitors.Length == 0)
+        {
+            // A hot plug can temporarily report zero screens with no later notification.
+            if (_monitorReadRetries > 0)
+            {
+                _monitorReadRetries--;
+                Schedule();
+            }
+            return;
+        }
+        _monitorReadRetries = 0;
         Applying = true;
         try
         {
             foreach (var (form, entry) in _windows.ToArray())
             {
-                if (entry.DragStart is not null || !Detached(form) || form.WindowState == FormWindowState.Minimized) continue;
+                if (entry.DragStart is not null || !VisibleHost(form) || form.WindowState == FormWindowState.Minimized) continue;
                 // A display driver can move the windows before broadcasting the change.
                 // Never turn that temporary destination into the new preferred display.
-                if (entry.Saved is { } previous && (previous.Count != monitors.Length || !monitors.Contains(previous.Display)))
+                if (entry.Saved is { } previous && (previous.Monitors.Length != monitors.Length ||
+                    !monitors.Contains(previous.Display) || previous.FullScreen && !previous.Monitors.SequenceEqual(monitors)))
                     entry.Pending = true;
                 if (entry.Pending && entry.Saved is { } saved && saved.FullScreen == FullScreen(form))
                 {
-                    if (saved.Display.Find(monitors, saved.Count) is not { } display) continue;
-                    var normal = saved.Display.MapWindow(saved.Normal, display);
                     if (saved.FullScreen)
                     {
-                        if (form is SessionWindow session) session.RestoreFullScreen(display.Name, normal);
-                        if (form is SessionGroupWindow group) group.RestoreFullScreen(display.Bounds, normal);
+                        if (!ReflowFullScreen(form, saved, monitors)) continue;
                     }
                     else
-                        Restore(form, normal, saved.Maximized, display);
+                    {
+                        if (saved.Display.Find(monitors, saved.Monitors.Length) is not { } display) continue;
+                        Restore(form, saved.Display.MapWindow(saved.Normal, display), saved.Maximized, display);
+                    }
                 }
                 Remember(form, entry, monitors);
             }
         }
         finally { Applying = false; }
+    }
+
+    private static bool ReflowFullScreen(Form form, Placement saved, WindowMonitor[] monitors)
+    {
+        // Cover a remaining monitor now. Keep the old identities while an output is missing.
+        var change = new FullScreenDisplayChange(saved.Monitors, monitors);
+        var display = change.Follow(saved.Display.Name);
+        var home = change.Follow(saved.NormalDisplay.Name);
+        var target = display ?? WindowMonitor.Containing(monitors, form.Bounds)
+            ?? monitors.FirstOrDefault(m => m.Bounds.Contains(Point.Empty)) ?? monitors[0];
+        var normal = saved.NormalDisplay.MapWindow(saved.Normal, home ?? target);
+        bool resolved = display != null && home != null;
+        if (form is SessionWindow session)
+            return session.RestoreFullScreen(change, normal, resolved);
+        if (form is SessionGroupWindow group) group.RestoreFullScreen(target.Bounds, normal);
+        else form.Bounds = target.Bounds;
+        return resolved;
     }
 
     private static void Restore(Form form, Rectangle normal, bool maximize, WindowMonitor display)

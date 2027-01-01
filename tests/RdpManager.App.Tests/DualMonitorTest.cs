@@ -29,10 +29,10 @@ internal static class DualMonitorTest
             ((Panel)typeof(SessionWindow).GetField("_surface", privateInstance)!.GetValue(session)!).Controls.Add(view);
             typeof(SessionWindow).GetField("_dualView", privateInstance)!.SetValue(session, view);
             typeof(SessionWindow).GetProperty(nameof(SessionWindow.HasConnection), privateInstance)!.SetValue(session, true);
-            var toggle = typeof(SessionWindow).GetMethod("ToggleFullScreen", privateInstance)!;
+            var assigned = typeof(SessionWindow).GetMethod("ChooseScreenMode", privateInstance)!;
             typeof(SessionWindow).GetMethod("UpdateDualDesktopSize", privateInstance)!.Invoke(session, null);
             typeof(SessionWindow).GetMethod("SetStatus", privateInstance)!.Invoke(session, ["接続中", null, false]);
-            toggle.Invoke(session, null);
+            assigned.Invoke(session, [true]);
             Application.DoEvents();
             Rectangle occupied = DesktopMonitorMap.BoundsOf(selected.Select(monitor => monitor.Bounds));
             Ensure(session.IsFullScreen && session.Bounds == occupied && session.Region is not null &&
@@ -80,7 +80,7 @@ internal static class DualMonitorTest
             Ensure(session.IsFullScreen && session.Bounds == selected[1].Bounds && view.Projections().Count() == 2,
                 "The automatic fullscreen jumped to the saved fullscreen monitor.");
             session.LeaveFullScreen();
-            toggle.Invoke(session, null);
+            assigned.Invoke(session, [true]);
             Ensure(session.Bounds == unused.Bounds && view.Projections().Count() == 2,
                 "An explicit fullscreen did not use the updated destination settings.");
             session.LeaveFullScreen();
@@ -228,11 +228,17 @@ internal static class DualMonitorTest
             var helper = (Process)typeof(DualMonitorView).GetField("_process", hidden)!.GetValue(active)!;
             int processId = helper.Id;
             await VerifyReceivedShortcutsAsync(active, fixture.StandardError, deadline.Token);
-            var outputs = WindowMonitor.Read();
+            var outputs = WindowMonitor.Read().Select((m, i) => m with { DevicePath = $"panel-{i}" }).ToArray();
             var home = outputs.Single(m => m.Name == primary.DeviceName);
             var away = outputs.FirstOrDefault(m => m != home && m.WorkArea.Width >= 850 && m.WorkArea.Height >= 500) ?? home;
             var visible = outputs;
-            using var positions = new DetachedWindowRecovery(session, () => visible);
+            bool temporarilyEmpty = false;
+            using var positions = new DetachedWindowRecovery(session, () =>
+            {
+                if (!temporarilyEmpty) return visible;
+                temporarilyEmpty = false;
+                return [];
+            });
             session.Bounds = SessionWindow.CenteredBounds(away.WorkArea, new Size(850, 500));
             positions.Watch(session);
             session.WindowState = FormWindowState.Maximized;
@@ -293,10 +299,66 @@ internal static class DualMonitorTest
             Ensure(session.Bounds == primary.Bounds && active.Projections().Count() == 2,
                 "Two remote screens stored with a stale Windows device name did not recover to one physical monitor.");
 
+            if (outputs.Length >= 2)
+            {
+                var second = outputs.First(m => m != home);
+                session.ApplyDisplayConfiguration(restored, restored, [home.Name, second.Name], destinationsChanged: true);
+                positions.Reconcile();
+                // The real window manager still limits form sizes to this test machine's virtual desktop.
+                var desktop = SystemInformation.VirtualScreen;
+                Console.WriteLine($"Local desktop {desktop.Size}, max track {SystemInformation.MaxWindowTrackSize}");
+                int span = Math.Min(desktop.Width, 2760), height = Math.Min(desktop.Height, 1020);
+                int width = Math.Min(960, span / 3), gap = Math.Min(720, span - width * 2);
+                var left = home with { Name = second.Name, Bounds = new(-width, -40, width, height - 170),
+                    WorkArea = new(-width, -40, width, height - 210) };
+                var center = new WindowMonitor("unused", new(0, 0, gap, height - 40), new(0, 0, gap, height - 80), "center");
+                var right = second with { Name = home.Name, Bounds = new(gap, 60, width, height - 100),
+                    WorkArea = new(gap, 60, width, height - 140) };
+                visible = [left, center, right];
+                // Exercise coalescing on the UI thread. Do not change the host's real display settings.
+                temporarilyEmpty = true;
+                var displayChanged = typeof(DetachedWindowRecovery).GetMethod("DisplayChanged", hidden)!;
+                await Task.Run(() => displayChanged.Invoke(positions, [null, EventArgs.Empty]), deadline.Token);
+                positions.TopologyChanged();
+                var expected = Rectangle.Union(left.Bounds, right.Bounds);
+                for (int i = 0; i < 75 && session.Bounds != expected; i++)
+                    await Task.Delay(40, deadline.Token);
+                Ensure(!temporarilyEmpty, "The simulated empty monitor list was not queried.");
+                Ensure(session.Bounds == expected && session.Region is not null &&
+                    !session.Region.IsVisible(session.PointToClient(Center(center.Bounds))),
+                    $"Changed full-screen outputs covered the center or kept stale bounds: {session.Bounds} vs {expected}.");
+                var areas = new[] { left.Bounds, right.Bounds };
+                var changed = active.Projections().ToArray();
+                Ensure(changed.Length == 2, "Output count changed after a display mode change.");
+                for (int i = 0; i < 2; i++)
+                {
+                    var item = changed[i];
+                    var clip = active.RectangleToScreen(item.Clip);
+                    Ensure(item.Source == remote.Source(i) && clip.Width == areas[i].Width &&
+                        clip.Height >= areas[i].Height - 100 && areas[i].Contains(clip),
+                        $"Output {i} mapped to {clip} instead of {areas[i]}.");
+                    Click(active, Center(item.Destination));
+                    CheckClick(await fixture.StandardOutput.ReadLineAsync(deadline.Token), Center(item.Source));
+                }
+                visible = [center, right];
+                positions.TopologyChanged();
+                positions.Reconcile();
+                Ensure(session.Bounds == right.Bounds && active.Projections().Count() == 2,
+                    $"Disconnected output failed to move to remaining assigned display: {session.Bounds}.");
+                visible = outputs;
+                positions.TopologyChanged();
+                positions.Reconcile();
+                Ensure(session.Bounds == Rectangle.Union(home.Bounds, second.Bounds) && active.Handle == handle &&
+                    session.HasConnection && history.Count(action => action == "ログオン成功") == 1 &&
+                    helper.Id == processId && !helper.HasExited && !connection.IsCompleted,
+                    "Restoring outputs changed bindings, RDP connection, or input view.");
+                Console.WriteLine($"PASS Full screen {expected}, center unused, both remote clicks verified, unplug and restore, same process / one logon");
+            }
+
             string[] destinations = monitors.Length >= 3 ? [monitors[0].DeviceName, monitors[^1].DeviceName] : onOne;
             session.ApplyDisplayConfiguration(restored, restored, destinations);
             session.LeaveFullScreen();
-            toggle.Invoke(session, null);
+            typeof(SessionWindow).GetMethod("ChooseScreenMode", hidden)!.Invoke(session, [true]);
             Ensure(session.IsFullScreen && session.HasConnection && history.Count(action => action == "ログオン成功") == 1 &&
                 !helper.HasExited && helper.Id == processId && !connection.IsCompleted,
                 "A host-only display change replaced or disconnected the RDP session.");

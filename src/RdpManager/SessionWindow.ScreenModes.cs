@@ -8,6 +8,7 @@ internal sealed partial class SessionWindow
     private readonly ContextMenuStrip _screenModes = new();
     private readonly ToolbarButton _screenModesButton;
     private JointDisplay? _joint;
+    internal event Action<Form>? JointDisplayOpened;
     private bool _maximizePending;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool RestoringPlacement { get; set; }
@@ -146,6 +147,7 @@ internal sealed partial class SessionWindow
             Attach(second, split.Panel2);
             host.Show();
             host.Bounds = bounds;
+            JointDisplayOpened?.Invoke(host);
             int extent = (orientation == Orientation.Vertical ? split.Width : split.Height) - split.SplitterWidth;
             split.SplitterDistance = Math.Clamp((int)Math.Round((double)extent * a / Math.Max(1, a + b)),
                 split.Panel1MinSize, extent - split.Panel2MinSize);

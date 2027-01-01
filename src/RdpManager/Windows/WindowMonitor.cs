@@ -60,3 +60,48 @@ internal sealed record WindowMonitor(string Name, Rectangle Bounds, Rectangle Wo
         return new Rectangle(x, y, width, height);
     }
 }
+
+// Match each monitor at most once, even if Windows reuses one DISPLAY name for
+// another panel. An RDP desktop can replace *all* names when it reconnects.
+internal sealed class FullScreenDisplayChange
+{
+    private readonly Dictionary<string, WindowMonitor> _mapped = new(StringComparer.OrdinalIgnoreCase);
+    internal WindowMonitor[] Previous { get; }
+    internal WindowMonitor[] Current { get; }
+
+    internal FullScreenDisplayChange(WindowMonitor[] previous, WindowMonitor[] current)
+    {
+        Previous = previous;
+        Current = current;
+        var available = current.ToList();
+
+        void Match(Func<WindowMonitor, WindowMonitor, bool> same)
+        {
+            foreach (var old in previous)
+            {
+                if (_mapped.ContainsKey(old.Name) || available.FirstOrDefault(candidate => same(old, candidate)) is not { } found)
+                    continue;
+                _mapped.Add(old.Name, found);
+                available.Remove(found);
+            }
+        }
+
+        Match((a, b) => a.DevicePath != null && StringComparer.OrdinalIgnoreCase.Equals(a.DevicePath, b.DevicePath));
+        Match((a, b) => a.DevicePath == null && a.Bounds == b.Bounds);
+        if (current.Length < previous.Length) return;
+        Match((a, b) => a.DevicePath == null && StringComparer.OrdinalIgnoreCase.Equals(a.Name, b.Name));
+        Match((a, b) => a.DevicePath == null && a.Bounds.Location == b.Bounds.Location);
+
+        // Geometry, identity and names have all changed. Use relative placement
+        // only for equal-sized sets of unidentified virtual displays.
+        if (previous.Length != current.Length) return;
+        static IEnumerable<WindowMonitor> Spatial(IEnumerable<WindowMonitor> monitors) =>
+            monitors.OrderBy(m => m.Bounds.Left).ThenBy(m => m.Bounds.Top);
+        var missing = previous.Where(m => !_mapped.ContainsKey(m.Name)).ToArray();
+        if (missing.Any(m => m.DevicePath != null) || available.Any(m => m.DevicePath != null)) return;
+        foreach (var (old, next) in Spatial(missing).Zip(Spatial(available)))
+            _mapped.Add(old.Name, next);
+    }
+
+    internal WindowMonitor? Follow(string? name) => name is null ? null : _mapped.GetValueOrDefault(name);
+}
