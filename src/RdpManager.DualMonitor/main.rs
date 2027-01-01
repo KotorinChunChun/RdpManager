@@ -17,6 +17,7 @@ use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use sspi::{ErrorKind, credssp::NStatusCode};
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations, synchronize_event};
 use ironrdp_pdu::gcc::{ClientMonitorData, KeyboardType, Monitor, MonitorFlags};
+use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
 use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
 use ironrdp_rdpsnd::{
     client::{Rdpsnd, RdpsndClientHandler},
@@ -510,11 +511,19 @@ fn pump_input(input: &RdpInputSender, width: u16, height: u16, audio: &AtomicBoo
             ]),
             b'K' => {
                 let scan = Scancode::from_u16(x);
-                state.apply([if down == 0 {
-                    Operation::KeyReleased(scan)
+                if down == 0 {
+                    state.apply([Operation::KeyReleased(scan)])
                 } else {
-                    Operation::KeyPressed(scan)
-                }])
+                    let mut events = state.apply([Operation::KeyPressed(scan)]);
+                    // IronRDP inserts a break before each repeated make. Preserve Windows
+                    // autorepeat without interrupting a held key. Real breaks and focus
+                    // loss still go through KeyReleased and release_all respectively.
+                    events.retain(|event| {
+                        !matches!(event, FastPathInputEvent::KeyboardEvent(flags, _)
+                            if flags.contains(KeyboardFlags::RELEASE))
+                    });
+                    events
+                }
             }
             _ => continue,
         };

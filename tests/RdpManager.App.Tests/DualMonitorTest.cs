@@ -343,12 +343,47 @@ internal static class DualMonitorTest
             await VerifyKeyEventsAsync(keys, received, token);
         }
         Console.WriteLine("PASS Embedded RDP server received all seven shortcut press and release sequences.");
+        await VerifyHeldKeysAsync(view, received, token);
     }
 
-    private static async Task VerifyKeyEventsAsync(string[] keys, StreamReader received, CancellationToken token)
+    private static async Task VerifyHeldKeysAsync(DualMonitorView view, StreamReader received, CancellationToken token)
     {
-        foreach (string expected in keys.Select(key => $"KEY down {key}")
-            .Concat(keys.Reverse().Select(key => $"KEY up {key}")))
+        void Queue(int scan, bool released = false) =>
+            Ensure(view.QueueKeyboardInput(scan, released), "The focused view did not accept keyboard input.");
+
+        Ensure(view.Focus(), "The embedded desktop did not acquire focus.");
+        foreach (int scan in new[] { 0xe04d, 0xe04b, 0xe048, 0xe050, 0x11 })
+        {
+            string key = $"{scan & 0xff:x2} {(scan > 0xff ? "true" : "false")}";
+            for (int i = 0; i < 32; i++)
+                Queue(scan);
+            Queue(scan, released: true);
+            await ExpectKeyEventsAsync(Enumerable.Repeat($"KEY down {key}", 32).Append($"KEY up {key}"), received, token);
+        }
+
+        // Transfer focus while Shift and Right are still held, then press Right again.
+        Queue(0x36);
+        Queue(0xe04d);
+        Queue(0xe04d);
+        await ExpectKeyEventsAsync(["KEY down 36 false", "KEY down 4d true", "KEY down 4d true"], received, token);
+        using var other = new Button { TabStop = false };
+        view.FindForm()!.Controls.Add(other);
+        Ensure(other.Focus() && !view.Focused, "Focus did not leave the remote display.");
+        await ExpectKeyEventsAsync(["KEY up 36 false", "KEY up 4d true"], received, token);
+        Ensure(view.Focus(), "Focus did not return to the remote display.");
+        Queue(0xe04d);
+        Queue(0xe04d, released: true);
+        await VerifyKeyEventsAsync(["4d true"], received, token);
+        Console.WriteLine("PASS Held arrows and W: 32 downs / one up each. Shift+Right released on focus loss, next press OK.");
+    }
+
+    private static Task VerifyKeyEventsAsync(string[] keys, StreamReader received, CancellationToken token) =>
+        ExpectKeyEventsAsync(keys.Select(key => $"KEY down {key}")
+            .Concat(keys.Reverse().Select(key => $"KEY up {key}")), received, token);
+
+    private static async Task ExpectKeyEventsAsync(IEnumerable<string> expectedEvents, StreamReader received, CancellationToken token)
+    {
+        foreach (string expected in expectedEvents)
         {
             string? actual;
             do { actual = await received.ReadLineAsync(token); }
